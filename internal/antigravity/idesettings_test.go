@@ -61,6 +61,9 @@ func TestIDESettingsApplyPreservesSecretsAndKeys(t *testing.T) {
 	if doc[ideCloudCodeURLKey] != base {
 		t.Fatalf("cloudCodeUrl = %v, want %s", doc[ideCloudCodeURLKey], base)
 	}
+	if doc[ideDisableOneLSKey] != true {
+		t.Fatalf("disableOneLS = %v, want true (One LS drops languageServerEnv)", doc[ideDisableOneLSKey])
+	}
 	env := doc[ideLSEnvKey].(map[string]any)
 	if env["MY_CUSTOM_VAR"] != "keep-me" || env["GEMINI_API_KEY"] != ideLocalAPIKey || env["GOOGLE_GEMINI_BASE_URL"] != base {
 		t.Fatalf("env merge wrong: %v", env)
@@ -97,6 +100,9 @@ func TestIDESettingsApplyPreservesSecretsAndKeys(t *testing.T) {
 	_ = json.Unmarshal(raw2, &doc2)
 	if _, ok := doc2[ideCloudCodeURLKey]; ok {
 		t.Fatal("cloudCodeUrl should be removed")
+	}
+	if _, ok := doc2[ideDisableOneLSKey]; ok {
+		t.Fatal("disableOneLS should be removed with our cloudCodeUrl")
 	}
 	env2 := doc2[ideLSEnvKey].(map[string]any)
 	if len(env2) != 1 || env2["MY_CUSTOM_VAR"] != "keep-me" {

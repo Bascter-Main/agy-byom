@@ -23,6 +23,12 @@ import (
 //   - "codeiumDev.languageServerEnv" → merged into the language server process
 //     environment; GEMINI_API_KEY + GOOGLE_GEMINI_BASE_URL make the IDE's
 //     gemini-api:// custom model client talk to the local gateway.
+//   - "codeiumDev.disableOneLS" → true. The IDE's default "One LS" mode spawns
+//     the language server from the MAIN process, which ignores
+//     languageServerEnv entirely (env = process.env + shell env only), so the
+//     Gemini client gets no API key and BYOM chats fail with
+//     "api key is required for Google AI backend". Disabling One LS makes the
+//     extension host spawn the LS itself, which DOES merge languageServerEnv.
 //
 // Both are plain settings.json merges: every unrelated user key (including
 // secrets from other extensions) is preserved byte-for-byte in value, OAuth
@@ -30,6 +36,7 @@ import (
 const (
 	ideCloudCodeURLKey = "jetski.cloudCodeUrl"
 	ideLSEnvKey        = "codeiumDev.languageServerEnv"
+	ideDisableOneLSKey = "codeiumDev.disableOneLS"
 	ideLocalAPIKey     = "agy-byom-local"
 )
 
@@ -120,6 +127,9 @@ func GetIDESyncStatus(cfg config.Config) IDESyncStatus {
 
 func ideDocInSync(doc map[string]any, base string) bool {
 	if url, _ := doc[ideCloudCodeURLKey].(string); strings.TrimRight(url, "/") != base {
+		return false
+	}
+	if oneLS, _ := doc[ideDisableOneLSKey].(bool); !oneLS {
 		return false
 	}
 	env, _ := doc[ideLSEnvKey].(map[string]any)
@@ -260,6 +270,9 @@ func applyIDESettings(cfg config.Config) (bool, error) {
 	}
 
 	doc[ideCloudCodeURLKey] = base
+	// One LS (main-process spawn) drops languageServerEnv; force extension-host
+	// spawn so GEMINI_API_KEY / GOOGLE_GEMINI_BASE_URL actually reach the LS.
+	doc[ideDisableOneLSKey] = true
 
 	env, _ := doc[ideLSEnvKey].(map[string]any)
 	if env == nil {
@@ -302,6 +315,11 @@ func removeIDESettings(cfg config.Config) error {
 
 	if url, _ := doc[ideCloudCodeURLKey].(string); strings.HasPrefix(url, "http://127.0.0.1:") || strings.HasPrefix(url, "http://localhost:") {
 		delete(doc, ideCloudCodeURLKey)
+		// Only revert disableOneLS when we are the reason it was set (i.e. the
+		// gateway cloudCodeUrl is being removed in the same pass).
+		if oneLS, _ := doc[ideDisableOneLSKey].(bool); oneLS {
+			delete(doc, ideDisableOneLSKey)
+		}
 	}
 	if env, ok := doc[ideLSEnvKey].(map[string]any); ok {
 		if k, _ := env["GEMINI_API_KEY"].(string); k == ideLocalAPIKey {
