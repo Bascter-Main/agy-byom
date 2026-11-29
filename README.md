@@ -1,106 +1,111 @@
-# agy-byom — Local BYOM Gateway & Studio for Antigravity
+# agy-byom — BYOM / BYOK for Google Antigravity
 
-A **single-binary, zero-dependency Go** gateway running strictly on loopback (`127.0.0.1`) for **Linux, macOS, and Windows**. It brings custom/OMP providers (such as Anthropic Messages and OpenAI-compatible endpoints) into **Google Antigravity** (`agy` CLI & Desktop App) **alongside your native Google OAuth models** without patching application binaries.
+**Bring Your Own Model & Key into Antigravity IDE.** Add any OpenAI-compatible or Anthropic Messages model — OpenRouter, DeepSeek, Ollama, vLLM, or your own API — to the **model picker** and **Executor Model** slot, running **side-by-side with native Gemini, Claude, and GPT models**. Your Google OAuth session stays untouched.
 
----
+<p align="center">
+  <img src="docs/images/byom-studio.png" alt="BYOM Studio sidecar inside Antigravity IDE — live KPIs, cache hit rate, traffic chart, and context window" width="720" />
+</p>
 
-## Architecture Overview
-
-```mermaid
-flowchart LR
-    A["Antigravity CLI / Desktop App"] -->|"Gemini wire (/v1beta/*, /models/*)"| B["agy-byom Gateway (127.0.0.1:24180)"]
-    A -->|"CloudCode / AICode (/v1internal:*, /v1alpha:fetchConfig)"| C["Catalog & Role Injector"]
-    B --> D["Guard (Rate Limit + Concurrency + Half-Open Breaker)"]
-    D --> E["Smart Router (Tier / Background Guard / Multimodal / Fallback)"]
-    E --> F["Protocol Translator (Gemini ↔ Anthropic / OpenAI + Sanitizer)"]
-    F -->|"HTTPS + CheckRedirect SSRF Guard"| G["Upstream Providers"]
-    B --> H["Embedded Web UI Studio (/ui/) + Live SSE (/api/v1/events)"]
-    B --> I["Read-Only Observability Plugin (Sidecar / MCP / SessionStart)"]
-    C -.->|"Direct OAuth Passthrough for Native Models"| J["Google CloudCode / AICode"]
-```
-
-- **Zero interference with native models:** `agy-byom` only injects `byom/<alias>` entries into unused placeholder enum slots (`MODEL_PLACEHOLDER_M334..M365`) and `orchestrator-model-roles.executors`. All requests targeting native Google/Claude/GPT models pass straight through with your session OAuth headers untouched.
+> **BYOM** (Bring Your Own Model) · **BYOK** (Bring Your Own Key) · Local-first · Zero OAuth interference · Linux / macOS / Windows
 
 ---
 
-## Key Features
+## Why agy-byom?
 
-- **1-Hop Protocol Translation (`Gemini ↔ Anthropic Messages` & `OpenAI-compatible`):**
-  - Handles `:streamGenerateContent?alt=sse`, `:streamGenerateContent` (JSON array), `:generateContent`, `:countTokens`, and `GET /v1beta/models`.
-  - Supports **Adaptive Thinking / Effort** (`minimal` → `max`) and `enabled` thinking budgets (clamped so `budget_tokens < max_tokens`), **Tool Calling** (`parameters` & `parametersJsonSchema`, never emits `args: null`), **Multimodal** inputs (images/video), and **Sliding Prompt Cache Control** (`ephemeral`).
-  - Repairs orphaned tool calls/results after context summarization (`sanitizeToolPairs`, `neutralizeDegradedToolCalls`, `sanitizeOpenAIMessages`).
-- **Smart Routing & Guardrails:**
-  - **Tier Routing:** maps `flash` / `flash_lite` / `byom-fast` and `pro` / `byom-pro` to configured providers/models.
-  - **Background Guard:** detects lightweight background utility calls (e.g., conversation title generation, `/compact` summaries) and routes them to a fast model at `minimal` effort without polluting main-session prompt cache.
-  - **Multimodal Auto-Router:** reroutes requests containing images or video to a capable multimodal model when the active model is text-only.
-  - **Circuit Breaker & Rate Limiting:** sliding 60s request cap, concurrency cap, single-probe half-open recovery, and automatic fallback on `429`/`5xx`/stream failures.
-- **All-in-One BYOM Studio Plugin (`plugin/`):**
-  - Open **BYOM Studio** directly inside Antigravity IDE (no external browser needed): view live KPIs/charts/feeds, add or edit **any provider & API mode** (`anthropic-messages` / `openai-compatible`), configure auth/custom headers/thinking modes, tune smart routing & guardrails, and sync Antigravity settings.
-  - Also includes stdio MCP observability tools (`byom_status`, `byom_stats`, `byom_routes`) and a lightweight `SessionStart` status banner.
-- **Standalone Web UI (`http://127.0.0.1:24180/ui/`):**
-  - Full control-plane UI embedded directly in the Go binary for headless/CLI environments.
-- **Local-First Security:**
-  - Strictly loopback-bound (`127.0.0.1`, `localhost`, `::1`); `0.0.0.0` is rejected on both `Save()` and `Load()`.
-  - Admin API (`/api/v1/*`) validates loopback `Host` (DNS rebinding protection), `Origin`, `Sec-Fetch-Site`, JSON `Content-Type` on mutations, and enforces `POST` on all state-changing endpoints.
-  - SSRF protection on configured URLs and outbound redirects (`CheckRedirect` blocks pivots to loopback/metadata/private ranges and strips credentials across hosts).
-  - `0600` config vault inside `0700` directory, atomic symlink-checked writes, masked `APIKey` and `CustomHeaders` over HTTP/JSON, and prompt-free telemetry persistence.
+Antigravity ships with excellent native models, but you may already pay for OpenRouter, DeepSeek, a local Ollama box, or a private Anthropic-compatible endpoint. **agy-byom** is a single-binary local gateway that registers those models into Antigravity's catalog so you can pick them like any built-in model — including as the **Executor** in Orchestrator mode — without replacing or interfering with your existing Google subscription.
+
+| You get | How |
+|---|---|
+| **Custom models in the picker** | Injected into unused placeholder slots (`MODEL_PLACEHOLDER_M334..M365`) alongside Gemini / Claude / GPT |
+| **Custom Executor Model** | Registered in `orchestrator-model-roles.executors` — pick your BYOK model for searches, edits, builds, and tests |
+| **Native models untouched** | All Google/Claude/GPT requests pass through with your session OAuth headers intact |
+| **Thinking effort control** | Low / High / Extra effort levels mapped to Anthropic adaptive thinking or OpenAI reasoning |
+| **All-in-one Studio UI** | Configure providers, fetch models, test, save & apply — inside the IDE sidecar, no browser needed |
 
 ---
 
-## Quick Start (Zero OMP Required)
+## Screenshots
 
-> Requirements: **Go 1.26+** (to build from source) or prebuilt binaries from `make cross`.
+### BYOM models in the Antigravity model picker
 
-### One-Command Setup (Human or AI Agent)
+Custom models appear right next to native Gemini, Claude, and GPT entries, with full thinking-effort submenus:
+
+![Antigravity model picker showing MiniMax M3.1 Flash and Qwen 4 Max alongside native Gemini and Claude models with Low/High/Extra thinking effort](docs/images/model-picker.png)
+
+### Custom model as Executor in Orchestrator Settings
+
+Pick any BYOK model as the **Executor Model** while keeping a native model as Orchestrator — or mix and match freely:
+
+![Antigravity Orchestrator Settings with Qwen 4 Max selected as Executor Model alongside native Gemini and Claude options](docs/images/executor-model.png)
+
+### BYOM Studio — configure everything inside the IDE
+
+Live telemetry, provider management, model discovery, routing, guardrails, and Antigravity sync in one sidecar panel:
+
+![BYOM Studio sidecar panel showing requests, cache hit rate, estimated API value, context window, and traffic chart](docs/images/byom-studio.png)
+
+---
+
+## Quick Start
+
+> Requires **Go 1.26+** to build from source. No OMP, no manual JSON editing.
+
+### One command (human or AI agent)
 
 **Linux / macOS:**
 
 ```bash
-git clone <your-repo-url> agy-byom && cd agy-byom
+git clone https://github.com/minhdevtry/agy-byom.git && cd agy-byom
 ./install.sh              # or: make setup
 ```
 
 **Windows (PowerShell):**
 
 ```powershell
-git clone <your-repo-url> agy-byom; cd agy-byom
+git clone https://github.com/minhdevtry/agy-byom.git; cd agy-byom
 .\install.ps1
 ```
 
-This single command builds `agy-byom`, initializes a `0600` config vault, installs the OS background service + Antigravity integration hook, and installs the **BYOM Studio** Antigravity plugin.
+This builds the binary, creates a `0600` config vault, installs the background service + Antigravity desktop hook, and installs the **BYOM Studio** plugin.
 
-Then:
-1. Open **Antigravity IDE** -> click **BYOM Studio** in the right sidecar pane (or `http://127.0.0.1:24180/ui/`).
-2. Switch to **Providers & APIs**, choose an API preset (`OpenAI-Compatible`, `Anthropic Messages`, `OpenRouter`, `DeepSeek`, or `Local Ollama / vLLM`), paste your **Base URL** and **API key**, click **Fetch models** (or add model IDs manually), and click **Test**.
-3. Click **Save & Apply** — your vault is saved and synced to Antigravity immediately. Restart Antigravity Desktop once if newly installed so custom models appear in the model picker alongside native Google models.
+### Then: add a model in 3 clicks
+
+1. Open **Antigravity IDE** → right pane → **BYOM Studio** (or `http://127.0.0.1:24180/ui/`).
+2. **Providers & APIs** → pick a preset (OpenAI-Compatible, Anthropic, OpenRouter, DeepSeek, Ollama/vLLM) → paste **Base URL** + **API key** → **Fetch models** → **Test**.
+3. **Save & Apply** → restart Antigravity Desktop once → your models appear in the **model picker** and **Executor Model** dropdown, ready to use alongside native models.
 
 <details>
-<summary>Manual per-OS commands &amp; optional OMP import</summary>
-
-### Linux / macOS
+<summary>Manual install &amp; optional OMP import</summary>
 
 ```bash
-make install-local        # Installs binary to ~/.local/bin/agy-byom
-agy-byom install          # Installs systemd --user / LaunchAgent & Antigravity desktop hook
-agy-byom install-plugin   # Installs BYOM Studio plugin to ~/.gemini/config/plugins/agy-byom
-agy-byom doctor           # Verify vault security, Antigravity sync & live probes
-```
+# Linux / macOS
+make install-local
+agy-byom install
+agy-byom install-plugin
+agy-byom doctor
 
-### Windows (`amd64`)
-
-```powershell
+# Windows
 go build -trimpath -ldflags="-s -w" -o agy-byom.exe .\cmd\agy-byom
-.\agy-byom.exe install          # Installs Startup launcher (%APPDATA%\...\Startup\agy-byom.vbs) & starts immediately
+.\agy-byom.exe install
 .\agy-byom.exe install-plugin
 .\agy-byom.exe doctor
 ```
 
-> On Windows, `install` / `sync-antigravity` also generates `%APPDATA%\agy-byom\launch-antigravity.cmd`, which automatically locates `Antigravity.exe` in `%LOCALAPPDATA%\Programs\Antigravity`, `%LOCALAPPDATA%\Antigravity`, or `%ProgramFiles%\Antigravity` and sets gateway variables only for that app session.
-> Optional legacy migration: `agy-byom sync-omp` imports `~/.omp/agent/models.yml` if present.
+Optional legacy migration: `agy-byom sync-omp` imports `~/.omp/agent/models.yml` if present.
 
 </details>
 
-See [docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md) for OS-specific details and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for protocol and security internals.
+See [docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details.
+
+---
+
+## Key Features
+
+- **Protocol translation:** Gemini wire ↔ Anthropic Messages / OpenAI-compatible, with streaming SSE, tool calling, multimodal (image/video), adaptive thinking budgets, and prompt cache control.
+- **Smart routing:** tier mapping (flash/pro), background-request guard, multimodal auto-reroute, circuit breaker, rate limiting, and automatic fallback on 429/5xx.
+- **BYOM Studio plugin:** all-in-one sidecar UI + MCP observability tools (`byom_status`, `byom_stats`, `byom_routes`) + SessionStart banner.
+- **Embedded Web UI:** full control plane at `http://127.0.0.1:24180/ui/` for headless/CLI use.
+- **Local-first security:** loopback-only binding, DNS-rebinding protection, SSRF guards on upstream URLs and redirects, `0600` vault, masked secrets in all API responses, prompt-free telemetry.
 
 ---
 
@@ -108,17 +113,32 @@ See [docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md) for OS-specific details and
 
 | Command | Description |
 |---|---|
-| `agy-byom serve [--port 24180] [--config path]` | Start the loopback gateway + Web UI Studio at `http://127.0.0.1:24180/ui/` |
-| `agy-byom agy [--model "..."] [args...]` | Launch an isolated `agy` CLI session routed through `agy-byom` (OAuth untouched) |
-| `agy-byom sync-omp [--omp-path path]` | Import/refresh providers & models from `~/.omp/agent/models.yml` |
-| `agy-byom sync-antigravity [--remove]` | Sync or remove `customModelsConfig` in `settings.json` and Desktop env hook |
-| `agy-byom status` | Print JSON status of the gateway, circuit breakers, and Antigravity sync |
-| `agy-byom doctor` | Validate config security, OMP source, sync state, and probe upstreams |
-| `agy-byom install [--sync=true]` | Install OS background service (`systemd --user` / `LaunchAgent` / Windows Startup) |
-| `agy-byom install-plugin [--source ./plugin]` | Install read-only Antigravity observability plugin |
-| `agy-byom uninstall [--keep-settings] [--purge]` | Remove background service & hooks (`--purge` also deletes vault, metrics & plugin) |
-| `agy-byom mcp` | Run stdio MCP telemetry server (`byom_status`, `byom_stats`, `byom_routes`) |
-| `agy-byom hook <session-start\|pre-tool-use>` | Run Antigravity lifecycle hooks |
+| `agy-byom serve` | Start loopback gateway + Web UI |
+| `agy-byom agy [--model ...]` | Launch isolated `agy` CLI session via gateway (OAuth untouched) |
+| `agy-byom install` | Install OS background service + Antigravity hook |
+| `agy-byom install-plugin` | Install BYOM Studio plugin |
+| `agy-byom sync-antigravity [--remove]` | Sync/remove custom models in `settings.json` |
+| `agy-byom sync-omp` | Optional: import from OMP `models.yml` |
+| `agy-byom status` / `doctor` | Live status / diagnostics & upstream probes |
+| `agy-byom uninstall [--purge]` | Remove service, hooks, and optionally vault & plugin |
+| `agy-byom mcp` | Run stdio MCP telemetry server |
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    A["Antigravity IDE / CLI"] -->|"Gemini wire"| B["agy-byom (127.0.0.1:24180)"]
+    A -->|"CloudCode catalog"| C["Placeholder slot injector"]
+    B --> D["Guard + Smart Router"]
+    D --> E["Protocol Translator"]
+    E -->|"HTTPS + SSRF guard"| F["Your BYOK providers"]
+    C -.->|"OAuth passthrough"| G["Native Google / Claude / GPT"]
+    B --> H["BYOM Studio sidecar + Web UI"]
+```
+
+Native model requests never touch the translator — they pass straight through with your existing OAuth session. BYOM models occupy only unused placeholder enum slots and executor roles.
 
 ---
 
@@ -126,12 +146,7 @@ See [docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md) for OS-specific details and
 
 ```bash
 make cross
-# Outputs to dist/ (git-ignored):
-#   dist/agy-byom-linux-amd64
-#   dist/agy-byom-linux-arm64
-#   dist/agy-byom-darwin-amd64
-#   dist/agy-byom-darwin-arm64
-#   dist/agy-byom-windows-amd64.exe
+# dist/agy-byom-{linux-amd64,linux-arm64,darwin-amd64,darwin-arm64,windows-amd64.exe}
 ```
 
 ## License
