@@ -25,6 +25,9 @@ func TestApplyAndRemoveSyncPreservesUserSettings(t *testing.T) {
 
 	cfg := config.DefaultConfig()
 	cfg.Antigravity.SettingsPath = settingsPath
+	// Point IDE sync at a temp path too: RemoveSync/ApplySync must NEVER touch
+	// the real ~/.config/Antigravity IDE/User/settings.json during tests.
+	cfg.Antigravity.IDESettingsPath = filepath.Join(dir, "ide-settings.json")
 	cfg.Providers = []config.ProviderConfig{
 		{
 			ID:      "minimax",
