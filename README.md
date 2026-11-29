@@ -1,5 +1,10 @@
 # agy-byom — BYOM / BYOK for Google Antigravity
 
+[![CI](https://github.com/minhdevtry/agy-byom/actions/workflows/ci.yml/badge.svg)](https://github.com/minhdevtry/agy-byom/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/minhdevtry/agy-byom?sort=semver)](https://github.com/minhdevtry/agy-byom/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/minhdevtry/agy-byom?style=social)](https://github.com/minhdevtry/agy-byom/stargazers)
+
 **Bring Your Own Model & Key into Google Antigravity — App 2.0, IDE, and CLI.** Add any OpenAI-compatible or Anthropic Messages model — OpenRouter, DeepSeek, Ollama, vLLM, or your own API — to the **model picker** and **Executor Model** slot, running **side-by-side with native Gemini, Claude, and GPT models**. Your Google OAuth session stays untouched.
 
 <p align="center">
@@ -55,9 +60,24 @@ Live telemetry, provider management, model discovery, routing, guardrails, and A
 
 ## Quick Start
 
-> Requires **Go 1.26+** to build from source. No OMP, no manual JSON editing.
+### One-liner (no Go, no clone — prebuilt binary)
 
-### One command (human or AI agent)
+**Linux / macOS:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.sh | bash
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.ps1 | iex
+```
+
+Downloads the latest [release binary](https://github.com/minhdevtry/agy-byom/releases/latest) (checksum-verified), installs the background service + Antigravity integration (App 2.0 / IDE / CLI), and the **BYOM Studio** plugin — all embedded in a single binary.
+
+<details>
+<summary>Build from source instead (Go 1.26+)</summary>
 
 **Linux / macOS:**
 
@@ -74,6 +94,8 @@ git clone https://github.com/minhdevtry/agy-byom.git; cd agy-byom
 ```
 
 This builds the binary, creates a `0600` config vault, installs the background service + Antigravity desktop hook, and installs the **BYOM Studio** plugin.
+
+</details>
 
 ### Then: add a model in 3 clicks
 
@@ -125,7 +147,7 @@ See [docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md) and [docs/ARCHITECTURE.md](
 | `agy-byom serve` | Start loopback gateway + Web UI |
 | `agy-byom agy [--model ...]` | Launch isolated `agy` CLI session via gateway (OAuth untouched) |
 | `agy-byom install` | Install OS background service + Antigravity hook |
-| `agy-byom install-plugin` | Install BYOM Studio plugin |
+| `agy-byom install-plugin` | Install BYOM Studio plugin (embedded in the binary; `--source` for a repo copy) |
 | `agy-byom sync-antigravity [--remove]` | Sync/remove custom models in `settings.json` |
 | `agy-byom sync-omp` | Optional: import from OMP `models.yml` |
 | `agy-byom status` / `doctor` | Live status / diagnostics & upstream probes |

@@ -18,11 +18,12 @@ import (
 
 	"agy-byom/internal/antigravity"
 	"agy-byom/internal/config"
+	byomplugin "agy-byom/internal/plugin"
 	"agy-byom/internal/server"
 	"agy-byom/internal/telemetry"
 )
 
-const version = "1.0.0"
+const version = "1.0.1"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -451,34 +452,54 @@ func cmdLaunchAgy(args []string) error {
 
 func cmdInstallPlugin(args []string) error {
 	fset := flag.NewFlagSet("install-plugin", flag.ExitOnError)
-	srcDir := fset.String("source", "./plugin", "Path to agy-byom plugin directory")
+	srcDir := fset.String("source", "", "Path to agy-byom plugin directory (default: ./plugin if present, else the copy embedded in this binary)")
 	_ = fset.Parse(args)
 
-	if _, err := os.Stat(filepath.Join(*srcDir, "plugin.json")); err != nil {
-		return fmt.Errorf("plugin.json not found in %s (run from repo root or pass --source)", *srcDir)
-	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
 	dstDir := filepath.Join(home, ".gemini", "config", "plugins", "agy-byom")
-	absSrc, err := filepath.Abs(*srcDir)
-	if err != nil {
-		return err
+
+	// Source resolution: explicit --source > ./plugin (repo checkout) > embedded copy.
+	src := *srcDir
+	useEmbedded := false
+	if src == "" {
+		if _, err := os.Stat(filepath.Join("plugin", "plugin.json")); err == nil {
+			src = "plugin"
+		} else {
+			useEmbedded = true
+		}
+	} else if _, err := os.Stat(filepath.Join(src, "plugin.json")); err != nil {
+		return fmt.Errorf("plugin.json not found in %s", src)
 	}
-	absDst, err := filepath.Abs(dstDir)
-	if err != nil {
-		return err
-	}
-	if absSrc == absDst {
-		fmt.Printf("✓ Antigravity plugin already in place at:\n  %s\n", absDst)
-		return nil
-	}
-	if err := os.RemoveAll(dstDir); err != nil {
-		return err
-	}
-	if err := copyDir(*srcDir, dstDir); err != nil {
-		return err
+
+	if useEmbedded {
+		if err := os.RemoveAll(dstDir); err != nil {
+			return err
+		}
+		if err := extractEmbeddedPlugin(dstDir); err != nil {
+			return err
+		}
+	} else {
+		absSrc, err := filepath.Abs(src)
+		if err != nil {
+			return err
+		}
+		absDst, err := filepath.Abs(dstDir)
+		if err != nil {
+			return err
+		}
+		if absSrc == absDst {
+			fmt.Printf("✓ Antigravity plugin already in place at:\n  %s\n", absDst)
+			return nil
+		}
+		if err := os.RemoveAll(dstDir); err != nil {
+			return err
+		}
+		if err := copyDir(src, dstDir); err != nil {
+			return err
+		}
 	}
 	// Migration: plugin <= 1.0.0 shipped a SessionStart hooks.json whose
 	// injectSteps payload crashes the Antigravity IDE language server (2.5.x
@@ -559,6 +580,30 @@ func copyDir(src, dst string) error {
 			return os.MkdirAll(target, 0o755)
 		}
 		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o644)
+	})
+}
+
+// extractEmbeddedPlugin writes the plugin copy embedded in this binary
+// (internal/plugin/dist) to dstDir, so release-binary users get the full
+// BYOM Studio plugin without cloning the repository.
+func extractEmbeddedPlugin(dstDir string) error {
+	return fs.WalkDir(byomplugin.Assets, "dist", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel("dist", path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dstDir, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		data, err := byomplugin.Assets.ReadFile(path)
 		if err != nil {
 			return err
 		}

@@ -1,0 +1,21 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "display_name": "BYOM Studio",
+  "description": "All-in-one BYOM Studio inside Antigravity: configure any provider & API mode (Anthropic Messages / OpenAI-Compatible), manage models & custom headers, tune routing & guardrails, sync Antigravity, and monitor live telemetry without opening an external browser.",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": false
+  },
+  "ui_config": {
+    "display_name": "BYOM Studio",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "BYOM Studio"
+      }
+    ]
+  }
+}
