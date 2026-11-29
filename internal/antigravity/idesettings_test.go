@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"agy-byom/internal/config"
@@ -79,7 +80,7 @@ func TestIDESettingsApplyPreservesSecretsAndKeys(t *testing.T) {
 	if err != nil || string(bak) != initial {
 		t.Fatalf("backup mismatch: %v", err)
 	}
-	if info, err := os.Stat(path + ".agy-byom.bak"); err == nil && info.Mode().Perm() != 0o600 {
+	if info, err := os.Stat(path + ".agy-byom.bak"); err == nil && runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("backup perms = %v, want 0600", info.Mode().Perm())
 	}
 

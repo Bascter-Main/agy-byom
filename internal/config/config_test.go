@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -136,12 +137,13 @@ func TestSecretRedactionAndVaultRoundTrip(t *testing.T) {
 		t.Fatalf("secret was lost during masked UI update")
 	}
 
-	// Verify file permissions are 0600 on Unix
+	// Verify file permissions are 0600 on Unix (Windows has no POSIX mode bits;
+	// vault protection there relies on the user-profile ACL).
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatalf("stat: %v", err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("expected 0600 permissions, got %o", info.Mode().Perm())
 	}
 }
