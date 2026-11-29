@@ -112,7 +112,7 @@ See [docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md) and [docs/ARCHITECTURE.md](
 
 - **Protocol translation:** Gemini wire ↔ Anthropic Messages / OpenAI-compatible, with streaming SSE, tool calling, multimodal (image/video), adaptive thinking budgets, and prompt cache control.
 - **Smart routing:** tier mapping (flash/pro), background-request guard, multimodal auto-reroute, circuit breaker, rate limiting, and automatic fallback on 429/5xx.
-- **BYOM Studio plugin:** all-in-one sidecar UI + MCP observability tools (`byom_status`, `byom_stats`, `byom_routes`) + SessionStart banner.
+- **BYOM Studio plugin:** all-in-one sidecar UI + MCP observability tools (`byom_status`, `byom_stats`, `byom_routes`). No lifecycle hooks (safe for both App 2.0 and IDE).
 - **Embedded Web UI:** full control plane at `http://127.0.0.1:24180/ui/` for headless/CLI use.
 - **Local-first security:** loopback-only binding, DNS-rebinding protection, SSRF guards on upstream URLs and redirects, `0600` vault, masked secrets in all API responses, prompt-free telemetry.
 

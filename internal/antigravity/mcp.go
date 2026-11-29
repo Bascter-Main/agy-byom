@@ -170,9 +170,16 @@ func handleMCPTool(client *http.Client, baseURL, name string) (string, bool) {
 	}
 }
 
-// RunSessionStartHook emits a valid Antigravity SessionStart JSON hook payload
-// with a concise user_markdown status banner when agy-byom is running.
-// Returns `{}` cleanly (<250ms) when offline so it never blocks a session.
+// RunSessionStartHook is a compatibility no-op kept for older installed
+// hooks.json files (plugin versions <= 1.0.0). It ALWAYS prints `{}`.
+//
+// Why: the Antigravity IDE language server (2.5.x) crashes with
+// "panic: type mismatch: cannot convert string to message" inside
+// utils.scrubMessage when a SessionStart hook returns an injectSteps payload
+// (its proto scrubber mishandles the metadata map). The plugin therefore no
+// longer registers any lifecycle hooks; status is surfaced via the Studio UI
+// and the read-only MCP tools instead. This stub makes sure a stale hooks.json
+// from an old install can never take a session down.
 func RunSessionStartHook(gatewayBaseURL string) {
 	// Drain stdin with a short bound so an unclosed pipe never hangs session start
 	drained := make(chan struct{})
@@ -184,48 +191,7 @@ func RunSessionStartHook(gatewayBaseURL string) {
 	case <-drained:
 	case <-time.After(100 * time.Millisecond):
 	}
-
-	client := &http.Client{Timeout: 250 * time.Millisecond}
-	res, err := client.Get(strings.TrimRight(gatewayBaseURL, "/") + "/api/v1/overview")
-	if err != nil {
-		fmt.Println("{}")
-		return
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		fmt.Println("{}")
-		return
-	}
-	var payload struct {
-		Summary struct {
-			TotalRequests      int64   `json:"totalRequests"`
-			OverallCacheHitPct float64 `json:"overallCacheHitPct"`
-		} `json:"summary"`
-		Models []struct {
-			Ref string `json:"ref"`
-		} `json:"models"`
-	}
-	if err := json.NewDecoder(res.Body).Decode(&payload); err != nil {
-		fmt.Println("{}")
-		return
-	}
-	refs := make([]string, 0, len(payload.Models))
-	for _, m := range payload.Models {
-		refs = append(refs, m.Ref)
-	}
-	banner := fmt.Sprintf("⚡ **agy-byom active** (`%s`) · Models: `%s` · Requests: `%d` · Cache hit: `%.1f%%`",
-		gatewayBaseURL, strings.Join(refs, "`, `"), payload.Summary.TotalRequests, payload.Summary.OverallCacheHitPct)
-	out := map[string]any{
-		"injectSteps": []map[string]any{{
-			"systemMessage": map[string]any{
-				"systemMessage": "",
-				"metadata": map[string]any{
-					"user_markdown": banner,
-				},
-			},
-		}},
-	}
-	_ = json.NewEncoder(os.Stdout).Encode(out)
+	fmt.Println("{}")
 }
 
 // RunPreToolUseHook implements Antigravity's PreToolUse JSON contract to guard

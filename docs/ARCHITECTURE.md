@@ -59,7 +59,7 @@ There are three distinct "cache" concepts; agy-byom only manages the third:
 The bundled Antigravity plugin gives you an all-in-one **BYOM Studio** control plane directly inside Antigravity IDE alongside agent observability tools:
 - **BYOM Studio Sidecar (`plugin/sidecars/byom_studio/`)**: full 5-tab UI tailored for the IDE side pane (`Overview`, `Providers & APIs`, `Routing & Safety`, `Feed`, `Antigravity Sync`) — configure any custom provider and API dialect (`anthropic-messages` or `openai-compatible`), manage custom headers & thinking parameters, tune guardrails, sync `settings.json`, and monitor live telemetry without opening an external browser.
 - **MCP Server (`plugin/mcp_config.json`)**: exposes read-only tools `byom_status`, `byom_stats`, and `byom_routes` for agents.
-- **SessionStart Hook (`plugin/hooks.json`)**: shows a non-blocking status banner when the gateway is reachable; no `PreToolUse` shell interception is registered by default.
+- **No lifecycle hooks**: plugin versions ≤ 1.0.0 shipped a `SessionStart` status-banner hook, but the Antigravity IDE language server (2.5.x) panics (`type mismatch: cannot convert string to message` in its proto scrubber) when a hook returns an `injectSteps` payload — killing the chat session ("Failed to fetch"). The plugin no longer registers any hooks; `install-plugin` removes stale `hooks.json` from older installs, and `agy-byom hook session-start` is a `{}` no-op for backward compatibility. Status lives in the Studio UI and MCP tools.
 
 ---
 

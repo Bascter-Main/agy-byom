@@ -1,7 +1,6 @@
 {
   "name": "agy-byom",
-  "version": "1.0.0",
-  "description": "Self-contained BYOM Studio sidecar inside Antigravity IDE (configure any provider, API mode, models, routing, guardrails, sync, and live telemetry) plus read-only MCP tools and session status banner.",
-  "mcpConfig": "./mcp_config.json",
-  "hooks": "./hooks.json"
+  "version": "1.0.1",
+  "description": "Self-contained BYOM Studio sidecar inside Antigravity (configure any provider, API mode, models, routing, guardrails, sync, and live telemetry) plus read-only MCP tools. No lifecycle hooks are registered: the Antigravity IDE language server (2.5.x) panics in its SessionStart hook scrubber, so status is surfaced via the Studio UI and MCP tools instead.",
+  "mcpConfig": "./mcp_config.json"
 }

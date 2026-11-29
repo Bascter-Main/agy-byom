@@ -84,7 +84,7 @@ Usage:
   agy-byom status                                  Show live gateway status & metrics
   agy-byom doctor                                  Verify vault security, Antigravity sync & live upstreams
   agy-byom install [--sync]                        Install background service (systemd / launchd / Windows)
-  agy-byom install-plugin [--source ./plugin]      Install Antigravity plugin (Sidecar UI, MCP, Hooks, Rules, Skill)
+  agy-byom install-plugin [--source ./plugin]      Install Antigravity plugin (Sidecar UI, MCP, Rules, Skill)
   agy-byom uninstall [--keep-settings] [--purge]   Remove service (--purge also deletes vault, metrics & plugin)
   agy-byom mcp                                     Run stdio MCP telemetry server for Antigravity
   agy-byom hook <session-start|pre-tool-use>       Run Antigravity lifecycle hooks
@@ -480,8 +480,17 @@ func cmdInstallPlugin(args []string) error {
 	if err := copyDir(*srcDir, dstDir); err != nil {
 		return err
 	}
+	// Migration: plugin <= 1.0.0 shipped a SessionStart hooks.json whose
+	// injectSteps payload crashes the Antigravity IDE language server (2.5.x
+	// proto scrubber panic). Remove any stale copy so old installs are safe.
+	staleHooks := filepath.Join(dstDir, "hooks.json")
+	if _, err := os.Stat(staleHooks); err == nil {
+		if err := os.Remove(staleHooks); err == nil {
+			fmt.Println("✓ Removed legacy SessionStart hook (crashes Antigravity IDE LS 2.5.x); status now lives in the Studio UI + MCP tools")
+		}
+	}
 	patchInstalledPluginBinaryPaths(dstDir)
-	fmt.Printf("✓ Installed Antigravity plugin (Sidecar UI, MCP, Hooks, Rules, Skill) to:\n  %s\n", dstDir)
+	fmt.Printf("✓ Installed Antigravity plugin (Sidecar UI, MCP, Rules, Skill) to:\n  %s\n", dstDir)
 	return nil
 }
 
@@ -532,32 +541,8 @@ func patchInstalledPluginBinaryPaths(dstDir string) {
 		}
 	}
 
-	hooksPath := filepath.Join(dstDir, "hooks.json")
-	if raw, err := os.ReadFile(hooksPath); err == nil {
-		var doc map[string]any
-		if json.Unmarshal(raw, &doc) == nil {
-			if sess, ok := doc["agy-byom-session"].(map[string]any); ok {
-				if arr, ok := sess["SessionStart"].([]any); ok {
-					for _, item := range arr {
-						if m, ok := item.(map[string]any); ok {
-							cmdStr, _ := m["command"].(string)
-							if strings.HasPrefix(cmdStr, "agy-byom ") {
-								suffix := strings.TrimPrefix(cmdStr, "agy-byom")
-								quoted := binPath
-								if strings.ContainsRune(binPath, ' ') {
-									quoted = `"` + binPath + `"`
-								}
-								m["command"] = quoted + suffix
-							}
-						}
-					}
-				}
-			}
-			if out, err := json.MarshalIndent(doc, "", "  "); err == nil {
-				_ = os.WriteFile(hooksPath, append(out, '\n'), 0o644)
-			}
-		}
-	}
+	// hooks.json is intentionally no longer shipped (IDE LS 2.5.x panics on
+	// SessionStart injectSteps payloads). Nothing to patch here.
 }
 
 func copyDir(src, dst string) error {
