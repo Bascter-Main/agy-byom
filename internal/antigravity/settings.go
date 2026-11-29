@@ -28,6 +28,7 @@ type SyncStatus struct {
 	PendingKeys    []string           `json:"pendingKeys"`
 	InSync         bool               `json:"inSync"`
 	DesktopHook    DesktopHookStatus  `json:"desktopHook"`
+	IDE            IDESyncStatus      `json:"ide"`
 	Snippet        []CustomModelEntry `json:"snippet"`
 	EndpointBase   string             `json:"endpointBase"`
 }
@@ -99,6 +100,7 @@ func GetSyncStatus(cfg config.Config) SyncStatus {
 	st := SyncStatus{
 		SettingsPath: path,
 		DesktopHook:  desktop,
+		IDE:          GetIDESyncStatus(cfg),
 		Snippet:      desired,
 		EndpointBase: base,
 	}
@@ -136,15 +138,19 @@ func GetSyncStatus(cfg config.Config) SyncStatus {
 	return st
 }
 
-// ApplySync enables BOTH:
+// ApplySync enables ALL THREE surfaces:
 //  1. Antigravity Desktop App 2.0 native model dropdown integration (via fail-safe env.sh hook)
 //  2. Antigravity CLI settings.json customModelsConfig.customModels array (with backup, OAuth untouched)
+//  3. Antigravity IDE user settings.json (jetski.cloudCodeUrl + language server env), when the IDE is installed
 func ApplySync(cfg config.Config) (SyncStatus, error) {
 	if _, err := InstallDesktopHook(cfg); err != nil {
 		return SyncStatus{}, fmt.Errorf("install desktop env hook: %w", err)
 	}
 	if err := applyCLISettings(cfg); err != nil {
 		return SyncStatus{}, err
+	}
+	if _, err := applyIDESettings(cfg); err != nil {
+		return SyncStatus{}, fmt.Errorf("apply IDE settings: %w", err)
 	}
 	return GetSyncStatus(cfg), nil
 }
@@ -199,10 +205,11 @@ func applyCLISettings(cfg config.Config) error {
 	return writeJSONAtomic(path, doc)
 }
 
-// RemoveSync cleanly removes BOTH the Desktop App env hook and agy-byom entries
-// from Antigravity CLI settings.json.
+// RemoveSync cleanly removes the Desktop App env hook, agy-byom entries from
+// Antigravity CLI settings.json, and the gateway keys from IDE settings.json.
 func RemoveSync(cfg config.Config) (SyncStatus, error) {
 	_, _ = RemoveDesktopHook()
+	_ = removeIDESettings(cfg)
 
 	path := ResolveSettingsPath(cfg)
 	raw, err := os.ReadFile(path)

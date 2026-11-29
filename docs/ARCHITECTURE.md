@@ -30,6 +30,18 @@
   - `GET /v1alpha:fetchConfig` (AICode Mendel) → `InjectOrchestratorRolesIntoAICodeConfig`
 - All other CloudCode/AICode traffic—including every prompt sent to native Google/Claude/GPT models—is forwarded unmodified via `handleUpstreamPassthrough` with the session's own OAuth headers.
 
+### B2. Three Integration Surfaces (`internal/antigravity/`)
+
+Antigravity ships as three separate products; `ApplySync` enables all detected ones, and `RemoveSync` reverses only what agy-byom owns:
+
+| Surface | Mechanism | Files touched |
+|---|---|---|
+| **Desktop App 2.0** | Fail-safe shell env hook injects `CLOUD_CODE_URL` / `GOOGLE_GEMINI_BASE_URL` / `AICODE_ENDPOINT_URL` only when `ANTIGRAVITY_RESOLVING_ENVIRONMENT=1` and `/healthz` responds; scrubs them in child terminals | `env.sh` + login/interactive RC marker block (`envhook.go`) |
+| **CLI (`agy`)** | `customModelsConfig.customModels` entries with `gemini-api://http://127.0.0.1:<port>/models/<id>` names | `~/.gemini/antigravity-cli/settings.json` (`settings.go`) |
+| **Antigravity IDE** (VS Code-based editor) | Two documented user settings merged into the IDE `settings.json`: `jetski.cloudCodeUrl` → gateway (catalog + executor roles flow through the same CloudCode injection as App 2.0), and `codeiumDev.languageServerEnv` → `GEMINI_API_KEY=agy-byom-local` + `GOOGLE_GEMINI_BASE_URL` so the IDE language server's `gemini-api://` client reaches the gateway | `~/.config/Antigravity IDE/User/settings.json` (Linux), `%APPDATA%\Antigravity IDE\User\settings.json` (Windows), `~/Library/Application Support/Antigravity IDE/User/settings.json` (macOS) (`idesettings.go`) |
+
+IDE sync safety rules: every unrelated settings key is preserved (JSONC comments/trailing commas are parsed, values round-tripped); a one-time `0600` `.agy-byom.bak` backup is kept; a real user-provided `GEMINI_API_KEY` or non-loopback `GOOGLE_GEMINI_BASE_URL` is never overwritten or removed; an unparseable file is left byte-identical and reported. OAuth tokens live in the IDE's state database and are never read or written. Restart the IDE once after applying so the language server picks up the new endpoint and env.
+
 ### C. Prompt Cache Behavior (what is and is not touched)
 
 There are three distinct "cache" concepts; agy-byom only manages the third:

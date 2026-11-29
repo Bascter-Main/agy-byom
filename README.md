@@ -1,6 +1,6 @@
 # agy-byom — BYOM / BYOK for Google Antigravity
 
-**Bring Your Own Model & Key into Antigravity IDE.** Add any OpenAI-compatible or Anthropic Messages model — OpenRouter, DeepSeek, Ollama, vLLM, or your own API — to the **model picker** and **Executor Model** slot, running **side-by-side with native Gemini, Claude, and GPT models**. Your Google OAuth session stays untouched.
+**Bring Your Own Model & Key into Google Antigravity — App 2.0, IDE, and CLI.** Add any OpenAI-compatible or Anthropic Messages model — OpenRouter, DeepSeek, Ollama, vLLM, or your own API — to the **model picker** and **Executor Model** slot, running **side-by-side with native Gemini, Claude, and GPT models**. Your Google OAuth session stays untouched.
 
 <p align="center">
   <img src="docs/images/byom-studio.png" alt="BYOM Studio sidecar inside Antigravity IDE — live KPIs, cache hit rate, traffic chart, and context window" width="720" />
@@ -19,6 +19,7 @@ Antigravity ships with excellent native models, but you may already pay for Open
 | **Custom models in the picker** | Injected into unused placeholder slots (`MODEL_PLACEHOLDER_M334..M365`) alongside Gemini / Claude / GPT |
 | **Custom Executor Model** | Registered in `orchestrator-model-roles.executors` — pick your BYOK model for searches, edits, builds, and tests |
 | **Native models untouched** | All Google/Claude/GPT requests pass through with your session OAuth headers intact |
+| **App 2.0 + IDE + CLI** | One `Save & Apply` syncs all three Antigravity surfaces; IDE settings are merged safely with backup, secrets preserved |
 | **Thinking effort control** | Low / High / Extra effort levels mapped to Anthropic adaptive thinking or OpenAI reasoning |
 | **All-in-one Studio UI** | Configure providers, fetch models, test, save & apply — inside the IDE sidecar, no browser needed |
 
@@ -72,7 +73,9 @@ This builds the binary, creates a `0600` config vault, installs the background s
 
 1. Open **Antigravity IDE** → right pane → **BYOM Studio** (or `http://127.0.0.1:24180/ui/`).
 2. **Providers & APIs** → pick a preset (OpenAI-Compatible, Anthropic, OpenRouter, DeepSeek, Ollama/vLLM) → paste **Base URL** + **API key** → **Fetch models** → **Test**.
-3. **Save & Apply** → restart Antigravity Desktop once → your models appear in the **model picker** and **Executor Model** dropdown, ready to use alongside native models.
+3. **Save & Apply** → restart Antigravity (App 2.0 and/or IDE) once → your models appear in the **model picker** and **Executor Model** dropdown, ready to use alongside native models.
+
+> **Antigravity IDE support:** if the IDE (the VS Code-based editor) is installed, `Save & Apply` also merges two settings into its `settings.json` (`jetski.cloudCodeUrl` + language-server env) so BYOM models show up there too. All your existing IDE settings and secrets are preserved, with a one-time `.agy-byom.bak` backup. `agy-byom doctor` reports IDE sync status.
 
 <details>
 <summary>Manual install &amp; optional OMP import</summary>
@@ -129,7 +132,7 @@ See [docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md) and [docs/ARCHITECTURE.md](
 
 ```mermaid
 flowchart LR
-    A["Antigravity IDE / CLI"] -->|"Gemini wire"| B["agy-byom (127.0.0.1:24180)"]
+    A["Antigravity App 2.0 / IDE / CLI"] -->|"Gemini wire"| B["agy-byom (127.0.0.1:24180)"]
     A -->|"CloudCode catalog"| C["Placeholder slot injector"]
     B --> D["Guard + Smart Router"]
     D --> E["Protocol Translator"]

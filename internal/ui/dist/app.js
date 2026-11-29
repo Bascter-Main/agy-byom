@@ -634,6 +634,7 @@ function renderRoutingForm() {
 
   $("#agy-settings-path").value = agy.settingsPath || "";
   $("#agy-prefix").value = agy.modelPrefix || "";
+  $("#agy-ide-settings-path").value = agy.ideSettingsPath || "";
 }
 
 function collectRoutingAndSettings() {
@@ -665,6 +666,7 @@ function collectRoutingAndSettings() {
 
   state.config.antigravity.settingsPath = $("#agy-settings-path").value.trim();
   state.config.antigravity.modelPrefix = $("#agy-prefix").value.trim();
+  state.config.antigravity.ideSettingsPath = $("#agy-ide-settings-path").value.trim();
   state.config.antigravity.exposeTierAliases = false;
 }
 
@@ -672,20 +674,27 @@ function renderAntigravity() {
   const agy = state.overview.antigravity;
   if (!agy) return;
   const dh = agy.desktopHook || {};
+  const ide = agy.ide || {};
   const deskBadge = dh.installed
     ? `<span class="badge badge-green">Desktop Hook: Active</span>`
     : `<span class="badge badge-amber">Desktop Hook: Inactive</span>`;
   const cliBadge = (agy.pendingKeys || []).length === 0 && (agy.syncedKeys || []).length > 0
     ? `<span class="badge badge-green">CLI: ${(agy.syncedKeys || []).length} models synced</span>`
     : `<span class="badge badge-amber">CLI: ${(agy.pendingKeys || []).length} pending</span>`;
+  const ideBadge = !ide.installed
+    ? `<span class="badge">IDE: Not detected</span>`
+    : ide.inSync
+      ? `<span class="badge badge-green">IDE: Synced</span>`
+      : `<span class="badge badge-amber">IDE: Pending</span>`;
   $("#agy-sync-box").innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
       <strong>Integration Status</strong>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;">${deskBadge} ${cliBadge}</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">${deskBadge} ${cliBadge} ${ideBadge}</div>
     </div>
     <div class="muted">Desktop Hook / Launcher: <code>${esc(dh.rcFile || dh.envFile || "—")}</code> (fail-safe when gateway is offline)</div>
     <div class="muted">CLI Settings: <code>${esc(agy.settingsPath)}</code> ${agy.backupExists ? "• backup (.agy-byom.bak) present" : ""}</div>
-    <div class="muted" style="margin-top:8px;color:var(--cyan);">Restart Antigravity Desktop once after enabling integration so BYOM models appear alongside native models.</div>
+    ${ide.installed ? `<div class="muted">IDE Settings: <code>${esc(ide.settingsPath)}</code> ${ide.backupExists ? "• backup (.agy-byom.bak) present" : ""}${ide.note ? ` • <span style="color:var(--amber,#f59e0b);">${esc(ide.note)}</span>` : ""}</div>` : ""}
+    <div class="muted" style="margin-top:8px;color:var(--cyan);">Restart Antigravity Desktop / IDE once after enabling integration so BYOM models appear alongside native models.</div>
   `;
   const snippetObj = {
     modelProvider: "gemini",
@@ -823,20 +832,24 @@ function renderOnboardingAndStatus() {
   const pending = (agy.pendingKeys || []).length;
   const synced = (agy.syncedKeys || []).length;
   const hookOk = agy.desktopHook?.installed;
-  if (pending > 0 || !hookOk) {
+  const idePending = agy.ide?.installed && !agy.ide?.inSync;
+  if (pending > 0 || !hookOk || idePending) {
     banner.classList.remove("hidden");
     $("#onboard-title").textContent = "Almost ready";
     $("#onboard-sub").textContent = pending > 0
       ? `${pending} model(s) pending Antigravity sync. Click Save & Apply or Apply now.`
-      : "Desktop hook inactive. Click Apply now to enable Antigravity integration.";
+      : idePending
+        ? "Antigravity IDE settings pending sync. Click Apply now to enable IDE integration."
+        : "Desktop hook inactive. Click Apply now to enable Antigravity integration.";
     $("#btn-onboard-action").textContent = "Apply now";
     status.classList.remove("hidden");
-    statusText.textContent = `Antigravity integration pending (${pending} models).`;
+    statusText.textContent = `Antigravity integration pending (${pending} models${idePending ? ", IDE" : ""}).`;
     statusBtn.classList.remove("hidden");
   } else {
     banner.classList.add("hidden");
     status.classList.remove("hidden");
-    statusText.textContent = `Ready — ${synced} BYOM model(s) synced to Antigravity. Native Google models untouched.`;
+    const ideNote = agy.ide?.installed ? " + IDE" : "";
+    statusText.textContent = `Ready — ${synced} BYOM model(s) synced to Antigravity${ideNote}. Native Google models untouched.`;
     statusBtn.classList.add("hidden");
   }
 }

@@ -469,7 +469,7 @@
             <div class="card-header">
               <div>
                 <h3>Antigravity Sync (OAuth-Safe)</h3>
-                <p class="muted">Updates only <code>customModelsConfig.customModels</code> in <code>settings.json</code> and fail-safe Desktop hooks. Native Google/Claude/GPT models remain untouched.</p>
+                <p class="muted">Syncs App 2.0 hooks, CLI <code>customModelsConfig</code>, and Antigravity IDE settings. Native Google/Claude/GPT models remain untouched.</p>
               </div>
             </div>
 
@@ -483,6 +483,10 @@
               <div class="field">
                 <label>Display Label Prefix (optional)</label>
                 <input type="text" id="agy-prefix" placeholder="(empty)" />
+              </div>
+              <div class="field">
+                <label>Antigravity IDE settings.json Path (auto-detected)</label>
+                <input type="text" id="agy-ide-settings-path" placeholder="~/.config/Antigravity IDE/User/settings.json" />
               </div>
             </div>
 

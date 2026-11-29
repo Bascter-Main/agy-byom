@@ -132,6 +132,7 @@ type GuardrailConfig struct {
 
 type AntigravityConfig struct {
 	SettingsPath      string   `json:"settingsPath"`      // Default: ~/.gemini/antigravity-cli/settings.json
+	IDESettingsPath   string   `json:"ideSettingsPath,omitempty"` // Antigravity IDE user settings.json (auto-detected when empty)
 	ExposeTierAliases bool     `json:"exposeTierAliases"` // Also register byom-fast / byom-pro smart aliases
 	ModelPrefix       string   `json:"modelPrefix"`       // Prefix in Antigravity model picker, e.g., "byom/"
 	SyncedModels      []string `json:"syncedModels,omitempty"`

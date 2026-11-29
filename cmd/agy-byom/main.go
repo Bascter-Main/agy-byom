@@ -288,6 +288,14 @@ func cmdDoctor(args []string) error {
 
 	st := antigravity.GetSyncStatus(cfg)
 	fmt.Printf("[Antigravity]  %s (inSync=%v, synced=%d, pending=%d)\n", st.SettingsPath, st.InSync, len(st.SyncedKeys), len(st.PendingKeys))
+	if st.IDE.Installed {
+		fmt.Printf("[Antigravity IDE] %s (inSync=%v)\n", st.IDE.SettingsPath, st.IDE.InSync)
+		if st.IDE.Note != "" {
+			fmt.Printf("  ! %s\n", st.IDE.Note)
+		}
+	} else {
+		fmt.Println("[Antigravity IDE] - Not detected (CLI/App integration only)")
+	}
 
 	client := &http.Client{Timeout: 3 * time.Second}
 	if resp, err := client.Get(base + "/healthz"); err == nil {
