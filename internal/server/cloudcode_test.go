@@ -50,7 +50,7 @@ func TestCloudCodeFetchAvailableModelsInjection(t *testing.T) {
 			Name:    "Minimax",
 			Enabled: true,
 			API:     "anthropic-messages",
-			BaseURL: "https://aiapi.2tocom.space",
+			BaseURL: "https://api.minimax.example.com",
 			APIKey:  config.NewSecret("sk-mm"),
 			Models: []config.ModelConfig{{
 				ID:            "MiniMax-M3.1-Flash",
@@ -69,7 +69,7 @@ func TestCloudCodeFetchAvailableModelsInjection(t *testing.T) {
 			Name:    "Qwen",
 			Enabled: true,
 			API:     "anthropic-messages",
-			BaseURL: "https://qwenapi.2tocom.space",
+			BaseURL: "https://api.qwen.example.com",
 			APIKey:  config.NewSecret("sk-qw"),
 			Models: []config.ModelConfig{{
 				ID:            "qwen4-max",
@@ -166,7 +166,7 @@ func TestCloudCodeListExperimentsInjectsBYOMExecutors(t *testing.T) {
 		Name:    "Qwen",
 		Enabled: true,
 		API:     "anthropic-messages",
-		BaseURL: "https://qwenapi.2tocom.space",
+		BaseURL: "https://api.qwen.example.com",
 		APIKey:  config.NewSecret("sk-qw"),
 		Models: []config.ModelConfig{{
 			ID: "qwen4-max", Alias: "qwen4-max", Name: "Qwen 4 Max", Enabled: true,
@@ -250,7 +250,7 @@ func TestAICodeFetchConfigInjectsBYOMExecutors(t *testing.T) {
 		Name:    "Minimax",
 		Enabled: true,
 		API:     "anthropic-messages",
-		BaseURL: "https://aiapi.2tocom.space",
+		BaseURL: "https://api.minimax.example.com",
 		APIKey:  config.NewSecret("sk-mm"),
 		Models: []config.ModelConfig{{
 			ID: "MiniMax-M3.1-Flash", Alias: "minimax-m3.1-flash", Name: "MiniMax M3.1 Flash", Enabled: true,

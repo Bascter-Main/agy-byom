@@ -31,7 +31,7 @@ func TestApplyAndRemoveSyncPreservesUserSettings(t *testing.T) {
 			Name:    "Minimax",
 			Enabled: true,
 			API:     "anthropic-messages",
-			BaseURL: "https://aiapi.2tocom.space",
+			BaseURL: "https://api.minimax.example.com",
 			APIKey:  config.NewSecret("sk-mm"),
 			Models: []config.ModelConfig{{
 				ID:            "MiniMax-M3.1-Flash",
@@ -47,7 +47,7 @@ func TestApplyAndRemoveSyncPreservesUserSettings(t *testing.T) {
 			Name:    "Qwen",
 			Enabled: true,
 			API:     "anthropic-messages",
-			BaseURL: "https://qwenapi.2tocom.space",
+			BaseURL: "https://api.qwen.example.com",
 			APIKey:  config.NewSecret("sk-qw"),
 			Models: []config.ModelConfig{{
 				ID:            "qwen4-max",

@@ -30,6 +30,16 @@
   - `GET /v1alpha:fetchConfig` (AICode Mendel) → `InjectOrchestratorRolesIntoAICodeConfig`
 - All other CloudCode/AICode traffic—including every prompt sent to native Google/Claude/GPT models—is forwarded unmodified via `handleUpstreamPassthrough` with the session's own OAuth headers.
 
+### C. Prompt Cache Behavior (what is and is not touched)
+
+There are three distinct "cache" concepts; agy-byom only manages the third:
+
+1. **Native model prompt cache (Google/Claude/GPT via OAuth):** never touched. Native requests bypass the translator entirely (`handleUpstreamPassthrough`), so Google's server-side implicit caching and any client cache hints pass through byte-for-byte. agy-byom writes no cache-disabling flags into `settings.json` or the desktop env hook.
+2. **HTTP `Cache-Control: no-cache` on SSE responses:** this is an HTTP transport header on streaming responses (`text/event-stream`) so intermediaries never buffer or replay a live stream. It has no effect on LLM prompt caching.
+3. **BYOM upstream prompt cache (`cache_control: ephemeral`):** for Anthropic Messages providers, the translator injects up to 4 sliding breakpoints (system, last tool, last two user turns) so multi-turn agent loops get prefix cache hits. Controlled by `routing.promptCacheControl` (default **on**). OpenAI-compatible providers use server-side automatic prefix caching; the gateway only reads `usage.prompt_tokens_details.cached_tokens` for telemetry.
+
+**Background guard and cache:** when a request is classified as a background utility call (title generation, `/compact` summary), it is routed to `BackgroundModel` at `minimal` effort and translated with `SkipCache: true` — no `cache_control` breakpoints are emitted for that one request. Rationale: utility prompts are one-shot and share no prefix with the main conversation; writing an ephemeral cache entry for them would cost a cache-write premium (Anthropic charges ~1.25× for cache creation) with zero chance of a later hit, and would occupy one of the 4 breakpoint slots. This never applies to interactive turns: the guard requires no tools/media, ≤4000 approx input tokens, and an explicit utility hint (or the `flash_lite` tier). The main conversation's cache breakpoints are unaffected.
+
 ---
 
 ## 2. Antigravity Plugin & BYOM Studio (`plugin/`)

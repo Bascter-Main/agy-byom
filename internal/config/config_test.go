@@ -10,7 +10,7 @@ import (
 
 const sampleOMPYAML = `providers:
   minimax:
-    baseUrl: https://aiapi.2tocom.space
+    baseUrl: https://api.minimax.example.com
     api: anthropic-messages
     auth: apiKey
     apiKey: sk-test-minimax-secret-123456
@@ -33,7 +33,7 @@ const sampleOMPYAML = `providers:
       maxTokens: 512000
       supportsTools: true
   qwen:
-    baseUrl: https://qwenapi.2tocom.space
+    baseUrl: https://api.qwen.example.com
     api: anthropic-messages
     auth: apiKey
     apiKey: sk-test-qwen-secret-987654
@@ -67,7 +67,7 @@ func TestParseOMPModelsYAMLAndSmartRouting(t *testing.T) {
 		t.Fatalf("expected 2 providers, got %d", len(providers))
 	}
 	mm := providers[0]
-	if mm.ID != "minimax" || mm.BaseURL != "https://aiapi.2tocom.space" || mm.API != "anthropic-messages" {
+	if mm.ID != "minimax" || mm.BaseURL != "https://api.minimax.example.com" || mm.API != "anthropic-messages" {
 		t.Fatalf("unexpected minimax provider: %+v", mm)
 	}
 	if mm.APIKey.Expose() != "sk-test-minimax-secret-123456" {
@@ -147,7 +147,7 @@ func TestSecretRedactionAndVaultRoundTrip(t *testing.T) {
 }
 
 func TestSSRFValidation(t *testing.T) {
-	if err := ValidateUpstreamURL("https://aiapi.2tocom.space", false); err != nil {
+	if err := ValidateUpstreamURL("https://api.minimax.example.com", false); err != nil {
 		t.Fatalf("expected valid https url: %v", err)
 	}
 	if err := ValidateUpstreamURL("http://127.0.0.1:8080", false); err != nil {
@@ -192,7 +192,7 @@ func TestStoreLoadValidatesAndCustomHeadersMasked(t *testing.T) {
 		Name:          "P1",
 		Enabled:       true,
 		API:           "anthropic-messages",
-		BaseURL:       "https://aiapi.2tocom.space",
+		BaseURL:       "https://api.minimax.example.com",
 		AuthType:      "apiKey",
 		APIKey:        NewSecret("sk-real-secret-9999"),
 		CustomHeaders: map[string]string{"X-Gateway": "gw-secret-value-8888"},
@@ -221,7 +221,7 @@ func TestStoreLoadValidatesAndCustomHeadersMasked(t *testing.T) {
 	incoming.Providers = append(incoming.Providers, ProviderConfig{
 		ID:       "p2",
 		Enabled:  true,
-		BaseURL:  "https://aiapi.2tocom.space",
+		BaseURL:  "https://api.minimax.example.com",
 		AuthType: "apiKey",
 		APIKey:   NewSecret("sk-a••••9f2e"),
 		Models:   []ModelConfig{{ID: "m2", Alias: "m2", Enabled: true}},

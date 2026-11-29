@@ -249,6 +249,10 @@ func detectTierKey(req string) string {
 
 // isBackgroundUtilityRequest detects lightweight non-interactive agent utility
 // calls (conversation title generation, /compact summaries, /btw side-queries).
+// Only the flash_lite tier is treated as background unconditionally; for any
+// other model the request must be small AND match a utility hint, so real
+// interactive turns on the user's chosen model are never rerouted or stripped
+// of prompt-cache breakpoints by accident.
 func isBackgroundUtilityRequest(reqModel string, sig protocol.RequestSignals) bool {
 	l := strings.ToLower(reqModel)
 	if l == "flash_lite" || strings.Contains(l, "flash-lite") || strings.Contains(l, "flash_lite") {

@@ -16,7 +16,7 @@ func testConfig() config.Config {
 			Name:    "Minimax",
 			Enabled: true,
 			API:     "anthropic-messages",
-			BaseURL: "https://aiapi.2tocom.space",
+			BaseURL: "https://api.minimax.example.com",
 			APIKey:  config.NewSecret("sk-mm"),
 			Models: []config.ModelConfig{{
 				ID:            "MiniMax-M3.1-Flash",
@@ -31,7 +31,7 @@ func testConfig() config.Config {
 			Name:    "Qwen",
 			Enabled: true,
 			API:     "anthropic-messages",
-			BaseURL: "https://qwenapi.2tocom.space",
+			BaseURL: "https://api.qwen.example.com",
 			APIKey:  config.NewSecret("sk-qw"),
 			Models: []config.ModelConfig{{
 				ID:            "qwen4-max",
@@ -86,6 +86,20 @@ func TestTierAndMultimodalAndBackgroundRouting(t *testing.T) {
 	}
 	if plan.Primary.Ref != "minimax/MiniMax-M3.1-Flash" || plan.Primary.Reason != "background-guard" || plan.Primary.EffortOverride != "minimal" {
 		t.Fatalf("expected background guard -> minimax minimal, got %+v", plan.Primary)
+	}
+
+	// 4b. A normal interactive turn on the user's chosen model must NOT be
+	// rerouted by the background guard (keeps model choice + prompt cache).
+	plan, err = Resolve(cfg, "qwen4-max", protocol.RequestSignals{
+		SystemPreview:   "You are a helpful coding assistant.",
+		LastUserPreview: "Please refactor this function and add tests.",
+		HasTools:        true,
+	}, guard)
+	if err != nil {
+		t.Fatalf("resolve interactive: %v", err)
+	}
+	if plan.Primary.Ref != "qwen/qwen4-max" || plan.Primary.Reason != "direct" {
+		t.Fatalf("expected direct qwen route for interactive turn, got %s (%s)", plan.Primary.Ref, plan.Primary.Reason)
 	}
 
 	// 5. Circuit breaker open on minimax -> immediate failover to qwen

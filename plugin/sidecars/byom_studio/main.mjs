@@ -637,7 +637,7 @@ const HTML = `<!DOCTYPE html>
           <label class="switch"><input type="checkbox" id="rt-fallback-enabled" /><span></span></label>
         </div>
         <div class="toggle-row">
-          <div><strong>Anthropic prompt cache control</strong></div>
+          <div><strong>Anthropic prompt cache control</strong><div class="mut">Sliding ephemeral breakpoints for BYOM models only. Native Google/Claude/GPT caching is never touched.</div></div>
           <label class="switch"><input type="checkbox" id="rt-prompt-cache" /><span></span></label>
         </div>
       </div>
