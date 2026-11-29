@@ -19,7 +19,7 @@ Antigravity ships with excellent native models, but you may already pay for Open
 | **Custom models in the picker** | Injected into unused placeholder slots (`MODEL_PLACEHOLDER_M334..M365`) alongside Gemini / Claude / GPT |
 | **Custom Executor Model** | Registered in `orchestrator-model-roles.executors` — pick your BYOK model for searches, edits, builds, and tests |
 | **Native models untouched** | All Google/Claude/GPT requests pass through with your session OAuth headers intact |
-| **App 2.0 + IDE + CLI** | One `Save & Apply` syncs all three Antigravity surfaces; IDE settings are merged safely with backup, secrets preserved |
+| **App 2.0 + IDE + CLI** | One `Save & Apply` syncs all three Antigravity surfaces — the same BYOM models show up in both the App and the IDE pickers; IDE settings are merged safely with backup, secrets preserved |
 | **Thinking effort control** | Low / High / Extra effort levels mapped to Anthropic adaptive thinking or OpenAI reasoning |
 | **All-in-one Studio UI** | Configure providers, fetch models, test, save & apply — inside the IDE sidecar, no browser needed |
 
@@ -27,11 +27,17 @@ Antigravity ships with excellent native models, but you may already pay for Open
 
 ## Screenshots
 
-### BYOM models in the Antigravity model picker
+### BYOM models in the Antigravity model picker — App 2.0 **and** IDE
 
-Custom models appear right next to native Gemini, Claude, and GPT entries, with full thinking-effort submenus:
+The same custom models appear in **both** products: the **Antigravity App 2.0** and the **Antigravity IDE**, right next to native Gemini, Claude, and GPT entries, with full thinking-effort submenus:
 
-![Antigravity model picker showing MiniMax M3.1 Flash and Qwen 4 Max alongside native Gemini and Claude models with Low/High/Extra thinking effort](docs/images/model-picker.png)
+**Antigravity App 2.0:**
+
+![Antigravity App 2.0 model picker showing MiniMax M3.1 Flash and Qwen 4 Max alongside native Gemini and Claude models with Low/High/Extra thinking effort](docs/images/model-picker.png)
+
+**Antigravity IDE** — identical picker, same models, same effort levels:
+
+![Antigravity IDE model picker showing MiniMax M3.1 Flash and Qwen 4 Max with Low/Medium/High thinking effort alongside native Gemini 3.8 Flash, Claude Sonnet 4.6, Claude Opus 4.6, and GPT-OSS 120B](docs/images/ide-model-picker.png)
 
 ### Custom model as Executor in Orchestrator Settings
 
@@ -75,7 +81,7 @@ This builds the binary, creates a `0600` config vault, installs the background s
 2. **Providers & APIs** → pick a preset (OpenAI-Compatible, Anthropic, OpenRouter, DeepSeek, Ollama/vLLM) → paste **Base URL** + **API key** → **Fetch models** → **Test**.
 3. **Save & Apply** → restart Antigravity (App 2.0 and/or IDE) once → your models appear in the **model picker** and **Executor Model** dropdown, ready to use alongside native models.
 
-> **Antigravity IDE support:** if the IDE (the VS Code-based editor) is installed, `Save & Apply` also merges two settings into its `settings.json` (`jetski.cloudCodeUrl` + language-server env) so BYOM models show up there too. All your existing IDE settings and secrets are preserved, with a one-time `.agy-byom.bak` backup. `agy-byom doctor` reports IDE sync status.
+> **Antigravity IDE support:** if the IDE (the VS Code-based editor) is installed, `Save & Apply` also merges two settings into its `settings.json` (`jetski.cloudCodeUrl` + language-server env) so the **same BYOM models appear in the IDE model picker too** — App 2.0 and IDE work side by side. All your existing IDE settings and secrets are preserved, with a one-time `.agy-byom.bak` backup. `agy-byom doctor` reports IDE sync status.
 
 <details>
 <summary>Manual install &amp; optional OMP import</summary>
