@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "agy-byom-telemetry": {
+      "command": "agy-byom",
+      "args": ["mcp"]
+    }
+  }
+}

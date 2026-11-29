@@ -1,0 +1,178 @@
+package config
+
+import (
+	"encoding/json"
+	"strings"
+	"time"
+)
+
+const (
+	DefaultListenHost = "127.0.0.1"
+	DefaultListenPort = 24180
+	CurrentSchemaVer  = 1
+)
+
+type Config struct {
+	SchemaVersion int               `json:"schemaVersion"`
+	Server        ServerConfig      `json:"server"`
+	Providers     []ProviderConfig  `json:"providers"`
+	Routing       RoutingConfig     `json:"routing"`
+	Guardrails    GuardrailConfig   `json:"guardrails"`
+	Antigravity   AntigravityConfig `json:"antigravity"`
+	UpdatedAt     time.Time         `json:"updatedAt,omitempty"`
+}
+
+type ServerConfig struct {
+	Host             string `json:"host"`
+	Port             int    `json:"port"`
+	AllowInsecureLAN bool   `json:"allowInsecureLan,omitempty"` // Explicit opt-in for http:// LAN upstreams
+	ReadTimeoutSec   int    `json:"readTimeoutSec"`
+	WriteTimeoutSec  int    `json:"writeTimeoutSec"`
+	UpstreamTimeout  int    `json:"upstreamTimeoutSec"`
+	LogPrompts       bool   `json:"logPrompts"` // Always false by default for privacy
+}
+
+type ProviderConfig struct {
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	Enabled       bool              `json:"enabled"`
+	API           string            `json:"api"`     // "anthropic-messages" (default)
+	BaseURL       string            `json:"baseUrl"` // e.g., https://api.example.com
+	AuthType      string            `json:"auth"`    // "apiKey" (x-api-key) or "bearer" (Authorization: Bearer)
+	APIKey        SecretString      `json:"apiKey"`  // Redacted on standard MarshalJSON
+	CustomHeaders map[string]string `json:"customHeaders,omitempty"`
+	Source        string            `json:"source,omitempty"` // "omp" or "manual"
+	Models        []ModelConfig     `json:"models"`
+}
+
+// MarshalJSON redacts CustomHeaders values alongside SecretString APIKey so
+// public API/JSON responses never disclose bearer tokens or custom auth headers.
+func (p ProviderConfig) MarshalJSON() ([]byte, error) {
+	type providerAlias ProviderConfig
+	out := providerAlias(p)
+	if len(p.CustomHeaders) > 0 {
+		masked := make(map[string]string, len(p.CustomHeaders))
+		for k, v := range p.CustomHeaders {
+			if strings.TrimSpace(v) != "" {
+				masked[k] = NewSecret(v).Masked()
+			} else {
+				masked[k] = v
+			}
+		}
+		out.CustomHeaders = masked
+	}
+	return json.Marshal(out)
+}
+
+// NormalizeAPIType maps common provider API dialect aliases to the canonical
+// values accepted by ValidateConfig ("anthropic-messages" or "openai-compatible").
+func NormalizeAPIType(api string) string {
+	switch strings.ToLower(strings.TrimSpace(api)) {
+	case "", "anthropic", "anthropic-messages":
+		return "anthropic-messages"
+	case "openai", "openai-compatible", "openai-completions", "chat-completions":
+		return "openai-compatible"
+	default:
+		return strings.TrimSpace(api)
+	}
+}
+
+type ThinkingConfig struct {
+	Mode         string   `json:"mode"`         // "anthropic-adaptive", "enabled", "off"
+	Efforts      []string `json:"efforts"`      // e.g., ["minimal","low","medium","high","xhigh","max"]
+	DefaultLevel string   `json:"defaultLevel"` // e.g., "high"
+	BudgetTokens int      `json:"budgetTokens,omitempty"`
+}
+
+type ModelConfig struct {
+	ID            string         `json:"id"`    // Upstream model ID, e.g., "MiniMax-M3.1-Flash"
+	Alias         string         `json:"alias"` // Short alias exposed to Antigravity, e.g., "minimax-m3.1-flash"
+	Name          string         `json:"name"`  // Human-readable name
+	Enabled       bool           `json:"enabled"`
+	Inputs        []string       `json:"inputs"` // ["text"], ["text","image","video"]
+	Reasoning     bool           `json:"reasoning"`
+	Thinking      ThinkingConfig `json:"thinking"`
+	ContextWindow int            `json:"contextWindow"`
+	MaxTokens     int            `json:"maxTokens"`
+	DefaultMaxOut int            `json:"defaultMaxOut"` // Safe default max_tokens when client omits it
+	SupportsTools bool           `json:"supportsTools"`
+	Priority      int            `json:"priority,omitempty"` // Lower = preferred for tie-break
+	Tags          []string       `json:"tags,omitempty"`     // e.g., ["unlimited", "fast"]
+}
+
+func (m ModelConfig) SupportsMedia(kind string) bool {
+	for _, in := range m.Inputs {
+		if in == kind {
+			return true
+		}
+	}
+	return false
+}
+
+type RoutingConfig struct {
+	DefaultModel        string            `json:"defaultModel"`        // "provider/model" or alias
+	TierMap             map[string]string `json:"tierMap"`             // flash, flash_lite, pro -> "provider/model"
+	BackgroundGuard     bool              `json:"backgroundGuard"`     // Detect title/compact/btw -> route to fast model + low effort
+	BackgroundModel     string            `json:"backgroundModel"`     // e.g., "minimax/MiniMax-M3.1-Flash"
+	BackgroundEffort    string            `json:"backgroundEffort"`    // e.g., "minimal"
+	MultimodalAutoRoute bool              `json:"multimodalAutoRoute"` // Auto-route image/video requests to multimodal model
+	MultimodalModel     string            `json:"multimodalModel"`     // e.g., "qwen/qwen4-max"
+	FallbackEnabled     bool              `json:"fallbackEnabled"`
+	FallbackOrder       []string          `json:"fallbackOrder"`      // Ordered list of "provider/model"
+	PromptCacheControl  bool              `json:"promptCacheControl"` // Inject Anthropic ephemeral cache_control breakpoints
+}
+
+type GuardrailConfig struct {
+	MaxRequestsPerMinute int `json:"maxRequestsPerMinute"` // Anti-runaway-loop protection per minute
+	MaxConcurrent        int `json:"maxConcurrent"`        // Concurrent upstream requests cap
+	BreakerFailureLimit  int `json:"breakerFailureLimit"`  // Consecutive 5xx/network failures before tripping breaker
+	BreakerCooldownSec   int `json:"breakerCooldownSec"`   // Cooldown duration before half-open probe
+	MaxRetries           int `json:"maxRetries"`           // Transient retry count (5xx/429)
+}
+
+type AntigravityConfig struct {
+	SettingsPath      string   `json:"settingsPath"`      // Default: ~/.gemini/antigravity-cli/settings.json
+	ExposeTierAliases bool     `json:"exposeTierAliases"` // Also register byom-fast / byom-pro smart aliases
+	ModelPrefix       string   `json:"modelPrefix"`       // Prefix in Antigravity model picker, e.g., "byom/"
+	SyncedModels      []string `json:"syncedModels,omitempty"`
+}
+
+func DefaultConfig() Config {
+	return Config{
+		SchemaVersion: CurrentSchemaVer,
+		Server: ServerConfig{
+			Host:             DefaultListenHost,
+			Port:             DefaultListenPort,
+			AllowInsecureLAN: false,
+			ReadTimeoutSec:   60,
+			WriteTimeoutSec:  600,
+			UpstreamTimeout:  300,
+			LogPrompts:       false,
+		},
+		Providers: []ProviderConfig{},
+		Routing: RoutingConfig{
+			TierMap: map[string]string{
+				"flash":      "",
+				"flash_lite": "",
+				"pro":        "",
+			},
+			BackgroundGuard:     true,
+			BackgroundEffort:    "minimal",
+			MultimodalAutoRoute: true,
+			FallbackEnabled:     true,
+			FallbackOrder:       []string{},
+			PromptCacheControl:  true,
+		},
+		Guardrails: GuardrailConfig{
+			MaxRequestsPerMinute: 120,
+			MaxConcurrent:        12,
+			BreakerFailureLimit:  5,
+			BreakerCooldownSec:   30,
+			MaxRetries:           1,
+		},
+		Antigravity: AntigravityConfig{
+			ExposeTierAliases: false,
+			ModelPrefix:       "",
+		},
+	}
+}

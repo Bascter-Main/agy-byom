@@ -1,0 +1,7 @@
+{
+  "name": "agy-byom",
+  "version": "1.0.0",
+  "description": "Self-contained BYOM Studio sidecar inside Antigravity IDE (configure any provider, API mode, models, routing, guardrails, sync, and live telemetry) plus read-only MCP tools and session status banner.",
+  "mcpConfig": "./mcp_config.json",
+  "hooks": "./hooks.json"
+}

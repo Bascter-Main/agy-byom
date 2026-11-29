@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>agy-byom — BYOM Gateway Studio</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L3 7v10l9 5 9-5V7l-9-5z"/>
+            <path d="M12 22V12"/>
+            <path d="M21 7l-9 5-9-5"/>
+          </svg>
+        </div>
+        <div class="brand-meta">
+          <div class="brand-title">agy-byom <span class="ver-tag">v1.0</span></div>
+          <div class="brand-sub">Local BYOM Gateway</div>
+        </div>
+      </div>
+
+      <nav class="nav" id="nav" aria-label="Primary navigation">
+        <button class="nav-item active" data-tab="overview">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+          </span>
+          <span>Overview &amp; Telemetry</span>
+        </button>
+        <button class="nav-item" data-tab="providers">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>
+          </span>
+          <span>Providers &amp; Models</span>
+        </button>
+        <button class="nav-item" data-tab="routing">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/></svg>
+          </span>
+          <span>Routing &amp; Guardrails</span>
+        </button>
+        <button class="nav-item" data-tab="requests">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          </span>
+          <span>Live Request Feed</span>
+          <span class="nav-badge" id="nav-req-count">0</span>
+        </button>
+        <button class="nav-item" data-tab="antigravity">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+          </span>
+          <span>Antigravity Sync</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="live-pill" id="live-pill">
+          <span class="pulse-dot"></span>
+          <span id="live-status-text">Connecting...</span>
+        </div>
+        <div class="endpoint-box" id="sidebar-endpoint" title="Local gateway endpoint">127.0.0.1:24180</div>
+        <div class="footer-actions">
+          <button class="btn btn-ghost btn-sm" id="btn-theme" title="Toggle Light / Dark theme">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            <span>Theme</span>
+          </button>
+          <button class="btn btn-ghost btn-sm" id="btn-refresh" title="Refresh telemetry & config">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+            <span>Refresh</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div class="topbar-title-block">
+          <h1 id="page-title">Overview &amp; Telemetry</h1>
+          <p class="subtitle" id="page-subtitle">Real-time throughput, prompt cache hit rate, latency, and circuit-breaker health.</p>
+        </div>
+        <div class="topbar-actions">
+          <div class="stat-chip">
+            <span class="chip-label">In-Flight</span>
+            <strong id="top-inflight">0</strong>
+          </div>
+          <div class="stat-chip">
+            <span class="chip-label">Uptime</span>
+            <strong id="top-uptime">0s</strong>
+          </div>
+          <button class="btn btn-primary hidden" id="btn-save-global">
+            <span class="dirty-dot" aria-hidden="true"></span>
+            <span>Save &amp; Apply</span>
+          </button>
+        </div>
+      </header>
+
+      <div id="onboard-banner" class="banner-card hidden">
+        <div>
+          <strong id="onboard-title">Welcome to BYOM Studio</strong>
+          <p class="muted" id="onboard-sub">Add your first provider, paste your API key, fetch models, and save to start using custom models in Antigravity.</p>
+        </div>
+        <button class="btn btn-primary" id="btn-onboard-action">Add provider</button>
+      </div>
+      <div id="status-banner" class="status-box hidden" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <span id="status-banner-text"></span>
+        <button class="btn btn-sm btn-secondary" id="btn-status-sync">Apply now</button>
+      </div>
+
+      <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+      <!-- TAB 1: OVERVIEW -->
+      <section class="tab-panel active" id="tab-overview">
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-head">
+              <span class="kpi-label">Total Requests</span>
+              <span class="kpi-icon kpi-indigo" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+              </span>
+            </div>
+            <div class="kpi-value" id="kpi-requests">0</div>
+            <div class="kpi-sub" id="kpi-errors">0 errors (0.0%)</div>
+          </div>
+
+          <div class="kpi-card accent-emerald">
+            <div class="kpi-head">
+              <span class="kpi-label">Prompt Cache Hit</span>
+              <span class="kpi-icon kpi-emerald" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+              </span>
+            </div>
+            <div class="kpi-value" id="kpi-cache">0.0%</div>
+            <div class="kpi-sub" id="kpi-cache-tokens">0 tokens read from cache</div>
+          </div>
+
+          <div class="kpi-card accent-cyan">
+            <div class="kpi-head">
+              <span class="kpi-label">Avg Latency</span>
+              <span class="kpi-icon kpi-cyan" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+              </span>
+            </div>
+            <div class="kpi-value" id="kpi-latency">0 ms</div>
+            <div class="kpi-sub" id="kpi-ttft">Avg TTFT: —</div>
+          </div>
+
+          <div class="kpi-card accent-violet">
+            <div class="kpi-head">
+              <span class="kpi-label">Est. API Value</span>
+              <span class="kpi-icon kpi-violet" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+              </span>
+            </div>
+            <div class="kpi-value" id="kpi-saved">$0.00</div>
+            <div class="kpi-sub" id="kpi-tokens-split">0 tokens (Cache saved $0.00)</div>
+          </div>
+        </div>
+
+        <div class="card context-card">
+          <div class="context-head">
+            <div class="context-left">
+              <strong>Latest Session Context Window</strong>
+              <span class="badge badge-gray" id="ctx-model-label">No active session</span>
+            </div>
+            <div class="context-right">
+              <span class="badge badge-gray" id="ctx-advice">Idle</span>
+              <strong class="num" id="ctx-numbers">0 / 1.0M (0.0%)</strong>
+            </div>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="ctx-bar" style="width:0%"></div>
+            <span class="tick" style="left:50%"></span>
+            <span class="tick" style="left:80%"></span>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Traffic &amp; Cache Efficiency</h3>
+                <p class="muted">Requests per bucket &amp; prompt cache share</p>
+              </div>
+              <div class="header-right">
+                <div class="chart-legend">
+                  <span><i class="lg-dot lg-req"></i>Requests</span>
+                  <span><i class="lg-dot lg-cache"></i>Cached</span>
+                  <span><i class="lg-dot lg-err"></i>Errors</span>
+                </div>
+                <div class="segmented" id="chart-range">
+                  <button class="seg-btn active" data-range="hourly">24h</button>
+                  <button class="seg-btn" data-range="daily">14d</button>
+                </div>
+              </div>
+            </div>
+            <div id="activity-chart" class="chart-wrap"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Provider Health &amp; Breakers</h3>
+                <p class="muted">Circuit-breaker state &amp; read-only probe</p>
+              </div>
+              <button class="btn btn-ghost btn-sm" id="btn-reset-breakers">Reset Breakers</button>
+            </div>
+            <div id="health-list" class="health-list"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>Model Performance Breakdown</h3>
+              <p class="muted">Requests, errors, cache hit rate, latency, TTFT, and token split per model</p>
+            </div>
+            <button class="btn btn-ghost btn-sm" id="btn-reset-metrics">Clear Metrics</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Model</th>
+                  <th class="num">Requests</th>
+                  <th class="num">Errors</th>
+                  <th class="num">Cache Hit</th>
+                  <th class="num">Avg Latency</th>
+                  <th class="num">Avg TTFT</th>
+                  <th class="num">Input / Cached / Output</th>
+                </tr>
+              </thead>
+              <tbody id="model-stats-body">
+                <tr><td colspan="7" class="empty-cell">No requests recorded yet. Send a request via Antigravity or run a connection probe.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: PROVIDERS & MODELS -->
+      <section class="tab-panel" id="tab-providers">
+        <div class="banner-card">
+          <div>
+            <strong>Vault-Protected Providers &amp; Models (0600)</strong>
+            <p class="muted">API keys and custom headers are stored locally in <code>0600</code> permissions and always masked in API/UI responses. Leave masked values untouched to keep existing secrets.</p>
+          </div>
+          <div class="banner-actions">
+            <select id="web-preset-select" style="width:auto;min-width:190px;">
+              <option value="openai">+ Preset: OpenAI-Compatible</option>
+              <option value="anthropic">+ Preset: Anthropic Messages</option>
+              <option value="openrouter">+ Preset: OpenRouter</option>
+              <option value="deepseek">+ Preset: DeepSeek</option>
+              <option value="ollama">+ Preset: Local HTTP (Ollama/vLLM)</option>
+            </select>
+            <button class="btn btn-primary" id="btn-add-provider">+ Add Provider</button>
+          </div>
+        </div>
+        <div id="providers-list" class="stack"></div>
+      </section>
+
+      <!-- TAB 3: ROUTING & GUARDRAILS -->
+      <section class="tab-panel" id="tab-routing">
+        <div class="pipeline-strip card">
+          <div class="pipe-label">Resolution Pipeline</div>
+          <div class="pipe-steps">
+            <span class="pipe-step">1. Background Guard</span>
+            <span class="pipe-arrow">→</span>
+            <span class="pipe-step">2. Direct Model / Alias</span>
+            <span class="pipe-arrow">→</span>
+            <span class="pipe-step">3. Tier Map</span>
+            <span class="pipe-arrow">→</span>
+            <span class="pipe-step">4. Multimodal Reroute</span>
+            <span class="pipe-arrow">→</span>
+            <span class="pipe-step">5. Breaker Fallback</span>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Smart Tier &amp; Capability Routing</h3>
+                <p class="muted">Route lightweight tasks to fast models and heavy reasoning or media to capable models</p>
+              </div>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label>Default Model</label>
+                <select id="rt-default"></select>
+              </div>
+              <div class="field">
+                <label>Flash Tier (<code>flash</code> / <code>byom-fast</code>)</label>
+                <select id="rt-flash"></select>
+              </div>
+              <div class="field">
+                <label>Flash Lite Tier (<code>flash_lite</code>)</label>
+                <select id="rt-flash-lite"></select>
+              </div>
+              <div class="field">
+                <label>Pro Tier (<code>pro</code> / <code>byom-pro</code>)</label>
+                <select id="rt-pro"></select>
+              </div>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="toggle-row">
+              <div>
+                <strong>Background Request Guard</strong>
+                <p class="muted">Detects utility calls (title generation, <code>/compact</code>) and shifts them to a fast model at low effort without polluting main prompt cache.</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="rt-bg-guard" /><span></span></label>
+            </div>
+            <div class="form-grid compact-top">
+              <div class="field">
+                <label>Background Model</label>
+                <select id="rt-bg-model"></select>
+              </div>
+              <div class="field">
+                <label>Background Reasoning Effort</label>
+                <select id="rt-bg-effort">
+                  <option value="minimal">minimal (fastest)</option>
+                  <option value="low">low</option>
+                  <option value="medium">medium</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="toggle-row">
+              <div>
+                <strong>Multimodal Auto-Router (Image &amp; Video)</strong>
+                <p class="muted">Automatically promotes requests containing images or video to a multimodal-capable model if the target is text-only.</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="rt-mm-route" /><span></span></label>
+            </div>
+            <div class="form-grid compact-top">
+              <div class="field">
+                <label>Multimodal Target Model</label>
+                <select id="rt-mm-model"></select>
+              </div>
+              <div class="field">
+                <label>Fallback Order (one ref per line)</label>
+                <textarea id="rt-fallback-order" rows="3" placeholder="provider-a/model-fast&#10;provider-b/model-pro"></textarea>
+              </div>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="toggle-row">
+              <div>
+                <strong>Automatic Fallback on 429 / 5xx</strong>
+                <p class="muted">Retries across healthy fallback targets when the primary upstream fails.</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="rt-fallback-enabled" /><span></span></label>
+            </div>
+            <div class="toggle-row">
+              <div>
+                <strong>Anthropic Prompt Cache Control</strong>
+                <p class="muted">Injects sliding <code>cache_control: ephemeral</code> breakpoints across system, tools, and recent turns.</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="rt-prompt-cache" /><span></span></label>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Guardrails &amp; Security Controls</h3>
+                <p class="muted">Loop protection, circuit breakers, and local-first perimeter enforcement</p>
+              </div>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label>Rate Limit (requests / min)</label>
+                <input type="number" id="gd-rpm" min="0" max="10000" />
+              </div>
+              <div class="field">
+                <label>Max Concurrent Requests</label>
+                <input type="number" id="gd-concurrent" min="1" max="128" />
+              </div>
+              <div class="field">
+                <label>Breaker Failure Threshold</label>
+                <input type="number" id="gd-breaker-limit" min="1" max="50" />
+              </div>
+              <div class="field">
+                <label>Breaker Cooldown (seconds)</label>
+                <input type="number" id="gd-breaker-cooldown" min="5" max="600" />
+              </div>
+              <div class="field">
+                <label>Transient Retries (0–5)</label>
+                <input type="number" id="gd-retries" min="0" max="5" />
+              </div>
+              <div class="field">
+                <label>Listen Port (restart required)</label>
+                <input type="number" id="srv-port" min="1024" max="65535" />
+              </div>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="toggle-row">
+              <div>
+                <strong>Allow Private LAN HTTP Upstreams (Opt-in)</strong>
+                <p class="muted">Remote hosts require <code>https://</code> and redirects are SSRF-validated. Enable only for self-hosted LAN servers.</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="srv-allow-lan" /><span></span></label>
+            </div>
+
+            <div class="security-checklist">
+              <div class="sec-item"><span class="ok-dot">●</span> Loopback-only bind (<code>127.0.0.1</code>) enforced on both Load &amp; Save</div>
+              <div class="sec-item"><span class="ok-dot">●</span> Admin API checks loopback <code>Host</code>, <code>Origin</code>, <code>Sec-Fetch-Site</code> &amp; <code>POST</code></div>
+              <div class="sec-item"><span class="ok-dot">●</span> Outbound <code>CheckRedirect</code> blocks SSRF pivots &amp; strips cross-host secrets</div>
+              <div class="sec-item"><span class="ok-dot">●</span> Prompt-free telemetry + masked <code>APIKey</code> &amp; <code>CustomHeaders</code></div>
+              <div class="sec-item"><span class="ok-dot">●</span> Atomic <code>0600</code> vault writes with symlink rejection</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: LIVE REQUESTS -->
+      <section class="tab-panel" id="tab-requests">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>Live Request Feed (Metadata Only)</h3>
+              <p class="muted">Updated via SSE in real time — no prompt or source code is stored</p>
+            </div>
+            <div class="filter-bar">
+              <div class="segmented" id="req-quick-filter">
+                <button class="seg-btn active" data-q="">All</button>
+                <button class="seg-btn" data-q="err">Errors</button>
+                <button class="seg-btn" data-q="cached">Cached</button>
+                <button class="seg-btn" data-q="reroute">Rerouted</button>
+              </div>
+              <input type="text" id="req-filter" placeholder="Filter model, route, status..." />
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Requested → Target</th>
+                  <th>Route Reason</th>
+                  <th>Effort</th>
+                  <th>Status</th>
+                  <th class="num">Latency / TTFT</th>
+                  <th class="num">Tokens (In / Cache / Out)</th>
+                </tr>
+              </thead>
+              <tbody id="requests-body">
+                <tr><td colspan="7" class="empty-cell">Waiting for requests...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: ANTIGRAVITY INTEGRATION -->
+      <section class="tab-panel" id="tab-antigravity">
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Antigravity Sync (OAuth-Safe)</h3>
+                <p class="muted">Updates only <code>customModelsConfig.customModels</code> in <code>settings.json</code> and fail-safe Desktop hooks. Native Google/Claude/GPT models remain untouched.</p>
+              </div>
+            </div>
+
+            <div class="status-box" id="agy-sync-box">Checking integration status...</div>
+
+            <div class="form-grid compact-top">
+              <div class="field">
+                <label>Antigravity CLI settings.json Path</label>
+                <input type="text" id="agy-settings-path" placeholder="~/.gemini/antigravity-cli/settings.json" />
+              </div>
+              <div class="field">
+                <label>Display Label Prefix (optional)</label>
+                <input type="text" id="agy-prefix" placeholder="(empty)" />
+              </div>
+            </div>
+
+            <div class="btn-row compact-top">
+              <button class="btn btn-primary" id="btn-agy-apply">Enable Antigravity Integration</button>
+              <button class="btn btn-danger-outline" id="btn-agy-remove">Remove Integration</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Settings Snippet &amp; CLI Commands</h3>
+                <p class="muted">Exact JSON injected into <code>customModelsConfig.customModels</code></p>
+              </div>
+              <button class="btn btn-ghost btn-sm" id="btn-copy-snippet">Copy JSON</button>
+            </div>
+            <pre class="code-block" id="agy-snippet">{}</pre>
+            <div class="divider"></div>
+            <div class="card-header" style="margin-bottom:10px;">
+              <div><h4>Quick Setup Commands</h4></div>
+              <div class="segmented" id="os-cmd-tabs">
+                <button class="seg-btn active" data-os="unix">Linux / macOS</button>
+                <button class="seg-btn" data-os="win">Windows</button>
+              </div>
+            </div>
+            <pre class="code-block" id="cli-os-snippet"></pre>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

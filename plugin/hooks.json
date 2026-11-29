@@ -1,0 +1,11 @@
+{
+  "agy-byom-session": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "agy-byom hook session-start",
+        "timeout": 2
+      }
+    ]
+  }
+}
