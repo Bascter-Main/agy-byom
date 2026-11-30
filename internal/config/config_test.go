@@ -254,3 +254,50 @@ func TestStoreLoadValidatesAndCustomHeadersMasked(t *testing.T) {
 		t.Fatalf("expected openai-completions to normalize to openai-compatible/bearer, got err=%v prov=%+v", err, aliasProvs)
 	}
 }
+
+func TestParseOMPPerModelBaseURLSplit(t *testing.T) {
+	yml := `providers:
+  host:
+    baseUrl: https://main.example.com
+    api: anthropic-messages
+    auth: apiKey
+    apiKey: sk-test-split-123456
+    models:
+      - id: fast-model
+        name: Fast Model
+      - id: pro-model
+        name: Pro Model
+        baseUrl: https://other.example.com
+`
+	providers, err := ParseOMPModelsYAML(yml)
+	if err != nil {
+		t.Fatalf("ParseOMPModelsYAML error: %v", err)
+	}
+	if len(providers) != 2 {
+		t.Fatalf("expected 2 providers (main + split), got %d: %+v", len(providers), providers)
+	}
+	main, split := providers[0], providers[1]
+	if main.ID != "host" || len(main.Models) != 1 || main.Models[0].ID != "fast-model" {
+		t.Fatalf("unexpected main provider: %+v", main)
+	}
+	if split.ID != "host-pro-model" || split.BaseURL != "https://other.example.com" || len(split.Models) != 1 || split.Models[0].ID != "pro-model" {
+		t.Fatalf("unexpected split provider: %+v", split)
+	}
+	if split.APIKey.Expose() != "sk-test-split-123456" || split.AuthType != "apiKey" || split.API != "anthropic-messages" {
+		t.Fatalf("split provider must inherit credentials: %+v", split)
+	}
+
+	cfg := DefaultConfig()
+	cfg.Providers = []ProviderConfig{{ID: "host", Name: "Host", Enabled: true, API: "anthropic-messages", AuthType: "apiKey", BaseURL: "https://main.example.com", Models: []ModelConfig{{ID: "pro-model", Name: "Pro Model", Enabled: true}}}}
+	cfg.Routing.TierMap = map[string]string{"pro": "host/pro-model"}
+	cfg.Routing.FallbackOrder = []string{"host/pro-model"}
+	MergeOMPIntoConfig(&cfg, providers)
+	if cfg.Routing.TierMap["pro"] != "host-pro-model/pro-model" {
+		t.Fatalf("expected pro tier remapped to split provider, got %q", cfg.Routing.TierMap["pro"])
+	}
+	for _, ref := range cfg.Routing.FallbackOrder {
+		if ref == "host/pro-model" {
+			t.Fatalf("stale fallback ref survived merge: %v", cfg.Routing.FallbackOrder)
+		}
+	}
+}

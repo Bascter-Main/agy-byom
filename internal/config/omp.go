@@ -43,12 +43,21 @@ func ParseOMPModelsYAML(content string) ([]ProviderConfig, error) {
 	listTarget := "" // "efforts" or "input"
 	provIndent := -1
 	modelIndent := -1
+	curModelBaseURL := ""
+	var splitModels []ModelConfig
+	var splitURLs []string
 
 	flushModel := func() {
 		if curModel != nil && curProv != nil {
 			normalizeImportedModel(curProv, curModel)
-			curProv.Models = append(curProv.Models, *curModel)
+			if curModelBaseURL != "" && curModelBaseURL != curProv.BaseURL {
+				splitModels = append(splitModels, *curModel)
+				splitURLs = append(splitURLs, curModelBaseURL)
+			} else {
+				curProv.Models = append(curProv.Models, *curModel)
+			}
 			curModel = nil
+			curModelBaseURL = ""
 		}
 	}
 	flushProvider := func() {
@@ -71,6 +80,18 @@ func ParseOMPModelsYAML(content string) ([]ProviderConfig, error) {
 				}
 			}
 			providers = append(providers, *curProv)
+			// OMP allows a per-model baseUrl override; the gateway routes one
+			// base URL per provider, so emit those models as split providers.
+			for i, m := range splitModels {
+				sp := *curProv
+				sp.ID = uniqueProviderID(providers, curProv.ID+"-"+sanitizeProviderSuffix(m.ID))
+				sp.Name = curProv.Name + " (" + m.Name + ")"
+				sp.BaseURL = splitURLs[i]
+				sp.Models = []ModelConfig{m}
+				providers = append(providers, sp)
+			}
+			splitModels = nil
+			splitURLs = nil
 			curProv = nil
 		}
 	}
@@ -150,6 +171,7 @@ func ParseOMPModelsYAML(content string) ([]ProviderConfig, error) {
 				}
 				inThinking = false
 				listTarget = ""
+				curModelBaseURL = ""
 				rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "- "))
 				if k, v, ok := splitYAMLKV(rest); ok {
 					applyModelField(curModel, k, v)
@@ -230,6 +252,11 @@ func ParseOMPModelsYAML(content string) ([]ProviderConfig, error) {
 			continue
 		}
 
+		if k == "baseUrl" {
+			curModelBaseURL = v
+			continue
+		}
+
 		listTarget = ""
 		applyModelField(curModel, k, v)
 	}
@@ -268,6 +295,7 @@ func MergeOMPIntoConfig(cfg *Config, imported []ProviderConfig) (addedProviders,
 		}
 	}
 
+	pruneStaleRoutes(cfg)
 	AutoConfigureSmartRouting(cfg)
 	return addedProviders, updatedProviders, totalModels
 }
@@ -464,4 +492,71 @@ func appendUnique(slice []string, item string) []string {
 		}
 	}
 	return append(slice, item)
+}
+
+// sanitizeProviderSuffix lowercases and reduces a model ID to [a-z0-9-] so it
+// can be appended to a provider ID (IDs must not contain spaces or slashes).
+func sanitizeProviderSuffix(s string) string {
+	var b strings.Builder
+	dash := false
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			dash = false
+		} else if !dash {
+			b.WriteByte('-')
+			dash = true
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}
+
+func uniqueProviderID(existing []ProviderConfig, base string) string {
+	used := make(map[string]bool, len(existing))
+	for _, p := range existing {
+		used[p.ID] = true
+	}
+	if !used[base] {
+		return base
+	}
+	for i := 2; ; i++ {
+		cand := base + "-" + strconv.Itoa(i)
+		if !used[cand] {
+			return cand
+		}
+	}
+}
+
+// pruneStaleRoutes drops routing references to provider/model pairs that no
+// longer exist, e.g. after an import moved a model into a split provider.
+// Alias-only references (no "/") are left untouched.
+func pruneStaleRoutes(cfg *Config) {
+	live := make(map[string]bool)
+	for _, p := range cfg.Providers {
+		for _, m := range p.Models {
+			live[p.ID+"/"+m.ID] = true
+		}
+	}
+	stale := func(ref string) bool { return strings.Contains(ref, "/") && !live[ref] }
+	for tier, ref := range cfg.Routing.TierMap {
+		if stale(ref) {
+			delete(cfg.Routing.TierMap, tier)
+		}
+	}
+	if stale(cfg.Routing.DefaultModel) {
+		cfg.Routing.DefaultModel = ""
+	}
+	if stale(cfg.Routing.BackgroundModel) {
+		cfg.Routing.BackgroundModel = ""
+	}
+	if stale(cfg.Routing.MultimodalModel) {
+		cfg.Routing.MultimodalModel = ""
+	}
+	kept := cfg.Routing.FallbackOrder[:0]
+	for _, ref := range cfg.Routing.FallbackOrder {
+		if !stale(ref) {
+			kept = append(kept, ref)
+		}
+	}
+	cfg.Routing.FallbackOrder = kept
 }
