@@ -263,7 +263,9 @@ func applyIDESettings(cfg config.Config) (bool, error) {
 		doc = parsed
 		bakPath := path + ".agy-byom.bak"
 		if _, berr := os.Stat(bakPath); errors.Is(berr, os.ErrNotExist) {
-			_ = os.WriteFile(bakPath, raw, 0o600)
+			if werr := os.WriteFile(bakPath, raw, 0o600); werr != nil {
+				return false, fmt.Errorf("write backup %s: %w", bakPath, werr)
+			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, err

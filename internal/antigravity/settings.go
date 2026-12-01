@@ -143,6 +143,19 @@ func GetSyncStatus(cfg config.Config) SyncStatus {
 //  2. Antigravity CLI settings.json customModelsConfig.customModels array (with backup, OAuth untouched)
 //  3. Antigravity IDE user settings.json (jetski.cloudCodeUrl + language server env), when the IDE is installed
 func ApplySync(cfg config.Config) (SyncStatus, error) {
+	// Serialize in-process callers (HTTP + CLI in the same gateway process)...
+	syncMu.Lock()
+	defer syncMu.Unlock()
+	// ...and other agy-byom processes across the whole multi-surface
+	// read-modify-write cycle. Antigravity itself does not take this lock, but
+	// each surface re-reads the file under the lock right before writing, so
+	// the read→rename window stays as small as possible.
+	unlock, err := lockSyncSettings()
+	if err != nil {
+		return SyncStatus{}, err
+	}
+	defer unlock()
+
 	if _, err := InstallDesktopHook(cfg); err != nil {
 		return SyncStatus{}, fmt.Errorf("install desktop env hook: %w", err)
 	}
@@ -168,7 +181,9 @@ func applyCLISettings(cfg config.Config) error {
 		}
 		bakPath := path + ".agy-byom.bak"
 		if _, berr := os.Stat(bakPath); errors.Is(berr, os.ErrNotExist) {
-			_ = os.WriteFile(bakPath, raw, 0o600)
+			if werr := os.WriteFile(bakPath, raw, 0o600); werr != nil {
+				return fmt.Errorf("write backup %s: %w", bakPath, werr)
+			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -208,6 +223,14 @@ func applyCLISettings(cfg config.Config) error {
 // RemoveSync cleanly removes the Desktop App env hook, agy-byom entries from
 // Antigravity CLI settings.json, and the gateway keys from IDE settings.json.
 func RemoveSync(cfg config.Config) (SyncStatus, error) {
+	syncMu.Lock()
+	defer syncMu.Unlock()
+	unlock, err := lockSyncSettings()
+	if err != nil {
+		return SyncStatus{}, err
+	}
+	defer unlock()
+
 	_, _ = RemoveDesktopHook()
 	_ = removeIDESettings(cfg)
 

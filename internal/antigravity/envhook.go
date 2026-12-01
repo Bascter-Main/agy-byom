@@ -321,7 +321,9 @@ func upsertMarkerBlock(path, block string) error {
 	if err == nil && len(raw) > 0 {
 		bak := path + ".agy-byom.bak"
 		if _, berr := os.Stat(bak); os.IsNotExist(berr) {
-			_ = os.WriteFile(bak, raw, 0o600)
+			if werr := os.WriteFile(bak, raw, 0o600); werr != nil {
+				return fmt.Errorf("write backup %s: %w", bak, werr)
+			}
 		}
 	}
 	content := stripMarkerBlock(string(raw))
