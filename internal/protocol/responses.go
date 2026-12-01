@@ -886,6 +886,19 @@ func extractResponsesUsage(resp *ResponsesObject) UsageSnapshot {
 	return u
 }
 
+func canReplayResponsesPrefix(prefix []json.RawMessage) bool {
+	for _, raw := range prefix {
+		var item ResponsesOutputItem
+		if err := json.Unmarshal(raw, &item); err != nil {
+			return false
+		}
+		if item.Type == "reasoning" && strings.TrimSpace(item.EncryptedContent) == "" {
+			return false
+		}
+	}
+	return true
+}
+
 func extractResponsesCompletedParts(resp *ResponsesObject, officialOpenAI bool, includeText bool, caches ...*ReplayCache) ([]GeminiPart, string, error) {
 	cache := DefaultReplayCache
 	if len(caches) > 0 && caches[0] != nil {
@@ -951,7 +964,9 @@ func extractResponsesCompletedParts(resp *ResponsesObject, officialOpenAI bool, 
 			prefix = append(prefix, raw)
 		case "function_call":
 			args := decodeToolArgs(item.Arguments)
-			cache.storeResponses(item.CallID, item.Name, args, raw, prefix)
+			if officialOpenAI && len(prefix) > 0 && canReplayResponsesPrefix(prefix) {
+				cache.storeResponses(item.CallID, item.Name, args, raw, prefix)
+			}
 			sig := PlaceholderThoughtSignature
 			prefix = nil
 			parts = append(parts, GeminiPart{

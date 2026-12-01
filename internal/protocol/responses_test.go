@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"agy-byom/internal/config"
 )
@@ -195,5 +196,34 @@ func TestResponsesDedupesReplayedMessageAndSanitizesOrphans(t *testing.T) {
 	}
 	if len(incResp.Candidates[0].Content.Parts) != 1 || incResp.Candidates[0].Content.Parts[0].Text != "Partial answer" {
 		t.Fatalf("expected partial text preserved, got %+v", incResp.Candidates[0].Content.Parts)
+	}
+}
+
+func TestResponsesReplayCacheEligibility(t *testing.T) {
+	cases := []struct {
+		name     string
+		official bool
+		prefix   []json.RawMessage
+		want     bool
+	}{
+		{name: "nonofficial", official: false, prefix: []json.RawMessage{json.RawMessage(`{"type":"reasoning","encrypted_content":"secret"}`)}},
+		{name: "empty prefix", official: true},
+		{name: "empty encrypted content", official: true, prefix: []json.RawMessage{json.RawMessage(`{"type":"reasoning","encrypted_content":""}`)}},
+		{name: "valid official encrypted reasoning", official: true, prefix: []json.RawMessage{json.RawMessage(`{"type":"reasoning","encrypted_content":"secret"}`)}, want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cache := NewReplayCache(16, 1<<20, time.Hour)
+			output := append([]json.RawMessage(nil), tc.prefix...)
+			output = append(output, json.RawMessage(`{"type":"function_call","call_id":"call_cache_test","name":"tool","arguments":"{}"}`))
+			resp := &ResponsesObject{Status: "completed", Output: output}
+			if _, _, err := extractResponsesCompletedParts(resp, tc.official, false, cache); err != nil {
+				t.Fatal(err)
+			}
+			_, ok := cache.lookupResponses("call_cache_test", "tool", map[string]any{})
+			if ok != tc.want {
+				t.Fatalf("cache hit=%v, want %v", ok, tc.want)
+			}
+		})
 	}
 }
