@@ -116,3 +116,145 @@ func TestOpenAISanitizeToolPairsAndNonContiguousIndices(t *testing.T) {
 		t.Fatalf("expected non-contiguous index 5 tool call to be emitted, got %+v", gotTool)
 	}
 }
+func TestOpenAIStreamUpstreamErrorEvent(t *testing.T) {
+	cases := []struct {
+		name    string
+		sse     string
+		wantMsg string
+	}{
+		{
+			name: "error event mid-stream",
+			sse: strings.Join([]string{
+				`data: {"id":"c1","choices":[{"index":0,"delta":{"content":"partial answer"}}]}`,
+				`data: {"error":{"message":"Rate limit reached","type":"rate_limit_error","code":"rate_limit_exceeded"}}`,
+				`data: [DONE]`,
+			}, "\n"),
+			wantMsg: "Rate limit reached",
+		},
+		{
+			name: "error event at stream start",
+			sse: strings.Join([]string{
+				`data: {"error":{"message":"content filtered","type":"content_filter","code":400}}`,
+				`data: [DONE]`,
+			}, "\n"),
+			wantMsg: "content filtered",
+		},
+		{
+			name:    "error event without DONE sentinel",
+			sse:     `data: {"error":{"message":"upstream crashed"}}`,
+			wantMsg: "upstream crashed",
+		},
+		{
+			name:    "error event with empty message still fails",
+			sse:     `data: {"error":{"type":"server_error"}}`,
+			wantMsg: "server_error",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stopChunks int
+			_, err := StreamOpenAIToGemini(strings.NewReader(tc.sse), "oai/gpt-5-mini", func(c *GeminiResponse) error {
+				for _, cand := range c.Candidates {
+					if cand.FinishReason != "" {
+						stopChunks++
+					}
+				}
+				return nil
+			})
+			if err == nil {
+				t.Fatalf("expected error for upstream error event, got nil")
+			}
+			if !strings.Contains(err.Error(), tc.wantMsg) {
+				t.Fatalf("expected error to carry upstream message %q, got %v", tc.wantMsg, err)
+			}
+			if stopChunks != 0 {
+				t.Fatalf("expected no STOP chunk after upstream error, got %d", stopChunks)
+			}
+		})
+	}
+}
+
+func TestOpenAIStreamGarbageOnlyFails(t *testing.T) {
+	cases := []struct {
+		name string
+		sse  string
+	}{
+		{
+			name: "only malformed JSON lines",
+			sse: strings.Join([]string{
+				`data: {"choices":[{"delta":`,
+				`data: not json at all`,
+				`data: [DONE]`,
+			}, "\n"),
+		},
+		{
+			name: "empty stream",
+			sse:  "",
+		},
+		{
+			name: "only comments and keepalives",
+			sse:  ": keepalive\n\n: ping\n\ndata: [DONE]\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var chunks int
+			_, err := StreamOpenAIToGemini(strings.NewReader(tc.sse), "oai/gpt-5-mini", func(c *GeminiResponse) error {
+				chunks++
+				return nil
+			})
+			if err == nil {
+				t.Fatalf("expected error for stream without any valid chunk, got nil (chunks=%d)", chunks)
+			}
+			if chunks != 0 {
+				t.Fatalf("expected no chunks emitted for garbage-only stream, got %d", chunks)
+			}
+		})
+	}
+}
+
+func TestOpenAIStreamSkipsMalformedLineButKeepsValidChunks(t *testing.T) {
+	sse := strings.Join([]string{
+		`: provider keepalive comment`,
+		``,
+		`data: {"id":"c9","choices":[{"index":0,"delta":{"content":"Hello"}}]}`,
+		`data: {"broken json`,
+		`data: {"id":"c9","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+		`data: [DONE]`,
+	}, "\n")
+	var text string
+	var finish string
+	_, err := StreamOpenAIToGemini(strings.NewReader(sse), "oai/gpt-5-mini", func(c *GeminiResponse) error {
+		for _, cand := range c.Candidates {
+			if cand.FinishReason != "" {
+				finish = cand.FinishReason
+			}
+			if cand.Content != nil {
+				for _, p := range cand.Content.Parts {
+					text += p.Text
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("expected malformed line to be skipped when valid chunks exist, got %v", err)
+	}
+	if text != "Hello" || finish != "STOP" {
+		t.Fatalf("unexpected stream result: text=%q finish=%q", text, finish)
+	}
+}
+
+func TestValidateOpenAIUnaryError(t *testing.T) {
+	if err := ValidateOpenAIUnary(&OpenAIResponse{
+		Error: &OpenAIError{Message: "model overloaded", Type: "server_error", Code: 503},
+	}); err == nil || !strings.Contains(err.Error(), "model overloaded") {
+		t.Fatalf("expected unary error body to be reported, got %v", err)
+	}
+	if err := ValidateOpenAIUnary(&OpenAIResponse{ID: "c1", Choices: []OpenAIChoice{{FinishReason: "stop"}}}); err != nil {
+		t.Fatalf("expected normal unary response to pass validation, got %v", err)
+	}
+	if err := ValidateOpenAIUnary(nil); err != nil {
+		t.Fatalf("expected nil response to pass validation, got %v", err)
+	}
+}

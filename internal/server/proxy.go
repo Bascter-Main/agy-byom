@@ -548,6 +548,9 @@ func (s *Server) executeOpenAITarget(
 		if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&oResp); err != nil {
 			return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, fmt.Errorf("decode openai unary response: %w", err)
 		}
+		if err := protocol.ValidateOpenAIUnary(&oResp); err != nil {
+			return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, err
+		}
 		gResp, usage := protocol.OpenAIUnaryToGemini(&oResp, target.Ref)
 		w.Header().Set("X-BYOM-Provider", target.Provider.ID)
 		w.Header().Set("X-BYOM-Model", target.Model.ID)

@@ -74,6 +74,28 @@ type OpenAIResponse struct {
 	Model   string         `json:"model"`
 	Choices []OpenAIChoice `json:"choices"`
 	Usage   *OpenAIUsage   `json:"usage,omitempty"`
+	Error   *OpenAIError   `json:"error,omitempty"`
+}
+
+// OpenAIError models the error object providers emit either as a unary error
+// body or as a mid-stream `data: {"error":{...}}` event (rate limit, content
+// filter, upstream crash). Code may be a string or a number depending on the
+// provider, so it is kept as any.
+type OpenAIError struct {
+	Message string `json:"message"`
+	Type    string `json:"type,omitempty"`
+	Code    any    `json:"code,omitempty"`
+}
+
+func (e *OpenAIError) Error() string {
+	msg := strings.TrimSpace(e.Message)
+	if msg == "" {
+		msg = "unknown upstream error"
+	}
+	if e.Type != "" {
+		return fmt.Sprintf("%s: %s", e.Type, msg)
+	}
+	return msg
 }
 
 type OpenAIChoice struct {
@@ -326,17 +348,30 @@ func mapOpenAIEffort(effort string) string {
 	}
 }
 
+// ValidateOpenAIUnary reports an error when a non-stream OpenAI response body
+// carries an upstream error object instead of a completion. Callers decoding a
+// unary response must check this before OpenAIUnaryToGemini, otherwise an error
+// body would be translated into an empty STOP answer.
+func ValidateOpenAIUnary(resp *OpenAIResponse) error {
+	if resp != nil && resp.Error != nil {
+		return fmt.Errorf("upstream openai error: %s", resp.Error.Error())
+	}
+	return nil
+}
+
 func OpenAIUnaryToGemini(resp *OpenAIResponse, modelLabel string) (*GeminiResponse, UsageSnapshot) {
 	var usage UsageSnapshot
 	usage.ResponseID = resp.ID
 	if resp.Usage != nil {
 		usage.InputTokens = resp.Usage.PromptTokens
 		usage.OutputTokens = resp.Usage.CompletionTokens
-		if resp.Usage.PromptTokensDetails != nil {
+		if resp.Usage.PromptTokensDetails != nil && resp.Usage.PromptTokensDetails.CachedTokens > 0 {
 			usage.CacheReadTokens = resp.Usage.PromptTokensDetails.CachedTokens
-			if usage.InputTokens >= usage.CacheReadTokens {
-				usage.InputTokens -= usage.CacheReadTokens
-			}
+		} else if resp.Usage.PromptCacheHitTokens > 0 {
+			usage.CacheReadTokens = resp.Usage.PromptCacheHitTokens
+		}
+		if usage.CacheReadTokens > 0 && usage.InputTokens >= usage.CacheReadTokens {
+			usage.InputTokens -= usage.CacheReadTokens
 		}
 	}
 
@@ -392,6 +427,8 @@ func StreamOpenAIToGemini(src io.Reader, modelLabel string, emitChunk func(*Gemi
 	}
 	tools := map[int]*accTool{}
 	var finishReason string
+	sawValidEvent := false
+	var lastMalformed string
 
 	scanner := bufio.NewScanner(src)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -411,7 +448,14 @@ func StreamOpenAIToGemini(src io.Reader, modelLabel string, emitChunk func(*Gemi
 
 		var ev OpenAIResponse
 		if err := json.Unmarshal([]byte(payload), &ev); err != nil {
+			// Skip a malformed line, but remember it: if the entire stream
+			// carries no valid chunk we must fail instead of emitting STOP.
+			lastMalformed = payload
 			continue
+		}
+		sawValidEvent = true
+		if ev.Error != nil {
+			return usage, fmt.Errorf("upstream openai stream error: %s", ev.Error.Error())
 		}
 		if ev.ID != "" {
 			usage.ResponseID = ev.ID
@@ -419,11 +463,13 @@ func StreamOpenAIToGemini(src io.Reader, modelLabel string, emitChunk func(*Gemi
 		if ev.Usage != nil {
 			usage.InputTokens = ev.Usage.PromptTokens
 			usage.OutputTokens = ev.Usage.CompletionTokens
-			if ev.Usage.PromptTokensDetails != nil {
+			if ev.Usage.PromptTokensDetails != nil && ev.Usage.PromptTokensDetails.CachedTokens > 0 {
 				usage.CacheReadTokens = ev.Usage.PromptTokensDetails.CachedTokens
-				if usage.InputTokens >= usage.CacheReadTokens {
-					usage.InputTokens -= usage.CacheReadTokens
-				}
+			} else if ev.Usage.PromptCacheHitTokens > 0 {
+				usage.CacheReadTokens = ev.Usage.PromptCacheHitTokens
+			}
+			if usage.CacheReadTokens > 0 && usage.InputTokens >= usage.CacheReadTokens {
+				usage.InputTokens -= usage.CacheReadTokens
 			}
 		}
 		if len(ev.Choices) == 0 {
@@ -489,6 +535,15 @@ func StreamOpenAIToGemini(src io.Reader, modelLabel string, emitChunk func(*Gemi
 	}
 	if err := scanner.Err(); err != nil {
 		return usage, err
+	}
+	if !sawValidEvent {
+		// The stream ended without a single parseable chunk (only malformed
+		// JSON, comments/keepalives, or nothing at all). Emitting a STOP here
+		// would report an empty truncated answer as a successful completion.
+		if lastMalformed != "" {
+			return usage, fmt.Errorf("upstream openai stream contained no valid JSON chunks (last malformed payload: %s)", truncate(lastMalformed, 200))
+		}
+		return usage, fmt.Errorf("upstream openai stream ended without any valid chunks")
 	}
 
 	// Emit assembled tool calls in sorted index order before final stop chunk
