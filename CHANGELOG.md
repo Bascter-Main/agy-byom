@@ -1,0 +1,63 @@
+# Changelog
+
+All notable changes to **agy-byom** are documented here. Format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
+[SemVer](https://semver.org/).
+
+## [1.2.0] — 2026-12-01
+
+### Added
+- **ChatGPT Subscription (OAuth)** — use your ChatGPT Plus/Pro plan in
+  Antigravity with no separate API billing: `agy-byom chatgpt
+  login/status/models/use/logout` or "Sign in with ChatGPT" in BYOM Studio.
+  PKCE S256 + OIDC with strict ID-token verification (iss/aud/azp/nonce/exp,
+  JWKS host pinning, RSA ≥ 2048), multi-account `0600` vault, automatic
+  token refresh, best-effort revocation on logout.
+- **OpenAI Responses API** — third native dialect (`/v1/responses`) with
+  streaming, tool calling, reasoning summaries and encrypted reasoning
+  replay across turns (`--preset openai-responses`).
+- **Agent-friendly CLI** — `add-provider`, `detect-local`, `test-tools`,
+  `doctor` all support non-interactive `--json`; `agy-byom agy` launches an
+  isolated CLI session routed through the gateway.
+- **Test Tools probe** — verify function-calling compatibility before
+  relying on a model for agent loops (CLI, dashboard, sidecar).
+- **Detect Local** — 1-click discovery of Ollama / LM Studio / vLLM /
+  llama.cpp runtimes.
+- **Executor + Orchestrator slots** — BYOM models are injected into both
+  `orchestrators` and `executors` with per-model `roles` filters.
+- BYOM Studio: ChatGPT account panel, live sign-in progress, Responses API
+  and OAuth options; dashboard parity.
+
+### Fixed
+- **Circuit breaker**: half-open probes are released on every terminal
+  outcome (non-retryable 4xx, client cancellation) plus a 10-minute probe
+  timeout — providers can no longer get stuck out of failover rotation.
+- **OpenAI-compatible streaming**: mid-stream `{"error":…}` events and
+  error bodies on HTTP 200 now surface as errors instead of a silent
+  truncated STOP; streams with zero valid chunks fail loudly.
+- **Settings sync**: cross-process file lock + mutex around App 2.0 / IDE /
+  CLI sync prevents lost updates; a failed backup aborts the write.
+- **ChatGPT OAuth hardening**: non-blocking sign-in with status polling
+  (fixes IDE proxy timeout), refresh-and-retry once on upstream 401 with
+  concurrent-refresh dedupe, `earliest_refresh_at` respected, fsync before
+  token-file rename, CSPRNG failures abort the flow.
+- DeepSeek `prompt_cache_hit_tokens` counted as cache reads.
+- Gemini action-path parsing for model IDs containing `models/`
+  (e.g. Fireworks `accounts/.../models/...`).
+- Provider base URLs with `/v2`…`/v4`, `/v1beta`, `/openai` suffixes build
+  correct endpoint URLs.
+
+### Security
+- **Installers fail closed**: SHA-256 verification aborts on missing or
+  mismatched checksums; explicit opt-out via `AGY_BYOM_SKIP_CHECKSUM=1`
+  with loud warnings. Pinned versions build from the pinned tag; exact
+  checksum filename matching on Windows.
+
+## [1.0.1] — 2026-11-30
+
+- Baseline public release: Anthropic Messages + OpenAI Chat Completions
+  translation, BYOM Studio sidecar, MCP telemetry, CloudCode catalog
+  injection, loopback-only security model.
+
+[1.2.0]: https://github.com/minhdevtry/agy-byom/compare/v1.0.1...v1.2.0
+[1.0.1]: https://github.com/minhdevtry/agy-byom/releases/tag/v1.0.1
