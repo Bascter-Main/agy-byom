@@ -15,6 +15,8 @@ Model tự thêm xuất hiện ngay cạnh Gemini và Claude gốc trong danh s�
 
 <p align="center">
   <img src="docs/images/byom-studio-usage.jpg" alt="Danh sách model Antigravity với GPT-6-Luna và các mức thinking ở bên trái; tab Usage của BYOM Studio hiển thị Minimax, Qwen và 2 tài khoản ChatGPT OAuth kèm thanh quota trực tiếp ở bên phải" width="840" />
+  <br />
+  <em>Danh sách model có mức thinking của BYOM (trái) và tab Usage của BYOM Studio kèm quota trực tiếp từng tài khoản ChatGPT (phải).</em>
 </p>
 
 ## Độ an toàn và Điều khoản Antigravity
@@ -39,6 +41,14 @@ Mục 6 trong điều khoản quy định về Acceptable Use, Abuse và Third-P
 - Tự quét Ollama, LM Studio, vLLM và llama.cpp đang chạy trên localhost, chạy bài kiểm tra gọi tool thật (`Test tools` hoặc `agy-byom test-tools --json`), và cung cấp bộ MCP tool chỉ đọc (`byom_status`, `byom_stats`, `byom_routes`).
 
 ## Hình ảnh thực tế
+
+### Xem Usage theo provider và quota từng tài khoản ChatGPT (tab `Usage`)
+
+Bấm vào từng provider (Minimax, Qwen, ChatGPT Subscription) để mở rộng xem số request, tỉ lệ trúng cache, độ trễ, token và thanh % quota còn lại kèm đếm ngược reset của từng tài khoản ChatGPT.
+
+<p align="center">
+  <img src="docs/images/byom-studio-usage-gpt.png" alt="Tab Usage của BYOM Studio mở rộng mục ChatGPT Subscription hiển thị 2 tài khoản với thanh quota còn 100% và 42% cùng thời gian reset" width="560" />
+</p>
 
 ### Giao diện BYOM Studio (tab `Models`)
 

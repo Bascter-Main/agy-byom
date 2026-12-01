@@ -15,6 +15,8 @@ Your custom models show up next to native Gemini and Claude models in the model 
 
 <p align="center">
   <img src="docs/images/byom-studio-usage.jpg" alt="Antigravity model picker with GPT-6-Luna thinking efforts on the left and BYOM Studio Usage tab showing Minimax, Qwen, and two ChatGPT OAuth accounts with live quota bars on the right" width="840" />
+  <br />
+  <em>Model picker with BYOM thinking efforts (left) and BYOM Studio Usage tab with live per-account ChatGPT quotas (right).</em>
 </p>
 
 ## Account safety and Antigravity Terms
@@ -39,6 +41,14 @@ Section 6 of those terms covers Acceptable Use, Abuse, and Third-Party Wrappers.
 - Auto-detects local Ollama, LM Studio, vLLM, and llama.cpp servers, tests real tool calling (`Test tools` or `agy-byom test-tools --json`), and exposes read-only MCP telemetry (`byom_status`, `byom_stats`, `byom_routes`).
 
 ## Screenshots
+
+### Per-provider usage and live ChatGPT account quotas (`Usage` tab)
+
+Click any provider (Minimax, Qwen, ChatGPT Subscription) to inspect requests, prompt cache hit rate, latency, tokens, and live per-account ChatGPT remaining quotas with reset countdowns.
+
+<p align="center">
+  <img src="docs/images/byom-studio-usage-gpt.png" alt="BYOM Studio Usage tab expanded on ChatGPT Subscription showing two connected ChatGPT accounts with 100% and 42% remaining quota bars and reset timers" width="560" />
+</p>
 
 ### BYOM Studio (`Models` tab)
 
