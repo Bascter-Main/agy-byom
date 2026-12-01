@@ -1,6 +1,7 @@
 package antigravity
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,16 +22,17 @@ type CustomModelEntry struct {
 }
 
 type SyncStatus struct {
-	SettingsPath   string             `json:"settingsPath"`
-	SettingsExists bool               `json:"settingsExists"`
-	BackupExists   bool               `json:"backupExists"`
-	SyncedKeys     []string           `json:"syncedKeys"`
-	PendingKeys    []string           `json:"pendingKeys"`
-	InSync         bool               `json:"inSync"`
-	DesktopHook    DesktopHookStatus  `json:"desktopHook"`
-	IDE            IDESyncStatus      `json:"ide"`
-	Snippet        []CustomModelEntry `json:"snippet"`
-	EndpointBase   string             `json:"endpointBase"`
+	SettingsPath    string             `json:"settingsPath"`
+	SettingsExists  bool               `json:"settingsExists"`
+	BackupExists    bool               `json:"backupExists"`
+	SyncedKeys      []string           `json:"syncedKeys"`
+	PendingKeys     []string           `json:"pendingKeys"`
+	InSync          bool               `json:"inSync"`
+	SettingsChanged bool               `json:"settingsChanged,omitempty"`
+	DesktopHook     DesktopHookStatus  `json:"desktopHook"`
+	IDE             IDESyncStatus      `json:"ide"`
+	Snippet         []CustomModelEntry `json:"snippet"`
+	EndpointBase    string             `json:"endpointBase"`
 }
 
 func DefaultSettingsPath() string {
@@ -142,6 +144,9 @@ func GetSyncStatus(cfg config.Config) SyncStatus {
 //  1. Antigravity Desktop App 2.0 native model dropdown integration (via fail-safe env.sh hook)
 //  2. Antigravity CLI settings.json customModelsConfig.customModels array (with backup, OAuth untouched)
 //  3. Antigravity IDE user settings.json (jetski.cloudCodeUrl + language server env), when the IDE is installed
+//
+// SyncStatus.SettingsChanged is set to true iff at least one of those three
+// surfaces actually changed bytes on disk.
 func ApplySync(cfg config.Config) (SyncStatus, error) {
 	// Serialize in-process callers (HTTP + CLI in the same gateway process)...
 	syncMu.Lock()
@@ -156,22 +161,41 @@ func ApplySync(cfg config.Config) (SyncStatus, error) {
 	}
 	defer unlock()
 
+	hookBefore := snapshotPaths(desktopHookApplyPaths())
 	if _, err := InstallDesktopHook(cfg); err != nil {
 		return SyncStatus{}, fmt.Errorf("install desktop env hook: %w", err)
 	}
-	if err := applyCLISettings(cfg); err != nil {
+	desktopChanged := pathsChanged(hookBefore, desktopHookApplyPaths())
+
+	cliChanged, err := applyCLISettingsWithChange(cfg)
+	if err != nil {
 		return SyncStatus{}, err
+	}
+
+	idePath := ResolveIDESettingsPath(cfg)
+	var ideBefore fileSnapshot
+	if idePath != "" {
+		ideBefore = snapshotFile(idePath)
 	}
 	if _, err := applyIDESettings(cfg); err != nil {
 		return SyncStatus{}, fmt.Errorf("apply IDE settings: %w", err)
 	}
-	return GetSyncStatus(cfg), nil
+	ideChanged := idePath != "" && fileSnapshotChanged(ideBefore, snapshotFile(idePath))
+
+	st := GetSyncStatus(cfg)
+	st.SettingsChanged = desktopChanged || cliChanged || ideChanged
+	return st, nil
 }
 
 func applyCLISettings(cfg config.Config) error {
+	_, err := applyCLISettingsWithChange(cfg)
+	return err
+}
+
+func applyCLISettingsWithChange(cfg config.Config) (bool, error) {
 	path := ResolveSettingsPath(cfg)
 	if path == "" {
-		return errors.New("could not determine Antigravity settings.json path")
+		return false, errors.New("could not determine Antigravity settings.json path")
 	}
 
 	basePrefix := "gemini-api://" + EndpointBase(cfg) + "/models/"
@@ -180,25 +204,31 @@ func applyCLISettings(cfg config.Config) error {
 	// Antigravity (or the user) may rewrite settings.json between our read and
 	// rename without taking our advisory lock. Each attempt re-reads the
 	// freshest document, preserves non-agy-byom entries, re-applies our owned
-	// keys, writes atomically, and verifies the result. Bounded retries keep
-	// the read→rename window vanishingly small without livelocking.
+	// keys, writes atomically when bytes changed, and verifies the result.
+	// Bounded retries keep the read→rename window vanishingly small without
+	// livelocking.
 	const maxAttempts = 5
+	changed := false
 	for attempt := 0; ; attempt++ {
 		doc := map[string]any{}
+		var origRaw []byte
+		fileExisted := false
 		if raw, rerr := os.ReadFile(path); rerr == nil {
+			origRaw = raw
+			fileExisted = true
 			if uerr := json.Unmarshal(raw, &doc); uerr != nil {
-				return fmt.Errorf("parse existing %s: %w", path, uerr)
+				return changed, fmt.Errorf("parse existing %s: %w", path, uerr)
 			}
 			if attempt == 0 {
 				bakPath := path + ".agy-byom.bak"
 				if _, berr := os.Stat(bakPath); errors.Is(berr, os.ErrNotExist) {
 					if werr := os.WriteFile(bakPath, raw, 0o600); werr != nil {
-						return fmt.Errorf("write backup %s: %w", bakPath, werr)
+						return changed, fmt.Errorf("write backup %s: %w", bakPath, werr)
 					}
 				}
 			}
 		} else if !errors.Is(rerr, os.ErrNotExist) {
-			return rerr
+			return changed, rerr
 		}
 
 		cmc, _ := doc["customModelsConfig"].(map[string]any)
@@ -226,25 +256,33 @@ func applyCLISettings(cfg config.Config) error {
 		cmc["customModels"] = kept
 		doc["customModelsConfig"] = cmc
 
-		if err := writeJSONAtomic(path, doc); err != nil {
-			return err
+		b, err := marshalIndentedJSON(doc)
+		if err != nil {
+			return changed, err
 		}
+		if fileExisted && bytes.Equal(origRaw, b) {
+			return changed, nil
+		}
+		if err := writeBytesAtomic(path, b); err != nil {
+			return changed, err
+		}
+		changed = true
 		if len(desired) == 0 {
-			return nil
+			return changed, nil
 		}
 		raw, rerr := os.ReadFile(path)
 		if rerr != nil {
 			if errors.Is(rerr, os.ErrNotExist) && attempt < maxAttempts-1 {
 				continue
 			}
-			return rerr
+			return changed, rerr
 		}
 		var check map[string]any
 		if json.Unmarshal(raw, &check) != nil {
 			if attempt < maxAttempts-1 {
 				continue
 			}
-			return fmt.Errorf("parse written %s: file corrupted by concurrent writer", path)
+			return changed, fmt.Errorf("parse written %s: file corrupted by concurrent writer", path)
 		}
 		names := extractCustomModelNames(check)
 		verified := true
@@ -255,10 +293,10 @@ func applyCLISettings(cfg config.Config) error {
 			}
 		}
 		if verified {
-			return nil
+			return changed, nil
 		}
 		if attempt >= maxAttempts-1 {
-			return fmt.Errorf("settings.json kept being rewritten by another process; gateway models not applied")
+			return changed, fmt.Errorf("settings.json kept being rewritten by another process; gateway models not applied")
 		}
 	}
 }
@@ -274,14 +312,26 @@ func RemoveSync(cfg config.Config) (SyncStatus, error) {
 	}
 	defer unlock()
 
+	hookPaths := desktopHookRemoveCandidatePaths()
+	hookBefore := snapshotPaths(hookPaths)
 	_, _ = RemoveDesktopHook()
+	desktopChanged := pathsChanged(hookBefore, hookPaths)
+
+	idePath := ResolveIDESettingsPath(cfg)
+	var ideBefore fileSnapshot
+	if idePath != "" {
+		ideBefore = snapshotFile(idePath)
+	}
 	_ = removeIDESettings(cfg)
+	ideChanged := idePath != "" && fileSnapshotChanged(ideBefore, snapshotFile(idePath))
 
 	path := ResolveSettingsPath(cfg)
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return GetSyncStatus(cfg), nil
+			st := GetSyncStatus(cfg)
+			st.SettingsChanged = desktopChanged || ideChanged
+			return st, nil
 		}
 		return SyncStatus{}, err
 	}
@@ -291,7 +341,9 @@ func RemoveSync(cfg config.Config) (SyncStatus, error) {
 	}
 	cmc, ok := doc["customModelsConfig"].(map[string]any)
 	if !ok || cmc == nil {
-		return GetSyncStatus(cfg), nil
+		st := GetSyncStatus(cfg)
+		st.SettingsChanged = desktopChanged || ideChanged
+		return st, nil
 	}
 
 	basePrefix := "gemini-api://" + EndpointBase(cfg) + "/models/"
@@ -317,10 +369,124 @@ func RemoveSync(cfg config.Config) (SyncStatus, error) {
 		doc["customModelsConfig"] = cmc
 	}
 
-	if err := writeJSONAtomic(path, doc); err != nil {
+	cliChanged, err := writeJSONAtomicIfChanged(path, doc)
+	if err != nil {
 		return SyncStatus{}, err
 	}
-	return GetSyncStatus(cfg), nil
+	st := GetSyncStatus(cfg)
+	st.SettingsChanged = desktopChanged || cliChanged || ideChanged
+	return st, nil
+}
+
+type fileSnapshot struct {
+	exists bool
+	known  bool
+	data   []byte
+}
+
+func snapshotFile(path string) fileSnapshot {
+	if path == "" {
+		return fileSnapshot{known: true}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fileSnapshot{exists: false, known: true}
+		}
+		return fileSnapshot{known: false}
+	}
+	return fileSnapshot{exists: true, known: true, data: raw}
+}
+
+func fileSnapshotChanged(before, after fileSnapshot) bool {
+	if !before.known || !after.known {
+		return true
+	}
+	if before.exists != after.exists {
+		return true
+	}
+	return !bytes.Equal(before.data, after.data)
+}
+
+func snapshotPaths(paths []string) map[string]fileSnapshot {
+	out := make(map[string]fileSnapshot, len(paths))
+	for _, p := range paths {
+		out[p] = snapshotFile(p)
+	}
+	return out
+}
+
+func pathsChanged(before map[string]fileSnapshot, afterPaths []string) bool {
+	seen := make(map[string]bool, len(before)+len(afterPaths))
+	for _, p := range afterPaths {
+		seen[p] = true
+		prev, ok := before[p]
+		if !ok {
+			prev = fileSnapshot{exists: false, known: true}
+		}
+		if fileSnapshotChanged(prev, snapshotFile(p)) {
+			return true
+		}
+	}
+	for p, prev := range before {
+		if seen[p] {
+			continue
+		}
+		if fileSnapshotChanged(prev, snapshotFile(p)) {
+			return true
+		}
+	}
+	return false
+}
+
+func desktopHookApplyPaths() []string {
+	var paths []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		if p != "" && !seen[p] {
+			seen[p] = true
+			paths = append(paths, p)
+		}
+	}
+	if envPath, err := envScriptPath(); err == nil {
+		add(envPath)
+	}
+	if runtime.GOOS != "windows" {
+		for _, rc := range detectShellRCFiles() {
+			add(rc)
+		}
+	}
+	return paths
+}
+
+func desktopHookRemoveCandidatePaths() []string {
+	var paths []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		if p != "" && !seen[p] {
+			seen[p] = true
+			paths = append(paths, p)
+		}
+	}
+	for _, p := range desktopHookApplyPaths() {
+		add(p)
+	}
+	if runtime.GOOS != "windows" {
+		if home, err := os.UserHomeDir(); err == nil {
+			for _, rc := range []string{
+				filepath.Join(home, ".profile"),
+				filepath.Join(home, ".bash_profile"),
+				filepath.Join(home, ".bash_login"),
+				filepath.Join(home, ".bashrc"),
+				filepath.Join(home, ".zlogin"),
+				filepath.Join(home, ".zshrc"),
+				filepath.Join(home, ".config", "fish", "conf.d", "agy-byom.fish"),
+			} {
+				add(rc)
+			}
+		}
+	}
+	return paths
 }
 
 func extractCustomModelNames(doc map[string]any) map[string]bool {
@@ -341,17 +507,38 @@ func extractCustomModelNames(doc map[string]any) map[string]bool {
 	return out
 }
 
+func marshalIndentedJSON(doc any) ([]byte, error) {
+	b, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
+}
+
 func writeJSONAtomic(path string, doc any) error {
+	_, err := writeJSONAtomicIfChanged(path, doc)
+	return err
+}
+
+func writeJSONAtomicIfChanged(path string, doc any) (bool, error) {
+	b, err := marshalIndentedJSON(doc)
+	if err != nil {
+		return false, err
+	}
+	if existing, rerr := os.ReadFile(path); rerr == nil && bytes.Equal(existing, b) {
+		return false, nil
+	}
+	if err := writeBytesAtomic(path, b); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func writeBytesAtomic(path string, b []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	b, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return err
-	}
-	b = append(b, '\n')
-
 	tmp, err := os.CreateTemp(dir, ".settings-*.tmp")
 	if err != nil {
 		return err

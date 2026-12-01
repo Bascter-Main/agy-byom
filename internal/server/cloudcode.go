@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"agy-byom/internal/config"
+	"agy-byom/internal/protocol"
 )
 
 const (
@@ -71,6 +72,91 @@ func isAICodePath(path string) bool {
 		strings.HasPrefix(path, "/v1beta:") ||
 		strings.HasPrefix(path, "/v1main:") ||
 		strings.HasPrefix(path, "/v1main/")
+}
+
+func isCloudCodeGenerationRequest(r *http.Request) bool {
+	if r.Method != http.MethodPost || (!isCloudCodePath(r.URL.Path) && !isAICodePath(r.URL.Path)) {
+		return false
+	}
+	contentType := strings.ToLower(strings.TrimSpace(strings.SplitN(r.Header.Get("Content-Type"), ";", 2)[0]))
+	if contentType != "application/json" && contentType != "application/json; charset=utf-8" {
+		return false
+	}
+	for _, action := range []string{":generateContent", ":streamGenerateContent", ":countTokens"} {
+		if strings.HasSuffix(r.URL.Path, action) {
+			return true
+		}
+	}
+	return false
+}
+
+// sanitizeCloudCodeRequestBody strips only signatures that this proxy itself
+// encoded. All parse/decompression failures fail open and preserve the input.
+func sanitizeCloudCodeRequestBody(raw []byte, contentEncoding string) (out []byte, strippedEncoding bool, modified bool) {
+	isGzip := strings.EqualFold(strings.TrimSpace(contentEncoding), "gzip")
+	if !isGzip && !bytes.Contains(raw, []byte("thoughtSignature")) && !bytes.Contains(raw, []byte("thought_signature")) {
+		return raw, false, false
+	}
+
+	decoded := raw
+	if isGzip {
+		gz, err := gzip.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			return raw, false, false
+		}
+		const maxRequestBytes = 32 << 20
+		decoded, err = io.ReadAll(io.LimitReader(gz, maxRequestBytes+1))
+		closeErr := gz.Close()
+		if err != nil || closeErr != nil || len(decoded) > maxRequestBytes {
+			return raw, false, false
+		}
+	}
+
+	var doc any
+	if err := json.Unmarshal(decoded, &doc); err != nil {
+		return raw, false, false
+	}
+	if !sanitizeCloudCodeValue(doc) {
+		return raw, false, false
+	}
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return raw, false, false
+	}
+	return out, isGzip, true
+}
+
+func sanitizeCloudCodeValue(value any) bool {
+	modified := false
+	switch node := value.(type) {
+	case map[string]any:
+		for _, child := range node {
+			if sanitizeCloudCodeValue(child) {
+				modified = true
+			}
+		}
+		for _, key := range []string{"thoughtSignature", "thought_signature"} {
+			sig, ok := node[key].(string)
+			if !ok || !protocol.IsBYOMSyntheticThoughtSignature(sig) {
+				continue
+			}
+			if _, hasCall := node["functionCall"]; hasCall {
+				node[key] = protocol.PlaceholderThoughtSignature
+			} else if _, hasCall := node["function_call"]; hasCall {
+				node[key] = protocol.PlaceholderThoughtSignature
+			} else {
+				delete(node, key)
+			}
+			modified = true
+		}
+	case []any:
+		for _, child := range node {
+			if sanitizeCloudCodeValue(child) {
+				modified = true
+			}
+		}
+	}
+	return modified
 }
 
 func (s *Server) handleCloudCode(w http.ResponseWriter, r *http.Request) {
@@ -162,7 +248,18 @@ func (s *Server) handleUpstreamPassthrough(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	resp, usedUpstream, err := s.doUpstreamRequest(r, upstreams, reqBody, true)
+	forwardRequest := r
+	if isCloudCodeGenerationRequest(r) {
+		var strippedEncoding bool
+		reqBody, strippedEncoding, _ = sanitizeCloudCodeRequestBody(reqBody, r.Header.Get("Content-Encoding"))
+		if strippedEncoding {
+			forwardRequest = r.Clone(r.Context())
+			forwardRequest.Header = r.Header.Clone()
+			forwardRequest.Header.Del("Content-Encoding")
+		}
+	}
+
+	resp, usedUpstream, err := s.doUpstreamRequest(forwardRequest, upstreams, reqBody, true)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "upstream error: " + err.Error()})
 		return

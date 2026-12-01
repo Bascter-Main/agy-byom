@@ -68,6 +68,21 @@ func UninstallService() (string, error) {
 	}
 }
 
+var runServiceCmd = func(name string, args ...string) ([]byte, error) {
+	return exec.Command(name, args...).CombinedOutput()
+}
+
+func formatServiceCmdOutput(out []byte) string {
+	return strings.Join(strings.Fields(strings.TrimSpace(string(out))), " ")
+}
+
+func wrapServiceCmdErr(unitKind, path, cmdDesc string, out []byte, err error, hint string) error {
+	if detail := formatServiceCmdOutput(out); detail != "" {
+		return fmt.Errorf("wrote %s at %s, but %q failed (%w: %s); %s", unitKind, path, cmdDesc, err, detail, hint)
+	}
+	return fmt.Errorf("wrote %s at %s, but %q failed (%w); %s", unitKind, path, cmdDesc, err, hint)
+}
+
 func installSystemdUser(absBin string) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -96,9 +111,35 @@ WantedBy=default.target
 	if err := os.WriteFile(unitPath, []byte(content), 0o644); err != nil {
 		return "", err
 	}
-	if err := exec.Command("systemctl", "--user", "daemon-reload").Run(); err == nil {
-		_ = exec.Command("systemctl", "--user", "enable", "--now", "agy-byom.service").Run()
-		_ = exec.Command("systemctl", "--user", "restart", "agy-byom.service").Run()
+	if out, err := runServiceCmd("systemctl", "--user", "daemon-reload"); err != nil {
+		return "", wrapServiceCmdErr(
+			"systemd user unit",
+			unitPath,
+			"systemctl --user daemon-reload",
+			out,
+			err,
+			`ensure a systemd --user session is active or start the gateway manually with "agy-byom serve"`,
+		)
+	}
+	if out, err := runServiceCmd("systemctl", "--user", "enable", "agy-byom.service"); err != nil {
+		return "", wrapServiceCmdErr(
+			"systemd user unit",
+			unitPath,
+			"systemctl --user enable agy-byom.service",
+			out,
+			err,
+			`check "systemctl --user status agy-byom.service" or start the gateway manually with "agy-byom serve"`,
+		)
+	}
+	if out, err := runServiceCmd("systemctl", "--user", "restart", "agy-byom.service"); err != nil {
+		return "", wrapServiceCmdErr(
+			"systemd user unit",
+			unitPath,
+			"systemctl --user restart agy-byom.service",
+			out,
+			err,
+			`check "systemctl --user status agy-byom.service" and "journalctl --user -u agy-byom.service", or start the gateway manually with "agy-byom serve"`,
+		)
 	}
 	return fmt.Sprintf("Installed and enabled systemd user service at %s", unitPath), nil
 }
@@ -113,7 +154,9 @@ func installLaunchAgent(absBin string) (string, error) {
 		return "", err
 	}
 	logDir := filepath.Join(home, "Library", "Logs")
-	_ = os.MkdirAll(logDir, 0o755)
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		return "", err
+	}
 	logPath := filepath.Join(logDir, "agy-byom.log")
 	plistPath := filepath.Join(dir, "io.agy.byom.plist")
 	content := buildLaunchAgentPlist(absBin, logPath)
@@ -121,10 +164,26 @@ func installLaunchAgent(absBin string) (string, error) {
 		return "", err
 	}
 	uid := strconv.Itoa(os.Getuid())
-	_ = exec.Command("launchctl", "bootout", "gui/"+uid, plistPath).Run()
-	_ = exec.Command("launchctl", "unload", plistPath).Run()
-	if err := exec.Command("launchctl", "bootstrap", "gui/"+uid, plistPath).Run(); err != nil {
-		_ = exec.Command("launchctl", "load", plistPath).Run()
+	// Best-effort teardown of any previously loaded agent before bootstrapping.
+	_, _ = runServiceCmd("launchctl", "bootout", "gui/"+uid, plistPath)
+	_, _ = runServiceCmd("launchctl", "unload", plistPath)
+	if bootOut, bootErr := runServiceCmd("launchctl", "bootstrap", "gui/"+uid, plistPath); bootErr != nil {
+		if loadOut, loadErr := runServiceCmd("launchctl", "load", plistPath); loadErr != nil {
+			bootDesc := bootErr.Error()
+			if d := formatServiceCmdOutput(bootOut); d != "" {
+				bootDesc = fmt.Sprintf("%v: %s", bootErr, d)
+			}
+			if d := formatServiceCmdOutput(loadOut); d != "" {
+				return "", fmt.Errorf(
+					"wrote LaunchAgent plist at %s (logs: %s), but launchctl failed (bootstrap: %s; load fallback: %w: %s); run \"launchctl bootstrap gui/%s %s\" from a logged-in macOS GUI session or start the gateway manually with \"agy-byom serve\"",
+					plistPath, logPath, bootDesc, loadErr, d, uid, plistPath,
+				)
+			}
+			return "", fmt.Errorf(
+				"wrote LaunchAgent plist at %s (logs: %s), but launchctl failed (bootstrap: %s; load fallback: %w); run \"launchctl bootstrap gui/%s %s\" from a logged-in macOS GUI session or start the gateway manually with \"agy-byom serve\"",
+				plistPath, logPath, bootDesc, loadErr, uid, plistPath,
+			)
+		}
 	}
 	return fmt.Sprintf("Installed and loaded LaunchAgent at %s (logs: %s)", plistPath, logPath), nil
 }

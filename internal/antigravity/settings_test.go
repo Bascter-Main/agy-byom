@@ -3,16 +3,17 @@ package antigravity
 import (
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"agy-byom/internal/config"
 )
 
 func TestApplyAndRemoveSyncPreservesUserSettings(t *testing.T) {
-	dir := t.TempDir()
-	settingsPath := filepath.Join(dir, "settings.json")
+	_, cfg := isolateSyncEnv(t)
+	t.Setenv("ZDOTDIR", "")
+	settingsPath := cfg.Antigravity.SettingsPath
 
 	initial := `{
   "allowNonWorkspaceAccess": true,
@@ -22,12 +23,6 @@ func TestApplyAndRemoveSyncPreservesUserSettings(t *testing.T) {
 	if err := os.WriteFile(settingsPath, []byte(initial), 0o600); err != nil {
 		t.Fatalf("write initial settings: %v", err)
 	}
-
-	cfg := config.DefaultConfig()
-	cfg.Antigravity.SettingsPath = settingsPath
-	// Point IDE sync at a temp path too: RemoveSync/ApplySync must NEVER touch
-	// the real ~/.config/Antigravity IDE/User/settings.json during tests.
-	cfg.Antigravity.IDESettingsPath = filepath.Join(dir, "ide-settings.json")
 	cfg.Providers = []config.ProviderConfig{
 		{
 			ID:      "minimax",
@@ -131,5 +126,146 @@ func TestCrossPlatformServiceTemplates(t *testing.T) {
 	vbs := buildWindowsStartupVBS(`C:\Program Files\agy-byom\agy-byom.exe`)
 	if !strings.Contains(vbs, "\r\n") || !strings.Contains(vbs, `C:\Program Files\agy-byom\agy-byom.exe`) {
 		t.Fatalf("unexpected Windows VBS: %q", vbs)
+	}
+}
+
+func TestApplyAndRemoveSyncSettingsChanged(t *testing.T) {
+	_, cfg := isolateSyncEnv(t)
+	t.Setenv("ZDOTDIR", "")
+
+	if err := os.WriteFile(cfg.Antigravity.SettingsPath, []byte(`{"model":"Gemini 4 Neon (High)"}`), 0o600); err != nil {
+		t.Fatalf("write CLI settings: %v", err)
+	}
+	if err := os.WriteFile(cfg.Antigravity.IDESettingsPath, []byte(`{"editor.fontSize":14}`), 0o600); err != nil {
+		t.Fatalf("write IDE settings: %v", err)
+	}
+
+	addModel(&cfg, "alpha")
+
+	// 1. First apply must report SettingsChanged=true across fresh surfaces.
+	st, err := ApplySync(cfg)
+	if err != nil {
+		t.Fatalf("first ApplySync: %v", err)
+	}
+	if !st.InSync || !st.SettingsChanged {
+		t.Fatalf("expected first apply inSync=true settingsChanged=true, got %+v", st)
+	}
+	rawJSON, err := json.Marshal(st)
+	if err != nil {
+		t.Fatalf("marshal SyncStatus: %v", err)
+	}
+	if !strings.Contains(string(rawJSON), `"settingsChanged":true`) {
+		t.Fatalf("expected settingsChanged:true in JSON, got %s", rawJSON)
+	}
+
+	// Rewind mtimes on CLI and IDE settings to verify idempotent apply does not rewrite them.
+	past := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(cfg.Antigravity.SettingsPath, past, past); err != nil {
+		t.Fatalf("chtimes CLI settings: %v", err)
+	}
+	if err := os.Chtimes(cfg.Antigravity.IDESettingsPath, past, past); err != nil {
+		t.Fatalf("chtimes IDE settings: %v", err)
+	}
+
+	// 2. Idempotent second apply must report SettingsChanged=false and leave JSON files untouched.
+	st2, err := ApplySync(cfg)
+	if err != nil {
+		t.Fatalf("second ApplySync: %v", err)
+	}
+	if !st2.InSync || st2.SettingsChanged {
+		t.Fatalf("expected idempotent apply inSync=true settingsChanged=false, got %+v", st2)
+	}
+	rawJSON2, err := json.Marshal(st2)
+	if err != nil {
+		t.Fatalf("marshal idempotent SyncStatus: %v", err)
+	}
+	if strings.Contains(string(rawJSON2), "settingsChanged") {
+		t.Fatalf("expected settingsChanged omitted when false, got %s", rawJSON2)
+	}
+	if info, err := os.Stat(cfg.Antigravity.SettingsPath); err != nil || !info.ModTime().Equal(past) {
+		t.Fatalf("CLI settings.json rewritten on idempotent apply: mtime=%v want %v (err=%v)", info.ModTime(), past, err)
+	}
+	if info, err := os.Stat(cfg.Antigravity.IDESettingsPath); err != nil || !info.ModTime().Equal(past) {
+		t.Fatalf("IDE settings.json rewritten on idempotent apply: mtime=%v want %v (err=%v)", info.ModTime(), past, err)
+	}
+
+	// 3. Config change that does not affect Antigravity files stays SettingsChanged=false.
+	cfg.Providers[0].APIKey = config.NewSecret("sk-rotated-key")
+	cfg.Guardrails.MaxConcurrent = 7
+	stNoop, err := ApplySync(cfg)
+	if err != nil {
+		t.Fatalf("non-sync config ApplySync: %v", err)
+	}
+	if stNoop.SettingsChanged {
+		t.Fatalf("expected settingsChanged=false when only API key/guardrails changed, got %+v", stNoop)
+	}
+
+	// 4. Adding a model changes CLI settings.json -> SettingsChanged=true, then false on re-apply.
+	addModel(&cfg, "beta")
+	stAdd, err := ApplySync(cfg)
+	if err != nil {
+		t.Fatalf("add model ApplySync: %v", err)
+	}
+	if !stAdd.SettingsChanged || len(stAdd.SyncedKeys) != 2 {
+		t.Fatalf("expected settingsChanged=true with 2 synced models, got %+v", stAdd)
+	}
+	if stAddAgain, err := ApplySync(cfg); err != nil || stAddAgain.SettingsChanged {
+		t.Fatalf("expected settingsChanged=false after re-apply, got st=%+v err=%v", stAddAgain, err)
+	}
+
+	// 5. Renaming a model label changes CLI settings.json -> SettingsChanged=true.
+	cfg.Providers[1].Models[0].Name = "Beta Renamed"
+	if stRename, err := ApplySync(cfg); err != nil || !stRename.SettingsChanged {
+		t.Fatalf("expected settingsChanged=true on model label rename, got st=%+v err=%v", stRename, err)
+	}
+	if stRenameAgain, err := ApplySync(cfg); err != nil || stRenameAgain.SettingsChanged {
+		t.Fatalf("expected settingsChanged=false after rename re-apply, got st=%+v err=%v", stRenameAgain, err)
+	}
+
+	// 6. Disabling a model changes CLI settings.json -> SettingsChanged=true.
+	cfg.Providers[1].Models[0].Enabled = false
+	if stDisable, err := ApplySync(cfg); err != nil || !stDisable.SettingsChanged || len(stDisable.SyncedKeys) != 1 {
+		t.Fatalf("expected settingsChanged=true with 1 model after disable, got st=%+v err=%v", stDisable, err)
+	}
+	if stDisableAgain, err := ApplySync(cfg); err != nil || stDisableAgain.SettingsChanged {
+		t.Fatalf("expected settingsChanged=false after disable re-apply, got st=%+v err=%v", stDisableAgain, err)
+	}
+
+	// 7. IDE-only drift is detected -> SettingsChanged=true, then false.
+	if err := os.WriteFile(cfg.Antigravity.IDESettingsPath, []byte(`{"editor.fontSize":14}`), 0o600); err != nil {
+		t.Fatalf("reset IDE settings: %v", err)
+	}
+	if stIDE, err := ApplySync(cfg); err != nil || !stIDE.SettingsChanged {
+		t.Fatalf("expected settingsChanged=true on IDE-only change, got st=%+v err=%v", stIDE, err)
+	}
+	if stIDEAgain, err := ApplySync(cfg); err != nil || stIDEAgain.SettingsChanged {
+		t.Fatalf("expected settingsChanged=false after IDE re-apply, got st=%+v err=%v", stIDEAgain, err)
+	}
+
+	// 8. Desktop-hook-only drift is detected -> SettingsChanged=true, then false.
+	if err := os.Remove(st.DesktopHook.EnvFile); err != nil {
+		t.Fatalf("remove env hook: %v", err)
+	}
+	if stHook, err := ApplySync(cfg); err != nil || !stHook.SettingsChanged {
+		t.Fatalf("expected settingsChanged=true on desktop-hook-only change, got st=%+v err=%v", stHook, err)
+	}
+	if stHookAgain, err := ApplySync(cfg); err != nil || stHookAgain.SettingsChanged {
+		t.Fatalf("expected settingsChanged=false after desktop-hook re-apply, got st=%+v err=%v", stHookAgain, err)
+	}
+
+	// 9. RemoveSync reports true on first cleanup and false when already clean.
+	stRem, err := RemoveSync(cfg)
+	if err != nil {
+		t.Fatalf("first RemoveSync: %v", err)
+	}
+	if !stRem.SettingsChanged {
+		t.Fatalf("expected first RemoveSync settingsChanged=true, got %+v", stRem)
+	}
+	stRemAgain, err := RemoveSync(cfg)
+	if err != nil {
+		t.Fatalf("second RemoveSync: %v", err)
+	}
+	if stRemAgain.SettingsChanged {
+		t.Fatalf("expected second RemoveSync settingsChanged=false, got %+v", stRemAgain)
 	}
 }

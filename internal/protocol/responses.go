@@ -146,6 +146,10 @@ func GeminiToResponses(req *GeminiRequest, opts ResponsesOptions) (*ResponsesReq
 	if req == nil {
 		return nil, fmt.Errorf("empty gemini request")
 	}
+	cache := opts.ReplayCache
+	if cache == nil {
+		cache = DefaultReplayCache
+	}
 
 	storeFalse := false
 	out := &ResponsesRequest{
@@ -315,7 +319,11 @@ func GeminiToResponses(req *GeminiRequest, opts ResponsesOptions) (*ResponsesReq
 				}
 				pendingCalls[p.FunctionCall.Name] = append(pendingCalls[p.FunctionCall.Name], cid)
 
-				if replay, ok := decodeResponsesReplaySig(p.ThoughtSignature); ok {
+				replay, replayOK := decodeResponsesReplaySig(p.ThoughtSignature)
+				if !replayOK {
+					replay, replayOK = cache.lookupResponses(p.FunctionCall.ID, p.FunctionCall.Name, p.FunctionCall.Args)
+				}
+				if replayOK {
 					// If the replayed prefix already carries the assistant message item,
 					// discard the buffered duplicate text instead of emitting it twice.
 					if responsesPrefixHasMessage(replay.Prefix) {
@@ -628,9 +636,13 @@ func decodeResponsesReplaySig(sig string) (*responsesReplaySig, bool) {
 	return &out, true
 }
 
-func ResponsesUnaryToGemini(resp *ResponsesObject, modelLabel string, officialOpenAI bool) (*GeminiResponse, UsageSnapshot, error) {
+func ResponsesUnaryToGemini(resp *ResponsesObject, modelLabel string, officialOpenAI bool, caches ...*ReplayCache) (*GeminiResponse, UsageSnapshot, error) {
 	usage := extractResponsesUsage(resp)
-	parts, finish, err := extractResponsesCompletedParts(resp, officialOpenAI, true)
+	cache := DefaultReplayCache
+	if len(caches) > 0 && caches[0] != nil {
+		cache = caches[0]
+	}
+	parts, finish, err := extractResponsesCompletedParts(resp, officialOpenAI, true, cache)
 	if err != nil {
 		return nil, usage, err
 	}
@@ -646,7 +658,11 @@ func ResponsesUnaryToGemini(resp *ResponsesObject, modelLabel string, officialOp
 	}, usage, nil
 }
 
-func StreamResponsesToGemini(src io.Reader, modelLabel string, officialOpenAI bool, emitChunk func(*GeminiResponse) error) (UsageSnapshot, error) {
+func StreamResponsesToGemini(src io.Reader, modelLabel string, officialOpenAI bool, emitChunk func(*GeminiResponse) error, caches ...*ReplayCache) (UsageSnapshot, error) {
+	cache := DefaultReplayCache
+	if len(caches) > 0 && caches[0] != nil {
+		cache = caches[0]
+	}
 	var usage UsageSnapshot
 	var completed *ResponsesObject
 	var finishReason = "STOP"
@@ -709,7 +725,7 @@ func StreamResponsesToGemini(src io.Reader, modelLabel string, officialOpenAI bo
 			if ev.Response != nil {
 				completed = ev.Response
 				usage = extractResponsesUsage(ev.Response)
-				toolParts, fr, err := extractResponsesCompletedParts(ev.Response, officialOpenAI, !sawTextDelta)
+				toolParts, fr, err := extractResponsesCompletedParts(ev.Response, officialOpenAI, !sawTextDelta, cache)
 				if err != nil {
 					return usage, err
 				}
@@ -870,7 +886,11 @@ func extractResponsesUsage(resp *ResponsesObject) UsageSnapshot {
 	return u
 }
 
-func extractResponsesCompletedParts(resp *ResponsesObject, officialOpenAI bool, includeText bool) ([]GeminiPart, string, error) {
+func extractResponsesCompletedParts(resp *ResponsesObject, officialOpenAI bool, includeText bool, caches ...*ReplayCache) ([]GeminiPart, string, error) {
+	cache := DefaultReplayCache
+	if len(caches) > 0 && caches[0] != nil {
+		cache = caches[0]
+	}
 	if resp == nil {
 		return nil, "STOP", nil
 	}
@@ -931,10 +951,8 @@ func extractResponsesCompletedParts(resp *ResponsesObject, officialOpenAI bool, 
 			prefix = append(prefix, raw)
 		case "function_call":
 			args := decodeToolArgs(item.Arguments)
+			cache.storeResponses(item.CallID, item.Name, args, raw, prefix)
 			sig := PlaceholderThoughtSignature
-			if officialOpenAI && len(prefix) > 0 {
-				sig = encodeResponsesReplaySig(raw, prefix)
-			}
 			prefix = nil
 			parts = append(parts, GeminiPart{
 				ThoughtSignature: sig,

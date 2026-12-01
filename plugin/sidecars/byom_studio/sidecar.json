@@ -3,7 +3,7 @@
   "args": ["main.mjs"],
   "restart_policy": "always",
   "display_name": "BYOM Studio",
-  "description": "All-in-one BYOM Studio inside Antigravity: configure any provider & API mode (Anthropic Messages / OpenAI-Compatible), manage models & custom headers, tune routing & guardrails, sync Antigravity, and monitor live telemetry without opening an external browser.",
+  "description": "Manage custom model providers (API keys, local runtimes, and ChatGPT OAuth), toggle models in Antigravity, tune routing and guardrails, and inspect live usage and activity.",
   "has_web_ui": true,
   "agent_permissions": {
     "allows_user_interactions": false

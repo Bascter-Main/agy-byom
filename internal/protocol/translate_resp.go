@@ -11,7 +11,11 @@ import (
 
 // AnthropicUnaryToGemini converts a complete Anthropic Messages response into a
 // Gemini GenerateContentResponse and returns normalized usage telemetry.
-func AnthropicUnaryToGemini(resp *AnthropicResponse, modelLabel string) (*GeminiResponse, UsageSnapshot) {
+func AnthropicUnaryToGemini(resp *AnthropicResponse, modelLabel string, caches ...*ReplayCache) (*GeminiResponse, UsageSnapshot) {
+	cache := DefaultReplayCache
+	if len(caches) > 0 && caches[0] != nil {
+		cache = caches[0]
+	}
 	usage := UsageSnapshot{
 		InputTokens:        resp.Usage.InputTokens,
 		OutputTokens:       resp.Usage.OutputTokens,
@@ -26,11 +30,8 @@ func AnthropicUnaryToGemini(resp *AnthropicResponse, modelLabel string) (*Gemini
 		switch b.Type {
 		case "thinking":
 			if b.Thinking != "" {
-				parts = append(parts, GeminiPart{
-					Text:             b.Thinking,
-					Thought:          true,
-					ThoughtSignature: EncodeThoughtSignature(b.Signature),
-				})
+				cache.storeThinking(b.Thinking, b.Signature)
+				parts = append(parts, GeminiPart{Text: b.Thinking, Thought: true})
 			}
 		case "text":
 			if b.Text != "" {
@@ -75,7 +76,12 @@ func StreamAnthropicToGemini(
 	src io.Reader,
 	modelLabel string,
 	emitChunk func(chunk *GeminiResponse) error,
+	caches ...*ReplayCache,
 ) (UsageSnapshot, error) {
+	cache := DefaultReplayCache
+	if len(caches) > 0 && caches[0] != nil {
+		cache = caches[0]
+	}
 	var usage UsageSnapshot
 
 	type activeTool struct {
@@ -86,33 +92,13 @@ func StreamAnthropicToGemini(
 	}
 	activeTools := make(map[int]*activeTool)
 	thinkingSigs := make(map[int]*strings.Builder)
+	thinkingText := make(map[int]*strings.Builder)
 	blockTypes := make(map[int]string)
 	sentMessageStop := false
 
 	scanner := bufio.NewScanner(src)
 	// Allow large SSE events (up to 4MB) for big tool payloads
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
-
-	emitThoughtSignature := func(sig string) error {
-		encoded := EncodeThoughtSignature(sig)
-		if encoded == "" {
-			return nil
-		}
-		return emitChunk(&GeminiResponse{
-			ResponseID:   usage.ResponseID,
-			ModelVersion: modelLabel,
-			Candidates: []GeminiCandidate{{
-				Index: 0,
-				Content: &GeminiContent{
-					Role: "model",
-					Parts: []GeminiPart{{
-						Thought:          true,
-						ThoughtSignature: encoded,
-					}},
-				},
-			}},
-		})
-	}
 
 	emitToolCall := func(tool *activeTool) error {
 		args := decodeToolArgs(tool.buf.String())
@@ -249,6 +235,12 @@ func StreamAnthropicToGemini(
 
 			case "thinking_delta":
 				if ev.Delta.Thinking != "" {
+					sb, ok := thinkingText[ev.Index]
+					if !ok {
+						sb = &strings.Builder{}
+						thinkingText[ev.Index] = sb
+					}
+					sb.WriteString(ev.Delta.Thinking)
 					return emitChunk(&GeminiResponse{
 						ResponseID:   usage.ResponseID,
 						ModelVersion: modelLabel,
@@ -284,8 +276,9 @@ func StreamAnthropicToGemini(
 		case "content_block_stop":
 			if sb, ok := thinkingSigs[ev.Index]; ok {
 				delete(thinkingSigs, ev.Index)
-				if err := emitThoughtSignature(sb.String()); err != nil {
-					return err
+				if text := thinkingText[ev.Index]; text != nil {
+					cache.storeThinking(text.String(), sb.String())
+					delete(thinkingText, ev.Index)
 				}
 			}
 			if tool, ok := activeTools[ev.Index]; ok {
@@ -354,8 +347,9 @@ func StreamAnthropicToGemini(
 			for _, idx := range sigIdxs {
 				sb := thinkingSigs[idx]
 				delete(thinkingSigs, idx)
-				if err := emitThoughtSignature(sb.String()); err != nil {
-					return usage, err
+				if text := thinkingText[idx]; text != nil {
+					cache.storeThinking(text.String(), sb.String())
+					delete(thinkingText, idx)
 				}
 			}
 		}

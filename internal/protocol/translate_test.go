@@ -283,8 +283,26 @@ func TestThoughtSignaturesAreValidBase64(t *testing.T) {
 		},
 	}, "2tocom-qwen4-max/qwen4-max")
 	strictA := assertStrict(t, "AnthropicUnary", aResp)
+	if len(strictA.Candidates[0].Content.Parts[0].ThoughtSignature) != 0 || DefaultReplayCache.lookupThinking("t1") != validB64Sig {
+		t.Fatal("Anthropic unary should cache raw signature without emitting it")
+	}
 	if string(strictA.Candidates[0].Content.Parts[2].ThoughtSignature) != rawPlaceholderThoughtSignature {
-		t.Fatalf("AnthropicUnary placeholder decoded to %q, want %q", strictA.Candidates[0].Content.Parts[2].ThoughtSignature, rawPlaceholderThoughtSignature)
+		t.Fatalf("AnthropicUnary tool placeholder decoded to %q", strictA.Candidates[0].Content.Parts[2].ThoughtSignature)
+	}
+	cachedThought, err := GeminiToAnthropic(&GeminiRequest{Contents: []GeminiContent{{Role: "user", Parts: []GeminiPart{{Text: "go"}}}, {Role: "model", Parts: []GeminiPart{{Text: "t1", Thought: true}}}}}, TranslateOptions{ReplayCache: DefaultReplayCache, Model: config.ModelConfig{ID: "anthropic/test"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restoredSig string
+	for _, msg := range cachedThought.Messages {
+		for _, block := range msg.Content {
+			if block.Type == "thinking" {
+				restoredSig = block.Signature
+			}
+		}
+	}
+	if restoredSig != validB64Sig {
+		t.Fatalf("cached thinking signature roundtrip = %q, want %q", restoredSig, validB64Sig)
 	}
 
 	// 2. Anthropic stream (split signature_delta across 2 chunks + tool_use)
@@ -320,7 +338,7 @@ func TestThoughtSignaturesAreValidBase64(t *testing.T) {
 		t.Fatalf("StreamAnthropicToGemini: %v", err)
 	}
 	var sawSigChunk, sawPlaceholder bool
-	for i, ch := range aChunks {
+	for _, ch := range aChunks {
 		strict := assertStrict(t, "AnthropicStream", ch)
 		for _, cand := range strict.Candidates {
 			if cand.Content == nil {
@@ -329,10 +347,8 @@ func TestThoughtSignaturesAreValidBase64(t *testing.T) {
 			for _, p := range cand.Content.Parts {
 				if p.Thought && len(p.ThoughtSignature) > 0 {
 					sawSigChunk = true
-					if got := DecodeAnthropicThoughtSignature(ch.Candidates[0].Content.Parts[0].ThoughtSignature); got != "sig_partial_2" {
-						t.Fatalf("chunk %d decoded thinking sig = %q, want %q", i, got, "sig_partial_2")
-					}
 				}
+
 				if p.FunctionCall != nil {
 					if string(p.ThoughtSignature) != rawPlaceholderThoughtSignature {
 						t.Fatalf("AnthropicStream tool placeholder decoded to %q, want %q", p.ThoughtSignature, rawPlaceholderThoughtSignature)
@@ -342,8 +358,8 @@ func TestThoughtSignaturesAreValidBase64(t *testing.T) {
 			}
 		}
 	}
-	if !sawSigChunk || !sawPlaceholder {
-		t.Fatalf("expected both thinking sig chunk (%v) and placeholder tool call (%v)", sawSigChunk, sawPlaceholder)
+	if sawSigChunk || !sawPlaceholder || DefaultReplayCache.lookupThinking("reasoning") != "sig_partial_2" {
+		t.Fatalf("expected no synthetic signature, cached stream signature, and placeholder tool call (sig=%v placeholder=%v)", sawSigChunk, sawPlaceholder)
 	}
 
 	// 3. OpenAI chat completions unary + stream

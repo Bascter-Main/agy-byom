@@ -122,8 +122,17 @@ func TestStreamResponsesToGeminiWithReasoningReplay(t *testing.T) {
 	if foundTool != "read_file" {
 		t.Fatalf("expected tool read_file, got %q", foundTool)
 	}
-	if _, ok := decodeResponsesReplaySig(foundSig); !ok {
-		t.Fatalf("expected encoded reasoning replay signature, got %q", foundSig)
+	if foundSig != PlaceholderThoughtSignature {
+		t.Fatalf("expected placeholder thought signature, got %q", foundSig)
+	}
+	replayReq := &GeminiRequest{Contents: []GeminiContent{{Role: "user", Parts: []GeminiPart{{Text: "continue"}}}, {Role: "model", Parts: []GeminiPart{{FunctionCall: &GeminiFunctionCall{ID: "call_9", Name: "read_file", Args: map[string]any{"path": "go.mod"}}}}}, {Role: "user", Parts: []GeminiPart{{FunctionResponse: &GeminiFunctionResponse{ID: "call_9", Name: "read_file", Response: map[string]any{"output": "ok"}}}}}}}
+	replayed, err := GeminiToResponses(replayReq, ResponsesOptions{TranslateOptions: TranslateOptions{Model: config.ModelConfig{ID: "gpt-5.4", SupportsTools: true}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawReplay, _ := json.Marshal(replayed.Input)
+	if !strings.Contains(string(rawReplay), "enc_abc") || !strings.Contains(string(rawReplay), "call_9") {
+		t.Fatalf("cached replay did not restore encrypted reasoning/call id: %s", rawReplay)
 	}
 }
 

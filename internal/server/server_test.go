@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -320,6 +321,8 @@ func TestDiscoverModelsDraftProbeAndSyncSave(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("AGY_BYOM_CONFIG_DIR", filepath.Join(home, ".config", "agy-byom"))
+	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("ZDOTDIR", "")
 
 	mockAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer sk-draft-123456" {
@@ -433,15 +436,16 @@ func TestDiscoverModelsDraftProbeAndSyncSave(t *testing.T) {
 		t.Fatalf("sync save PUT: %v", err)
 	}
 	var saveOut struct {
-		OK        bool   `json:"ok"`
-		Synced    bool   `json:"synced"`
-		Error     string `json:"error"`
-		SyncError string `json:"syncError"`
+		OK              bool   `json:"ok"`
+		Synced          bool   `json:"synced"`
+		SettingsChanged bool   `json:"settingsChanged"`
+		Error           string `json:"error"`
+		SyncError       string `json:"syncError"`
 	}
 	_ = json.NewDecoder(saveRes.Body).Decode(&saveOut)
 	saveRes.Body.Close()
-	if !saveOut.OK || !saveOut.Synced {
-		t.Fatalf("expected ok=true synced=true, got %+v", saveOut)
+	if !saveOut.OK || !saveOut.Synced || !saveOut.SettingsChanged {
+		t.Fatalf("expected ok=true synced=true settingsChanged=true, got %+v", saveOut)
 	}
 }
 
@@ -553,5 +557,199 @@ func TestURLBuildersAndGeminiPathParsing(t *testing.T) {
 		if got := buildModelsListURL(tc.base); got != tc.wantModels {
 			t.Fatalf("buildModelsListURL(%q) = %q, want %q", tc.base, got, tc.wantModels)
 		}
+	}
+}
+
+func TestSyncEndpointsExposeSettingsChanged(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("AGY_BYOM_CONFIG_DIR", filepath.Join(home, ".config", "agy-byom"))
+	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("ZDOTDIR", "")
+
+	cliSettingsPath := filepath.Join(home, ".gemini", "antigravity-cli", "settings.json")
+	ideSettingsPath := filepath.Join(home, ".config", "Antigravity IDE", "User", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(ideSettingsPath), 0o755); err != nil {
+		t.Fatalf("mkdir IDE settings dir: %v", err)
+	}
+	if err := os.WriteFile(ideSettingsPath, []byte(`{"editor.fontSize":14}`), 0o600); err != nil {
+		t.Fatalf("write initial IDE settings: %v", err)
+	}
+
+	store, err := config.NewStore(filepath.Join(home, ".config", "agy-byom", "config.json"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	srv := New(store, telemetry.NewStore(filepath.Join(home, "telemetry")))
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	putConfig := func(cfg config.Config, apiKey string, query string) map[string]any {
+		t.Helper()
+		raw, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatalf("marshal cfg: %v", err)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			t.Fatalf("unmarshal payload: %v", err)
+		}
+		if providers, ok := payload["providers"].([]any); ok && len(providers) > 0 && apiKey != "" {
+			providers[0].(map[string]any)["apiKey"] = apiKey
+		}
+		body, _ := json.Marshal(payload)
+		req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/config"+query, bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("PUT /api/v1/config%s: %v", query, err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			b, _ := io.ReadAll(res.Body)
+			t.Fatalf("PUT /api/v1/config%s status %d: %s", query, res.StatusCode, b)
+		}
+		var out map[string]any
+		if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+			t.Fatalf("decode PUT response: %v", err)
+		}
+		return out
+	}
+
+	postSync := func(action string) map[string]any {
+		t.Helper()
+		payload := `{}`
+		if action != "" {
+			payload = `{"action":"` + action + `"}`
+		}
+		res, err := http.Post(ts.URL+"/api/v1/antigravity/sync", "application/json", strings.NewReader(payload))
+		if err != nil {
+			t.Fatalf("POST /api/v1/antigravity/sync: %v", err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			b, _ := io.ReadAll(res.Body)
+			t.Fatalf("POST /api/v1/antigravity/sync status %d: %s", res.StatusCode, b)
+		}
+		var out map[string]any
+		if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+			t.Fatalf("decode sync response: %v", err)
+		}
+		return out
+	}
+
+	assertBoolField := func(obj map[string]any, key string, want bool) {
+		t.Helper()
+		v, exists := obj[key]
+		if !exists {
+			t.Fatalf("expected key %q in %v", key, obj)
+		}
+		b, ok := v.(bool)
+		if !ok || b != want {
+			t.Fatalf("key %q = %#v, want %v", key, v, want)
+		}
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.Antigravity.SettingsPath = cliSettingsPath
+	cfg.Antigravity.IDESettingsPath = ideSettingsPath
+	cfg.Providers = []config.ProviderConfig{{
+		ID:       "p1",
+		Name:     "Provider 1",
+		Enabled:  true,
+		API:      "openai-compatible",
+		BaseURL:  "https://api.example.com/v1",
+		AuthType: "bearer",
+		Models: []config.ModelConfig{{
+			ID:      "model-a",
+			Alias:   "model-a",
+			Name:    "Model A",
+			Enabled: true,
+		}},
+	}}
+
+	// 1. First PUT /api/v1/config?sync=1 changes files on disk -> settingsChanged=true.
+	r1 := putConfig(cfg, "sk-key-1", "?sync=1")
+	assertBoolField(r1, "ok", true)
+	assertBoolField(r1, "synced", true)
+	assertBoolField(r1, "settingsChanged", true)
+	if _, ok := r1["config"].(map[string]any); !ok {
+		t.Fatalf("expected config field preserved in %v", r1)
+	}
+	agy1, ok := r1["antigravity"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected antigravity field in %v", r1)
+	}
+	assertBoolField(agy1, "inSync", true)
+	assertBoolField(agy1, "settingsChanged", true)
+
+	// 2. Idempotent PUT /api/v1/config?sync=1 -> top-level settingsChanged=false, antigravity omits it.
+	r2 := putConfig(cfg, "sk-key-1", "?sync=1")
+	assertBoolField(r2, "ok", true)
+	assertBoolField(r2, "synced", true)
+	assertBoolField(r2, "settingsChanged", false)
+	agy2 := r2["antigravity"].(map[string]any)
+	assertBoolField(agy2, "inSync", true)
+	if _, exists := agy2["settingsChanged"]; exists {
+		t.Fatalf("expected antigravity.settingsChanged omitted when false, got %v", agy2["settingsChanged"])
+	}
+
+	// 3. Updating non-sync fields (API key + guardrails) stays settingsChanged=false.
+	cfg.Guardrails.MaxConcurrent = 9
+	r3 := putConfig(cfg, "sk-key-rotated", "?sync=1")
+	assertBoolField(r3, "ok", true)
+	assertBoolField(r3, "synced", true)
+	assertBoolField(r3, "settingsChanged", false)
+
+	// 4. Adding/enabling a model via PUT /api/v1/config?sync=1 -> settingsChanged=true.
+	cfg.Providers[0].Models = append(cfg.Providers[0].Models, config.ModelConfig{
+		ID:      "model-b",
+		Alias:   "model-b",
+		Name:    "Model B",
+		Enabled: true,
+	})
+	r4 := putConfig(cfg, "sk-key-rotated", "?sync=1")
+	assertBoolField(r4, "ok", true)
+	assertBoolField(r4, "synced", true)
+	assertBoolField(r4, "settingsChanged", true)
+	assertBoolField(r4["antigravity"].(map[string]any), "settingsChanged", true)
+
+	// 5. POST /api/v1/antigravity/sync when already synced -> top-level settingsChanged=false.
+	s1 := postSync("apply")
+	assertBoolField(s1, "ok", true)
+	assertBoolField(s1, "settingsChanged", false)
+	s1Agy := s1["antigravity"].(map[string]any)
+	assertBoolField(s1Agy, "inSync", true)
+	if _, exists := s1Agy["settingsChanged"]; exists {
+		t.Fatalf("expected antigravity.settingsChanged omitted on idempotent POST sync, got %v", s1Agy["settingsChanged"])
+	}
+
+	// 6. POST /api/v1/antigravity/sync remove -> true on first remove, false on repeat.
+	sRem1 := postSync("remove")
+	assertBoolField(sRem1, "ok", true)
+	assertBoolField(sRem1, "settingsChanged", true)
+	assertBoolField(sRem1["antigravity"].(map[string]any), "settingsChanged", true)
+
+	sRem2 := postSync("remove")
+	assertBoolField(sRem2, "ok", true)
+	assertBoolField(sRem2, "settingsChanged", false)
+
+	// 7. POST /api/v1/antigravity/sync apply after remove -> true again.
+	sReapply := postSync("apply")
+	assertBoolField(sReapply, "ok", true)
+	assertBoolField(sReapply, "settingsChanged", true)
+	assertBoolField(sReapply["antigravity"].(map[string]any), "settingsChanged", true)
+
+	// 8. PUT /api/v1/config?sync=1 when sync errors preserves synced=false, syncError, settingsChanged=false.
+	if err := os.WriteFile(cliSettingsPath, []byte("{not valid json"), 0o600); err != nil {
+		t.Fatalf("corrupt CLI settings: %v", err)
+	}
+	rErr := putConfig(cfg, "sk-key-rotated", "?sync=1")
+	assertBoolField(rErr, "ok", true)
+	assertBoolField(rErr, "synced", false)
+	assertBoolField(rErr, "settingsChanged", false)
+	if msg, _ := rErr["syncError"].(string); msg == "" {
+		t.Fatalf("expected non-empty syncError, got %v", rErr)
 	}
 }

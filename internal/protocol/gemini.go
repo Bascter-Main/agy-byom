@@ -25,6 +25,17 @@ func IsPlaceholderThoughtSignature(sig string) bool {
 	return s == "" || s == PlaceholderThoughtSignature || s == rawPlaceholderThoughtSignature
 }
 
+// IsBYOMSyntheticThoughtSignature reports signatures encoded by this bridge,
+// which are not valid native Gemini thought signatures.
+func IsBYOMSyntheticThoughtSignature(sig string) bool {
+	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(sig))
+	if err != nil {
+		return false
+	}
+	s := string(decoded)
+	return strings.HasPrefix(s, "agy-openai-reasoning-v1:") || strings.HasPrefix(s, anthropicThoughtSignaturePrefix) || strings.HasPrefix(s, rawThoughtSignaturePrefix)
+}
+
 // EncodeThoughtSignature wraps an Anthropic thinking signature with a
 // provider-scoped prefix and encodes it as canonical standard base64.
 // This guarantees two invariants:

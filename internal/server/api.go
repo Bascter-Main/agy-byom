@@ -171,19 +171,21 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		st, serr := antigravity.ApplySync(updated)
 		if serr != nil {
 			writeJSON(w, http.StatusOK, map[string]any{
-				"ok":          true,
-				"config":      updated,
-				"synced":      false,
-				"syncError":   serr.Error(),
-				"antigravity": antigravity.GetSyncStatus(updated),
+				"ok":              true,
+				"config":          updated,
+				"synced":          false,
+				"settingsChanged": false,
+				"syncError":       serr.Error(),
+				"antigravity":     antigravity.GetSyncStatus(updated),
 			})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":          true,
-			"config":      updated,
-			"synced":      true,
-			"antigravity": st,
+			"ok":              true,
+			"config":          updated,
+			"synced":          true,
+			"settingsChanged": st.SettingsChanged,
+			"antigravity":     st,
 		})
 		return
 	}
@@ -1157,8 +1159,9 @@ func (s *Server) handleAntigravitySync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":          true,
-		"antigravity": st,
+		"ok":              true,
+		"settingsChanged": st.SettingsChanged,
+		"antigravity":     st,
 	})
 }
 

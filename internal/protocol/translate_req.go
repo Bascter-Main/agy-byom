@@ -16,10 +16,11 @@ import (
 type TranslateOptions struct {
 	Model          config.ModelConfig
 	Stream         bool
-	EffortOverride string // Non-empty overrides model/client effort (e.g., background guard -> "minimal")
-	PromptCache    bool   // Inject ephemeral cache_control breakpoints / prompt_cache_key
-	SkipCache      bool   // True for background utility calls so they don't create dead cache entries
-	PromptCacheKey string // Optional cache key for OpenAI Responses / OpenAI endpoints
+	EffortOverride string       // Non-empty overrides model/client effort (e.g., background guard -> "minimal")
+	PromptCache    bool         // Inject ephemeral cache_control breakpoints / prompt_cache_key
+	SkipCache      bool         // True for background utility calls so they don't create dead cache entries
+	PromptCacheKey string       // Optional cache key for OpenAI Responses / OpenAI endpoints
+	ReplayCache    *ReplayCache // Optional replay/signature cache; nil uses DefaultReplayCache
 }
 
 // GeminiToAnthropic converts a Gemini GenerateContentRequest into an Anthropic
@@ -49,6 +50,10 @@ func GeminiToAnthropic(req *GeminiRequest, opts TranslateOptions) (*AnthropicReq
 	out.MaxTokens = maxOut
 
 	useCache := opts.PromptCache && !opts.SkipCache
+	replayCache := opts.ReplayCache
+	if replayCache == nil {
+		replayCache = DefaultReplayCache
+	}
 
 	// 2. System instruction
 	if sys := req.EffectiveSystem(); sys != nil {
@@ -148,12 +153,13 @@ func GeminiToAnthropic(req *GeminiRequest, opts TranslateOptions) (*AnthropicReq
 		var thoughtSig string
 
 		flushThought := func() {
-			if role == "assistant" && thoughtSig != "" && thoughtText.Len() > 0 {
-				thinkingBlocks = append(thinkingBlocks, AnthropicContentBlock{
-					Type:      "thinking",
-					Thinking:  thoughtText.String(),
-					Signature: thoughtSig,
-				})
+			if role == "assistant" && thoughtText.Len() > 0 {
+				if thoughtSig == "" {
+					thoughtSig = replayCache.lookupThinking(thoughtText.String())
+				}
+				if thoughtSig != "" {
+					thinkingBlocks = append(thinkingBlocks, AnthropicContentBlock{Type: "thinking", Thinking: thoughtText.String(), Signature: thoughtSig})
+				}
 			}
 			thoughtText.Reset()
 			thoughtSig = ""
