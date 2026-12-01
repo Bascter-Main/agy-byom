@@ -147,8 +147,12 @@ type SIWCManager struct {
 	poolState map[string]*accountPoolState
 
 	codexBaseURL      string
+	codexUsageURL     string
 	codexCallbackAddr string
 	sendHostID        bool // SIWC ext_agent_host_id; agy-lab omits it by default
+
+	usageMu    sync.Mutex
+	usageCache map[string]cachedAccountUsage
 
 	metaMu   sync.Mutex
 	metadata *oidcMetadata

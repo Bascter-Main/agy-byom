@@ -69,6 +69,40 @@ type ModelStats struct {
 	TTFTCount         int64   `json:"ttftCount"`
 }
 
+type ProviderStats struct {
+	ProviderID        string  `json:"providerId"`
+	Requests          int64   `json:"requests"`
+	Errors            int64   `json:"errors"`
+	InputTokens       int64   `json:"inputTokens"`
+	OutputTokens      int64   `json:"outputTokens"`
+	CacheReadTokens   int64   `json:"cacheReadTokens"`
+	CacheCreateTokens int64   `json:"cacheCreateTokens"`
+	CacheHitRatePct   float64 `json:"cacheHitRatePct"`
+	AvgLatencyMs      int64   `json:"avgLatencyMs"`
+	AvgTTFTMs         int64   `json:"avgTtftMs"`
+	EquivUSD          float64 `json:"equivUsd"`
+	CacheSavedUSD     float64 `json:"cacheSavedUsd"`
+	ModelCount        int     `json:"modelCount"`
+}
+
+type AccountStats struct {
+	ProviderID        string    `json:"providerId"`
+	AccountID         string    `json:"accountId"`
+	Requests          int64     `json:"requests"`
+	Errors            int64     `json:"errors"`
+	InputTokens       int64     `json:"inputTokens"`
+	OutputTokens      int64     `json:"outputTokens"`
+	CacheReadTokens   int64     `json:"cacheReadTokens"`
+	CacheCreateTokens int64     `json:"cacheCreateTokens"`
+	CacheHitRatePct   float64   `json:"cacheHitRatePct"`
+	AvgLatencyMs      int64     `json:"avgLatencyMs"`
+	AvgTTFTMs         int64     `json:"avgTtftMs"`
+	TotalLatencyMs    int64     `json:"totalLatencyMs"`
+	TotalTTFTMs       int64     `json:"totalTtftMs"`
+	TTFTCount         int64     `json:"ttftCount"`
+	LastRequestAt     time.Time `json:"lastRequestAt,omitempty"`
+}
+
 type TimeBucket struct {
 	Key             string `json:"key"` // YYYY-MM-DD or YYYY-MM-DDTHH
 	Requests        int64  `json:"requests"`
@@ -90,6 +124,8 @@ type Summary struct {
 	AvgLatencyMs       int64            `json:"avgLatencyMs"`
 	LatestContext      *ContextSnapshot `json:"latestContext,omitempty"`
 	Savings            SavingsSnapshot  `json:"savings"`
+	ByProvider         []ProviderStats  `json:"byProvider"`
+	ByAccount          []AccountStats   `json:"byAccount"`
 	ByModel            []ModelStats     `json:"byModel"`
 	Hourly             []TimeBucket     `json:"hourly"`
 	Daily              []TimeBucket     `json:"daily"`
@@ -97,17 +133,18 @@ type Summary struct {
 }
 
 type persistedState struct {
-	TotalRequests    int64                  `json:"totalRequests"`
-	TotalErrors      int64                  `json:"totalErrors"`
-	TotalInput       int64                  `json:"totalInput"`
-	TotalOutput      int64                  `json:"totalOutput"`
-	TotalCacheRead   int64                  `json:"totalCacheRead"`
-	TotalCacheCreate int64                  `json:"totalCacheCreate"`
-	TotalLatencyMs   int64                  `json:"totalLatencyMs"`
-	ByModel          map[string]*ModelStats `json:"byModel"`
-	Hourly           map[string]*TimeBucket `json:"hourly"`
-	Daily            map[string]*TimeBucket `json:"daily"`
-	Recent           []RequestEvent         `json:"recent"`
+	TotalRequests    int64                    `json:"totalRequests"`
+	TotalErrors      int64                    `json:"totalErrors"`
+	TotalInput       int64                    `json:"totalInput"`
+	TotalOutput      int64                    `json:"totalOutput"`
+	TotalCacheRead   int64                    `json:"totalCacheRead"`
+	TotalCacheCreate int64                    `json:"totalCacheCreate"`
+	TotalLatencyMs   int64                    `json:"totalLatencyMs"`
+	ByModel          map[string]*ModelStats   `json:"byModel"`
+	ByAccount        map[string]*AccountStats `json:"byAccount,omitempty"`
+	Hourly           map[string]*TimeBucket   `json:"hourly"`
+	Daily            map[string]*TimeBucket   `json:"daily"`
+	Recent           []RequestEvent           `json:"recent"`
 }
 
 type Store struct {
@@ -128,9 +165,10 @@ func NewStore(dataDir string) *Store {
 		startedAt:   time.Now().UTC(),
 		subscribers: make(map[chan RequestEvent]struct{}),
 		state: persistedState{
-			ByModel: make(map[string]*ModelStats),
-			Hourly:  make(map[string]*TimeBucket),
-			Daily:   make(map[string]*TimeBucket),
+			ByModel:   make(map[string]*ModelStats),
+			ByAccount: make(map[string]*AccountStats),
+			Hourly:    make(map[string]*TimeBucket),
+			Daily:     make(map[string]*TimeBucket),
 		},
 	}
 	if dataDir != "" {
@@ -181,6 +219,13 @@ func (s *Store) Record(ev RequestEvent) {
 	if ev.TTFTMs > 0 {
 		ms.TotalTTFTMs += ev.TTFTMs
 		ms.TTFTCount++
+	}
+
+	if ev.AccountID != "" {
+		if s.state.ByAccount == nil {
+			s.state.ByAccount = make(map[string]*AccountStats)
+		}
+		addAccountEvent(s.state.ByAccount, ev)
 	}
 
 	hourKey := ev.Timestamp.UTC().Format("2006-01-02T15")
@@ -295,9 +340,10 @@ func (s *Store) Reset() {
 		s.flushTimer = nil
 	}
 	s.state = persistedState{
-		ByModel: make(map[string]*ModelStats),
-		Hourly:  make(map[string]*TimeBucket),
-		Daily:   make(map[string]*TimeBucket),
+		ByModel:   make(map[string]*ModelStats),
+		ByAccount: make(map[string]*AccountStats),
+		Hourly:    make(map[string]*TimeBucket),
+		Daily:     make(map[string]*TimeBucket),
 	}
 	s.dirty = false
 	s.dirtySeq++
@@ -380,6 +426,14 @@ func (s *Store) Summary(recentLimit int) Summary {
 		break
 	}
 
+	type provAccum struct {
+		stats      ProviderStats
+		totalLatMs int64
+		totalTTFT  int64
+		ttftCount  int64
+	}
+	provMap := make(map[string]*provAccum)
+
 	for _, ms := range s.state.ByModel {
 		cp := *ms
 		if cp.Requests > 0 {
@@ -393,9 +447,76 @@ func (s *Store) Summary(recentLimit int) Summary {
 			cp.CacheHitRatePct = float64(cp.CacheReadTokens) * 100.0 / float64(denom)
 		}
 		sum.ByModel = append(sum.ByModel, cp)
+
+		pid := cp.ProviderID
+		if pid == "" {
+			pid = "unknown"
+		}
+		pa, ok := provMap[pid]
+		if !ok {
+			pa = &provAccum{stats: ProviderStats{ProviderID: pid}}
+			provMap[pid] = pa
+		}
+		pa.stats.Requests += cp.Requests
+		pa.stats.Errors += cp.Errors
+		pa.stats.InputTokens += cp.InputTokens
+		pa.stats.OutputTokens += cp.OutputTokens
+		pa.stats.CacheReadTokens += cp.CacheReadTokens
+		pa.stats.CacheCreateTokens += cp.CacheCreateTokens
+		pa.stats.ModelCount++
+		pa.totalLatMs += cp.TotalLatencyMs
+		pa.totalTTFT += cp.TotalTTFTMs
+		pa.ttftCount += cp.TTFTCount
 	}
 	sort.Slice(sum.ByModel, func(i, j int) bool {
-		return sum.ByModel[i].Requests > sum.ByModel[j].Requests
+		if sum.ByModel[i].Requests != sum.ByModel[j].Requests {
+			return sum.ByModel[i].Requests > sum.ByModel[j].Requests
+		}
+		return sum.ByModel[i].ModelRef < sum.ByModel[j].ModelRef
+	})
+
+	for _, pa := range provMap {
+		ps := pa.stats
+		if ps.Requests > 0 {
+			ps.AvgLatencyMs = pa.totalLatMs / ps.Requests
+		}
+		if pa.ttftCount > 0 {
+			ps.AvgTTFTMs = pa.totalTTFT / pa.ttftCount
+		}
+		pPrompt := ps.InputTokens + ps.CacheReadTokens + ps.CacheCreateTokens
+		if pPrompt > 0 {
+			ps.CacheHitRatePct = float64(ps.CacheReadTokens) * 100.0 / float64(pPrompt)
+		}
+		ps.EquivUSD = (float64(pPrompt)/1_000_000.0)*refInPerM + (float64(ps.OutputTokens)/1_000_000.0)*refOutPerM
+		ps.CacheSavedUSD = (float64(ps.CacheReadTokens) / 1_000_000.0) * (refInPerM * 0.90)
+		sum.ByProvider = append(sum.ByProvider, ps)
+	}
+	sort.Slice(sum.ByProvider, func(i, j int) bool {
+		if sum.ByProvider[i].Requests != sum.ByProvider[j].Requests {
+			return sum.ByProvider[i].Requests > sum.ByProvider[j].Requests
+		}
+		return sum.ByProvider[i].ProviderID < sum.ByProvider[j].ProviderID
+	})
+
+	for _, as := range s.state.ByAccount {
+		cp := *as
+		if cp.Requests > 0 {
+			cp.AvgLatencyMs = cp.TotalLatencyMs / cp.Requests
+		}
+		if cp.TTFTCount > 0 {
+			cp.AvgTTFTMs = cp.TotalTTFTMs / cp.TTFTCount
+		}
+		denom := cp.InputTokens + cp.CacheReadTokens + cp.CacheCreateTokens
+		if denom > 0 {
+			cp.CacheHitRatePct = float64(cp.CacheReadTokens) * 100.0 / float64(denom)
+		}
+		sum.ByAccount = append(sum.ByAccount, cp)
+	}
+	sort.Slice(sum.ByAccount, func(i, j int) bool {
+		if sum.ByAccount[i].Requests != sum.ByAccount[j].Requests {
+			return sum.ByAccount[i].Requests > sum.ByAccount[j].Requests
+		}
+		return sum.ByAccount[i].AccountID < sum.ByAccount[j].AccountID
 	})
 
 	sum.Hourly = sortedBuckets(s.state.Hourly, 24)
@@ -404,6 +525,37 @@ func (s *Store) Summary(recentLimit int) Summary {
 	n := min(recentLimit, len(s.state.Recent))
 	sum.RecentRequests = append([]RequestEvent{}, s.state.Recent[:n]...)
 	return sum
+}
+
+func addAccountEvent(m map[string]*AccountStats, ev RequestEvent) {
+	if ev.AccountID == "" {
+		return
+	}
+	key := ev.ProviderID + "::" + ev.AccountID
+	as, ok := m[key]
+	if !ok {
+		as = &AccountStats{
+			ProviderID: ev.ProviderID,
+			AccountID:  ev.AccountID,
+		}
+		m[key] = as
+	}
+	as.Requests++
+	if ev.StatusCode >= 400 || ev.Error != "" {
+		as.Errors++
+	}
+	as.InputTokens += int64(ev.InputTokens)
+	as.OutputTokens += int64(ev.OutputTokens)
+	as.CacheReadTokens += int64(ev.CacheReadTokens)
+	as.CacheCreateTokens += int64(ev.CacheCreateTokens)
+	as.TotalLatencyMs += ev.LatencyMs
+	if ev.TTFTMs > 0 {
+		as.TotalTTFTMs += ev.TTFTMs
+		as.TTFTCount++
+	}
+	if ev.Timestamp.After(as.LastRequestAt) {
+		as.LastRequestAt = ev.Timestamp
+	}
 }
 
 func addBucket(b *TimeBucket, ev RequestEvent) {
@@ -462,6 +614,15 @@ func (s *Store) load() {
 	}
 	if st.ByModel == nil {
 		st.ByModel = make(map[string]*ModelStats)
+	}
+	if st.ByAccount == nil {
+		st.ByAccount = make(map[string]*AccountStats)
+		// Backfill per-account counters from recent history on upgrade from older metrics.json.
+		for _, ev := range st.Recent {
+			if ev.AccountID != "" {
+				addAccountEvent(st.ByAccount, ev)
+			}
+		}
 	}
 	if st.Hourly == nil {
 		st.Hourly = make(map[string]*TimeBucket)

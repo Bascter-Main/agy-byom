@@ -1079,12 +1079,234 @@ const HTML = `<!DOCTYPE html>
   .toast.ok { border-left-color: var(--by-success); }
   .toast.err { border-left-color: var(--by-error); }
 
+  /* Provider Usage Accordion & Per-Account Quota Bars */
+  .usage-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin: 14px 0 8px;
+  }
+  .usage-section-title {
+    font-size: var(--text-xs);
+    font-weight: 600;
+    color: var(--by-fg-2);
+    letter-spacing: 0.01em;
+  }
+  .usage-prov-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .usage-prov {
+    background: var(--by-card);
+    border: 1px solid var(--by-card-border);
+    border-radius: var(--r-lg);
+    overflow: hidden;
+  }
+  .usage-prov > summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+    flex-wrap: wrap;
+    transition: background-color 0.12s ease;
+  }
+  .usage-prov > summary::-webkit-details-marker { display: none; }
+  .usage-prov > summary:hover { background: var(--by-hover); }
+  .usage-prov-chev {
+    width: 6px;
+    height: 6px;
+    flex: none;
+    border-right: 1.5px solid var(--by-fg-muted);
+    border-bottom: 1.5px solid var(--by-fg-muted);
+    transform: rotate(-45deg);
+    transition: transform 0.14s ease;
+    margin-right: 2px;
+  }
+  .usage-prov[open] > summary .usage-prov-chev { transform: rotate(45deg); }
+  .usage-prov-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--by-fg-faint);
+  }
+  .usage-prov-dot.ok { background: var(--by-success); }
+  .usage-prov-dot.warn { background: var(--by-warning); }
+  .usage-prov-dot.err { background: var(--by-error); }
+  .usage-prov-main {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+  .usage-prov-name {
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--by-fg);
+  }
+  .usage-prov-kind {
+    font-size: var(--text-xs);
+    color: var(--by-fg-muted);
+  }
+  .usage-prov-metrics {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-family: var(--by-mono);
+    font-size: var(--text-xs);
+    color: var(--by-fg-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .usage-prov-metrics strong { color: var(--by-fg); font-weight: 600; }
+  .usage-prov-body {
+    padding: 12px 14px;
+    border-top: 1px solid var(--by-line);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .usage-mini-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .usage-mini {
+    background: var(--by-muted);
+    border: 1px solid var(--by-border);
+    border-radius: var(--r-md);
+    padding: 8px 10px;
+    min-width: 0;
+  }
+  .usage-mini-k {
+    font-size: var(--text-2xs);
+    color: var(--by-fg-muted);
+    font-weight: 500;
+  }
+  .usage-mini-v {
+    font-family: var(--by-mono);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--by-fg);
+    font-variant-numeric: tabular-nums;
+    margin-top: 2px;
+  }
+  .usage-mini-s {
+    font-size: var(--text-2xs);
+    color: var(--by-fg-muted);
+    font-variant-numeric: tabular-nums;
+    margin-top: 1px;
+  }
+  .usage-subhead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: var(--text-xs);
+    font-weight: 600;
+    color: var(--by-fg-2);
+  }
+  .usage-acct-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .usage-acct-card {
+    background: var(--by-muted);
+    border: 1px solid var(--by-border);
+    border-radius: var(--r-md);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .usage-acct-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .quota-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 14px;
+  }
+  .quota-item {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .quota-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: var(--text-2xs);
+    font-variant-numeric: tabular-nums;
+  }
+  .quota-label { color: var(--by-fg-2); font-weight: 500; }
+  .quota-val { font-family: var(--by-mono); color: var(--by-fg); font-weight: 600; }
+  .quota-track {
+    position: relative;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--by-fill);
+    overflow: hidden;
+  }
+  .quota-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--by-success);
+    transition: width 0.2s ease;
+  }
+  .quota-fill.warn { background: var(--by-warning); }
+  .quota-fill.err { background: var(--by-error); }
+  .quota-meta {
+    font-size: var(--text-2xs);
+    color: var(--by-fg-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .usage-acct-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-top: 6px;
+    border-top: 1px solid var(--by-line);
+    font-family: var(--by-mono);
+    font-size: var(--text-2xs);
+    color: var(--by-fg-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .usage-prov-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-top: 4px;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { transition: none !important; animation: none !important; }
   }
+  @media (max-width: 560px) {
+    .usage-mini-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
   @media (max-width: 460px) {
     :root { --pad-x: 12px; }
-    .grid-2, .kpi-strip { grid-template-columns: 1fr; }
+    .grid-2, .kpi-strip, .quota-grid { grid-template-columns: 1fr; }
     .kpi-cell { border-right: none; }
     .kpi-cell:nth-last-child(-n+2) { border-bottom: 1px solid var(--by-line); }
     .kpi-cell:last-child { border-bottom: none; }
@@ -1113,6 +1335,7 @@ const HTML = `<!DOCTYPE html>
     </div>
     <nav class="tabs" id="tabs" role="tablist" aria-label="BYOM Studio sections">
       <button type="button" role="tab" id="tabbtn-models" class="tab active" data-tab="models" aria-controls="panel-models" aria-selected="true">Models <span class="tab-count" id="cnt-models"></span></button>
+      <button type="button" role="tab" id="tabbtn-usage" class="tab" data-tab="usage" aria-controls="panel-usage" aria-selected="false" tabindex="-1">Usage</button>
       <button type="button" role="tab" id="tabbtn-connect" class="tab" data-tab="connect" aria-controls="panel-connect" aria-selected="false" tabindex="-1">Connect <span class="tab-count" id="cnt-prov"></span></button>
       <button type="button" role="tab" id="tabbtn-more" class="tab" data-tab="more" aria-controls="panel-more" aria-selected="false" tabindex="-1">More</button>
     </nav>
@@ -1176,7 +1399,78 @@ const HTML = `<!DOCTYPE html>
       <div class="card card-flush hidden" id="models-catalog"></div>
     </section>
 
-    <!-- TAB 2: CONNECT -->
+    <!-- TAB 2: USAGE -->
+    <section class="panel" id="panel-usage" role="tabpanel" aria-labelledby="tabbtn-usage">
+      <div class="meta-line">
+        <span>Gateway <code id="meta-endpoint">127.0.0.1:24180</code> · <strong id="meta-inflight">0</strong> active · up <strong id="meta-uptime">0s</strong></span>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button type="button" class="ghost-btn sm hidden" id="btn-refresh-quota" title="Fetch live ChatGPT quota for all connected accounts">Refresh quota</button>
+          <button type="button" class="ghost-btn sm" id="btn-reset-breakers">Reset breakers</button>
+          <button type="button" class="ghost-btn sm" id="btn-reset-metrics">Clear metrics</button>
+        </div>
+      </div>
+
+      <div class="kpi-strip">
+        <div class="kpi-cell">
+          <div class="kl">Requests</div>
+          <div class="kv" id="k-req">—</div>
+          <div class="ks" id="k-err">—</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kl">Cache hit rate</div>
+          <div class="kv ok" id="k-cache">—</div>
+          <div class="ks" id="k-ctok">—</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kl">Average latency</div>
+          <div class="kv" id="k-lat">—</div>
+          <div class="ks" id="k-ttft">TTFT: —</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="kl">Estimated API value</div>
+          <div class="kv" id="k-save">$0.00</div>
+          <div class="ks" id="k-csave">Cache saved $0.00</div>
+        </div>
+      </div>
+
+      <div class="usage-section-head">
+        <span class="usage-section-title">Providers (click to expand details)</span>
+        <span class="mut" id="usage-prov-summary"></span>
+      </div>
+      <div class="usage-prov-list" id="usage-providers"></div>
+
+      <div class="card">
+        <div class="ch">
+          <span class="ch-title">Context window <span class="badge b-gray" id="ctx-mod">Idle</span></span>
+          <span class="mono" id="ctx-txt">0 / 1.0M (0%)</span>
+        </div>
+        <div class="track">
+          <div class="fill" id="ctx-bar" style="width:0%"></div>
+          <span class="tick" style="left:50%"></span>
+          <span class="tick" style="left:80%"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="ch">
+          <span class="ch-title">Traffic &amp; cache share</span>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <div class="legend">
+              <span><i class="lg-dot" style="background:var(--by-primary)"></i>Requests</span>
+              <span><i class="lg-dot" style="background:var(--by-success)"></i>Cached</span>
+              <span><i class="lg-dot" style="background:var(--by-error)"></i>Errors</span>
+            </div>
+            <div class="segmented" id="chart-range">
+              <button type="button" class="seg-btn active" data-range="hourly">24h</button>
+              <button type="button" class="seg-btn" data-range="daily">14d</button>
+            </div>
+          </div>
+        </div>
+        <div class="chart-wrap" id="chart-wrap"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: CONNECT -->
     <section class="panel" id="panel-connect" role="tabpanel" aria-labelledby="tabbtn-connect">
       <div class="card">
         <div class="ch">
@@ -1251,99 +1545,16 @@ const HTML = `<!DOCTYPE html>
       <div id="providers-list"></div>
     </section>
 
-    <!-- TAB 3: MORE (Usage, Activity, Routing, Integration) -->
+    <!-- TAB 4: MORE (Activity, Routing, Integration) -->
     <section class="panel" id="panel-more" role="tabpanel" aria-labelledby="tabbtn-more">
       <nav class="subnav" id="more-tabs" role="tablist" aria-label="More views">
-        <button type="button" role="tab" id="subbtn-usage" class="subtab active" data-sub="usage" aria-controls="sub-usage" aria-selected="true">Usage</button>
-        <button type="button" role="tab" id="subbtn-activity" class="subtab" data-sub="activity" aria-controls="sub-activity" aria-selected="false" tabindex="-1">Activity <span class="tab-count" id="cnt-reqs"></span></button>
+        <button type="button" role="tab" id="subbtn-activity" class="subtab active" data-sub="activity" aria-controls="sub-activity" aria-selected="true">Activity <span class="tab-count" id="cnt-reqs"></span></button>
         <button type="button" role="tab" id="subbtn-routing" class="subtab" data-sub="routing" aria-controls="sub-routing" aria-selected="false" tabindex="-1">Routing</button>
         <button type="button" role="tab" id="subbtn-integration" class="subtab" data-sub="integration" aria-controls="sub-integration" aria-selected="false" tabindex="-1">Integration</button>
       </nav>
 
-      <!-- SUBVIEW 1: USAGE (Overview) -->
-      <div class="subview active" id="sub-usage" role="tabpanel" aria-labelledby="subbtn-usage">
-        <div class="meta-line">
-          <span>Gateway <code id="meta-endpoint">127.0.0.1:24180</code></span>
-          <span><strong id="meta-inflight">0</strong> active · up <strong id="meta-uptime">0s</strong></span>
-        </div>
-
-        <div class="kpi-strip">
-          <div class="kpi-cell">
-            <div class="kl">Requests</div>
-            <div class="kv" id="k-req">—</div>
-            <div class="ks" id="k-err">—</div>
-          </div>
-          <div class="kpi-cell">
-            <div class="kl">Cache hit rate</div>
-            <div class="kv ok" id="k-cache">—</div>
-            <div class="ks" id="k-ctok">—</div>
-          </div>
-          <div class="kpi-cell">
-            <div class="kl">Average latency</div>
-            <div class="kv" id="k-lat">—</div>
-            <div class="ks" id="k-ttft">TTFT: —</div>
-          </div>
-          <div class="kpi-cell">
-            <div class="kl">Estimated API value</div>
-            <div class="kv" id="k-save">$0.00</div>
-            <div class="ks" id="k-csave">Cache saved $0.00</div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="ch">
-            <span class="ch-title">Context window <span class="badge b-gray" id="ctx-mod">Idle</span></span>
-            <span class="mono" id="ctx-txt">0 / 1.0M (0%)</span>
-          </div>
-          <div class="track">
-            <div class="fill" id="ctx-bar" style="width:0%"></div>
-            <span class="tick" style="left:50%"></span>
-            <span class="tick" style="left:80%"></span>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="ch">
-            <span class="ch-title">Traffic &amp; cache share</span>
-            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-              <div class="legend">
-                <span><i class="lg-dot" style="background:var(--by-primary)"></i>Requests</span>
-                <span><i class="lg-dot" style="background:var(--by-success)"></i>Cached</span>
-                <span><i class="lg-dot" style="background:var(--by-error)"></i>Errors</span>
-              </div>
-              <div class="segmented" id="chart-range">
-                <button type="button" class="seg-btn active" data-range="hourly">24h</button>
-                <button type="button" class="seg-btn" data-range="daily">14d</button>
-              </div>
-            </div>
-          </div>
-          <div class="chart-wrap" id="chart-wrap"></div>
-        </div>
-
-        <div class="card">
-          <div class="ch">
-            <span class="ch-title">Providers &amp; circuit breakers</span>
-            <button type="button" class="ghost-btn sm" id="btn-reset-breakers">Reset breakers</button>
-          </div>
-          <div class="list-rows" id="health-list"></div>
-        </div>
-
-        <div class="card">
-          <div class="ch">
-            <span class="ch-title">Model breakdown</span>
-            <button type="button" class="ghost-btn sm" id="btn-reset-metrics">Clear metrics</button>
-          </div>
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>Model</th><th class="num">Req / Err</th><th class="num">Cache</th><th class="num">Latency</th><th class="num">Tokens (In / Cache / Out)</th></tr></thead>
-              <tbody id="model-stats"></tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-
-      <!-- SUBVIEW 2: ACTIVITY (Feed) -->
-      <div class="subview" id="sub-activity" role="tabpanel" aria-labelledby="subbtn-activity">
+      <!-- SUBVIEW 1: ACTIVITY (Feed) -->
+      <div class="subview active" id="sub-activity" role="tabpanel" aria-labelledby="subbtn-activity">
         <div class="toolbar">
           <div class="segmented" id="feed-qf">
             <button type="button" class="seg-btn active" data-q="">All</button>
@@ -1463,7 +1674,7 @@ const THEME_KEY = 'agy-byom-sidecar-theme';
 
 const state = {
   tab: 'models',
-  subview: 'usage',
+  subview: 'activity',
   modelSearch: '',
   chartRange: 'hourly',
   overview: null,
@@ -1478,6 +1689,11 @@ const state = {
   openSettings: {},      // provider ID -> provider drawer open
   openProvAdvanced: {},  // provider ID -> <details> dialect/headers open
   openModel: {},         // provider ID::model ID -> <details> model parameters open
+  openUsageProv: {},     // provider ID -> Usage <details> card open
+  chatgptUsage: null,    // map of accountId -> ChatGPTAccountUsage
+  chatgptUsageLoading: false,
+  chatgptUsageError: '',
+  chatgptUsageFetchedAt: 0,
   discovered: {},        // provider ID -> { models: [], filter: '' }
   modelTest: {},         // provider ID::model ID -> { ok, ms, err }
   feedQF: '',
@@ -1755,8 +1971,9 @@ function renderHeaderAndAlerts() {
 /* ---------- Navigation ---------- */
 function setTab(tab, subview) {
   if (tab === 'providers') tab = 'connect';
-  if (tab === 'overview' || tab === 'feed' || tab === 'routing' || tab === 'sync') {
-    const map = { overview: 'usage', feed: 'activity', routing: 'routing', sync: 'integration' };
+  if (tab === 'overview') tab = 'usage';
+  if (tab === 'feed' || tab === 'routing' || tab === 'sync') {
+    const map = { feed: 'activity', routing: 'routing', sync: 'integration' };
     subview = map[tab];
     tab = 'more';
   }
@@ -1769,6 +1986,7 @@ function setTab(tab, subview) {
   });
   $$('.panel').forEach((p) => p.classList.toggle('active', p.id === 'panel-' + tab));
   if (tab === 'more' && subview) setSubview(subview);
+  if (tab === 'usage') maybeLoadChatGPTUsage(false);
   renderHeaderAndAlerts();
 }
 
@@ -2070,7 +2288,359 @@ async function toggleCatalogModel(pid, mid, checkboxEl) {
   }
 }
 
-/* ---------- Usage (Overview) ---------- */
+/* ---------- Usage (Per-Provider & ChatGPT Per-Account Quota) ---------- */
+function fmtResetIn(iso) {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '';
+  const diffSec = Math.max(0, Math.round((ts - Date.now()) / 1000));
+  if (diffSec === 0) return 'resets soon';
+  const d = Math.floor(diffSec / 86400);
+  const h = Math.floor((diffSec % 86400) / 3600);
+  const m = Math.floor((diffSec % 3600) / 60);
+  if (d > 0) return 'resets in ' + d + 'd ' + h + 'h';
+  if (h > 0) return 'resets in ' + h + 'h ' + m + 'm';
+  return 'resets in ' + Math.max(1, m) + 'm';
+}
+
+function fmtRelativeTime(iso) {
+  if (!iso) return 'never';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '';
+  const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (diffSec < 60) return diffSec + 's ago';
+  if (diffSec < 3600) return Math.floor(diffSec / 60) + 'm ago';
+  if (diffSec < 86400) return Math.floor(diffSec / 3600) + 'h ago';
+  return Math.floor(diffSec / 86400) + 'd ago';
+}
+
+function maybeLoadChatGPTUsage(force = false) {
+  const accounts = state.overview?.chatgptAccounts || [];
+  if (!accounts.length || state.offline || state.chatgptUsageLoading) return;
+  const stale = !state.chatgptUsageFetchedAt || (Date.now() - state.chatgptUsageFetchedAt) > 60000;
+  if (!force && !stale) return;
+  loadChatGPTUsage(force);
+}
+
+async function loadChatGPTUsage(force = false) {
+  if (state.chatgptUsageLoading) return;
+  state.chatgptUsageLoading = true;
+  state.chatgptUsageError = '';
+  const btn = $('#btn-refresh-quota');
+  if (btn) { btn.disabled = true; btn.textContent = 'Refreshing…'; }
+  renderProviderUsageCards();
+  try {
+    const res = await api('/api/chatgpt/usage', 'POST', { force: !!force });
+    const map = {};
+    (res.accounts || []).forEach((u) => {
+      if (u && u.accountId) map[u.accountId] = u;
+    });
+    state.chatgptUsage = map;
+    state.chatgptUsageFetchedAt = Date.now();
+    if (force) toast('Refreshed ChatGPT account quotas.');
+  } catch (err) {
+    state.chatgptUsageError = err.message || 'Quota check failed';
+    if (force) toast('Quota check failed: ' + state.chatgptUsageError, 'err');
+  } finally {
+    state.chatgptUsageLoading = false;
+    if (btn) { btn.disabled = false; btn.textContent = 'Refresh quota'; }
+    renderProviderUsageCards();
+  }
+}
+
+function fmtWindowLabel(fallbackLabel, win) {
+  const sec = Number(win?.windowSeconds || 0);
+  if (!sec) return fallbackLabel;
+  if (sec >= 2419200 && sec <= 2764800) return 'Monthly (' + Math.round(sec / 86400) + 'd)';
+  if (sec === 604800) return 'Weekly (7d)';
+  if (sec >= 86400) return Math.round(sec / 86400) + 'd window';
+  if (sec >= 3600) return Math.round(sec / 3600) + 'h Session';
+  return fallbackLabel;
+}
+
+function fmtWindowShort(win) {
+  const sec = Number(win?.windowSeconds || 0);
+  if (!sec) return 'Quota';
+  if (sec >= 86400) return Math.round(sec / 86400) + 'd';
+  if (sec >= 3600) return Math.round(sec / 3600) + 'h';
+  return Math.max(1, Math.round(sec / 60)) + 'm';
+}
+
+function renderQuotaWindow(label, win) {
+  if (!win) return '';
+  const rem = Math.max(0, Math.min(100, Number(win.remainingPct ?? (100 - Number(win.usedPct || 0)))));
+  const used = Math.max(0, Math.min(100, Number(win.usedPct ?? (100 - rem))));
+  const fillCls = rem <= 15 ? ' err' : rem <= 40 ? ' warn' : '';
+  const resetTxt = fmtResetIn(win.resetAt);
+  return '<div class="quota-item">' +
+    '<div class="quota-row">' +
+      '<span class="quota-label">' + esc(label) + '</span>' +
+      '<span class="quota-val">' + rem.toFixed(0) + '% left</span>' +
+    '</div>' +
+    '<div class="quota-track" role="progressbar" aria-label="' + esc(label) + '" aria-valuenow="' + Math.round(rem) + '" aria-valuemin="0" aria-valuemax="100">' +
+      '<div class="quota-fill' + fillCls + '" style="width:' + rem.toFixed(1) + '%"></div>' +
+    '</div>' +
+    '<div class="quota-meta">' + used.toFixed(0) + '% used' + (resetTxt ? ' · ' + esc(resetTxt) : '') + '</div>' +
+  '</div>';
+}
+
+function renderChatGPTQuotaSection(providerId) {
+  const accounts = state.overview?.chatgptAccounts || [];
+  const pool = state.overview?.chatgptPool || { strategy: 'fill-first', stickyLimit: 3 };
+  const byAcct = state.overview?.summary?.byAccount || [];
+  const acctStatsMap = {};
+  byAcct.forEach((a) => {
+    if (a.providerId === providerId || !providerId) acctStatsMap[a.accountId] = a;
+  });
+  const now = Date.now();
+  const usageMap = state.chatgptUsage || {};
+  const fetchedNote = state.chatgptUsageLoading
+    ? 'Checking live quotas…'
+    : state.chatgptUsageFetchedAt
+      ? 'Updated ' + fmtRelativeTime(new Date(state.chatgptUsageFetchedAt).toISOString())
+      : 'Click Refresh quota for live 5h/weekly limits';
+
+  if (!accounts.length) {
+    return '<div class="mut">No ChatGPT accounts connected yet. Open <strong>Connect</strong> to sign in.</div>';
+  }
+
+  const cards = accounts.map((a) => {
+    const q = usageMap[a.id];
+    const st = acctStatsMap[a.id];
+    const cooling = a.cooldownUntil > now;
+    const plan = q?.planType || a.planType || '';
+    let statusBadge;
+    if (a.disabled) statusBadge = '<span class="badge b-gray">Disabled</span>';
+    else if (a.status === 'reauth_required') statusBadge = '<span class="badge b-err">Re-auth needed</span>';
+    else if (q?.limitReached) statusBadge = '<span class="badge b-err">Limit reached</span>';
+    else if (cooling) statusBadge = '<span class="badge b-warn" data-cooldown-until="' + (Number(a.cooldownUntil) || 0) + '" title="' + esc(a.cooldownReason || 'rate limited') + '">Cooldown ' + fmtCooldown(a.cooldownUntil - now) + '</span>';
+    else statusBadge = '<span class="badge b-ok">Ready</span>';
+
+    let quotaHTML = '';
+    if (q && q.status === 'ok') {
+      const qs = q.quotas || {};
+      const items = [
+        renderQuotaWindow(fmtWindowLabel('Session', qs.session), qs.session),
+        renderQuotaWindow(fmtWindowLabel('Weekly', qs.weekly), qs.weekly),
+        renderQuotaWindow('Code Review (' + fmtWindowShort(qs.review_session) + ')', qs.review_session),
+        renderQuotaWindow('Code Review (' + fmtWindowShort(qs.review_weekly) + ')', qs.review_weekly),
+        renderQuotaWindow('Spark (' + fmtWindowShort(qs.spark_session) + ')', qs.spark_session),
+        renderQuotaWindow('Spark (' + fmtWindowShort(qs.spark_weekly) + ')', qs.spark_weekly),
+      ].filter(Boolean);
+      quotaHTML = items.length
+        ? '<div class="quota-grid">' + items.join('') + '</div>'
+        : '<div class="mut">Connected — no active rate-limit window reported yet (triggers after first request).</div>';
+    } else if (q && (q.status === 'unsupported' || q.status === 'unavailable' || q.status === 'error')) {
+      quotaHTML = '<div class="mut">' + esc(q.message || 'Live quota unavailable for this account.') + '</div>';
+    } else if (state.chatgptUsageLoading) {
+      quotaHTML = '<div class="mut">Loading live quota…</div>';
+    } else if (state.chatgptUsageError) {
+      quotaHTML = '<div class="mut" style="color:var(--by-error);">' + esc(state.chatgptUsageError) + '</div>';
+    }
+
+    const reqs = Number(st?.requests ?? a.requestCount ?? 0);
+    const errs = Number(st?.errors || 0);
+    const tokIn = Number(st?.inputTokens || 0);
+    const tokCache = Number(st?.cacheReadTokens || 0);
+    const tokOut = Number(st?.outputTokens || 0);
+    const avgMs = Number(st?.avgLatencyMs || 0);
+    const lastTxt = st?.lastRequestAt ? (' · last ' + fmtRelativeTime(st.lastRequestAt)) : '';
+    const creditsBadge = (q && Number(q.resetCredits) > 0)
+      ? '<span class="badge b-primary">' + Number(q.resetCredits) + ' reset credit' + (Number(q.resetCredits) === 1 ? '' : 's') + '</span>'
+      : '';
+
+    return '<div class="usage-acct-card">' +
+      '<div class="usage-acct-head">' +
+        '<span class="acct-name">' + esc(a.email || a.name || a.id) + '</span>' +
+        '<span class="badge b-gray">' + esc(a.authMode || 'codex') + (plan ? ' · ' + esc(plan) : '') + '</span>' +
+        statusBadge +
+        creditsBadge +
+      '</div>' +
+      quotaHTML +
+      '<div class="usage-acct-foot">' +
+        '<span>' + fmt(reqs) + ' req' + (errs > 0 ? ' · <span style="color:var(--by-error);">' + errs + ' err</span>' : '') + (avgMs > 0 ? ' · ' + avgMs + 'ms avg' : '') + esc(lastTxt) + '</span>' +
+        '<span>In ' + fmt(tokIn) + ' · Cache ' + fmt(tokCache) + ' · Out ' + fmt(tokOut) + '</span>' +
+      '</div>' +
+    '</div>';
+  }).join('');
+
+  return '<div>' +
+    '<div class="usage-subhead" style="margin-bottom:8px;">' +
+      '<span>ChatGPT Accounts (' + accounts.length + ') · <span class="mut" style="font-weight:400;">' + esc(pool.strategy || 'fill-first') + ' · ' + esc(fetchedNote) + '</span></span>' +
+      '<button type="button" class="btn btn-sm btn-refresh-quota-inline"' + (state.chatgptUsageLoading ? ' disabled' : '') + '>' + (state.chatgptUsageLoading ? 'Refreshing…' : 'Refresh quota') + '</button>' +
+    '</div>' +
+    '<div class="usage-acct-list">' + cards + '</div>' +
+  '</div>';
+}
+
+function renderProviderUsageCards() {
+  const host = $('#usage-providers');
+  if (!host || !state.overview) return;
+  if (host.querySelector('.usage-probe:disabled')) return;
+
+  const sum = state.overview.summary || {};
+  const provs = state.config?.providers || [];
+  const healthList = state.overview.health || [];
+  const byProv = sum.byProvider || [];
+  const byModel = sum.byModel || [];
+  const accounts = state.overview.chatgptAccounts || [];
+
+  const healthMap = {};
+  healthList.forEach((h) => { healthMap[h.providerId] = h; });
+  const statsMap = {};
+  byProv.forEach((ps) => { statsMap[ps.providerId] = ps; });
+
+  // Merge configured providers with any telemetry-only providers so nothing is hidden
+  const ordered = [];
+  const seen = new Set();
+  provs.forEach((p) => { ordered.push({ id: p.id, cfg: p }); seen.add(p.id); });
+  byProv.forEach((ps) => { if (!seen.has(ps.providerId)) { ordered.push({ id: ps.providerId, cfg: null }); seen.add(ps.providerId); } });
+
+  const sumEl = $('#usage-prov-summary');
+  if (sumEl) sumEl.textContent = ordered.length + ' provider' + (ordered.length === 1 ? '' : 's');
+
+  const refreshBtn = $('#btn-refresh-quota');
+  if (refreshBtn) refreshBtn.classList.toggle('hidden', accounts.length === 0);
+
+  if (!ordered.length) {
+    host.innerHTML = '<div class="card"><div class="empty-state">No providers configured yet. Open <strong>Connect</strong> to add one.</div></div>';
+    return;
+  }
+
+  host.innerHTML = ordered.map(({ id, cfg }) => {
+    const ps = statsMap[id] || {
+      providerId: id, requests: 0, errors: 0, inputTokens: 0, outputTokens: 0,
+      cacheReadTokens: 0, cacheCreateTokens: 0, cacheHitRatePct: 0, avgLatencyMs: 0, avgTtftMs: 0, equivUsd: 0, cacheSavedUsd: 0,
+    };
+    const h = healthMap[id];
+    const isOAuth = cfg?.auth === 'chatgpt-oauth' || id === 'chatgpt-sub';
+    const isOpen = !!state.openUsageProv[id];
+    const name = cfg ? (cfg.name || cfg.id) : id;
+    const kind = cfg ? providerKindLabel(cfg) : 'Historical telemetry';
+    const dotCls = !cfg || cfg.enabled === false
+      ? ''
+      : !h || h.state === 'closed'
+        ? ' ok'
+        : h.state === 'half-open'
+          ? ' warn'
+          : ' err';
+
+    const totalTok = Number(ps.inputTokens || 0) + Number(ps.cacheReadTokens || 0) + Number(ps.outputTokens || 0);
+    const cachePct = Number(ps.cacheHitRatePct || 0);
+
+    // Compact live quota pill on ChatGPT summary row if loaded
+    let quotaPill = '';
+    if (isOAuth && state.chatgptUsage) {
+      const vals = Object.values(state.chatgptUsage).filter((u) => u && u.status === 'ok' && u.quotas?.session);
+      if (vals.length) {
+        const bestObj = vals.reduce((a, b) => (Number(b.quotas.session.remainingPct || 0) > Number(a.quotas.session.remainingPct || 0) ? b : a));
+        const best = Number(bestObj.quotas.session.remainingPct || 0);
+        const winTag = fmtWindowShort(bestObj.quotas.session);
+        const cls = best <= 15 ? 'b-err' : best <= 40 ? 'b-warn' : 'b-ok';
+        quotaPill = '<span class="badge ' + cls + '" title="Best ' + esc(winTag) + ' quota remaining across connected ChatGPT accounts">' + esc(winTag) + ' ' + Math.round(best) + '%</span>';
+      }
+    }
+
+    // Per-model rows for this provider (combine configured models + telemetry)
+    const modelStatsForProv = byModel.filter((m) => m.providerId === id);
+    const mStatMap = {};
+    modelStatsForProv.forEach((m) => { mStatMap[m.modelId] = m; });
+    const modelRows = [];
+    const seenModels = new Set();
+    modelStatsForProv.forEach((m) => {
+      seenModels.add(m.modelId);
+      const cfgM = cfg && (cfg.models || []).find((x) => x.id === m.modelId);
+      modelRows.push({ id: m.modelId, label: (cfgM && cfgM.name) || m.modelId, st: m });
+    });
+    if (cfg) {
+      (cfg.models || []).forEach((cm) => {
+        if (!seenModels.has(cm.id)) {
+          modelRows.push({
+            id: cm.id,
+            label: cm.name || cm.id,
+            st: { requests: 0, errors: 0, cacheHitRatePct: 0, avgLatencyMs: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0 },
+          });
+        }
+      });
+    }
+
+    const modelsTable = '<div class="table-wrap"><table>' +
+      '<thead><tr><th>Model</th><th class="num">Req / Err</th><th class="num">Cache</th><th class="num">Latency</th><th class="num">Tokens (In / Cache / Out)</th></tr></thead>' +
+      '<tbody>' +
+        (modelRows.map((row) => {
+          const m = row.st;
+          return '<tr>' +
+            '<td><strong>' + esc(row.label) + '</strong>' + (row.label !== row.id ? '<div class="mut mono">' + esc(row.id) + '</div>' : '') + '</td>' +
+            '<td class="num">' + fmt(m.requests) + (Number(m.errors) > 0 ? ' / <span style="color:var(--by-error)">' + Number(m.errors) + '</span>' : '') + '</td>' +
+            '<td class="num"><span class="badge ' + (Number(m.cacheHitRatePct) >= 50 ? 'b-ok' : 'b-gray') + '">' + Number(m.cacheHitRatePct || 0).toFixed(1) + '%</span></td>' +
+            '<td class="num">' + (Number(m.avgLatencyMs) ? Number(m.avgLatencyMs) + 'ms' : '—') + '</td>' +
+            '<td class="num">' + fmt(m.inputTokens) + ' / ' + fmt(m.cacheReadTokens) + ' / ' + fmt(m.outputTokens) + '</td>' +
+          '</tr>';
+        }).join('') || '<tr><td colspan="5" class="mut" style="text-align:center;padding:12px;">No models recorded for this provider yet.</td></tr>') +
+      '</tbody></table></div>';
+
+    const errRate = ps.requests > 0 ? ((Number(ps.errors || 0) * 100) / Number(ps.requests)).toFixed(1) : '0.0';
+    const healthBadge = h
+      ? '<span class="badge ' + (h.state === 'closed' ? 'b-ok' : h.state === 'half-open' ? 'b-warn' : 'b-err') + '">' +
+          (h.state === 'closed' ? 'Healthy' : h.state === 'half-open' ? 'Probing' : 'Circuit open') +
+        '</span>'
+      : '';
+
+    return '<details class="usage-prov" data-pid="' + esc(id) + '"' + (isOpen ? ' open' : '') + '>' +
+      '<summary>' +
+        '<span class="usage-prov-chev" aria-hidden="true"></span>' +
+        '<span class="usage-prov-dot' + dotCls + '" aria-hidden="true"></span>' +
+        '<span class="usage-prov-main">' +
+          '<span class="usage-prov-name">' + esc(name) + '</span>' +
+          '<span class="usage-prov-kind">' + esc(kind) + '</span>' +
+        '</span>' +
+        quotaPill +
+        '<span class="spacer"></span>' +
+        '<span class="usage-prov-metrics">' +
+          '<span><strong>' + fmt(ps.requests) + '</strong> req</span>' +
+          '<span><strong>' + fmt(totalTok) + '</strong> tok</span>' +
+          '<span>' + cachePct.toFixed(0) + '% cache</span>' +
+          (Number(ps.avgLatencyMs) > 0 ? '<span>' + Number(ps.avgLatencyMs) + 'ms</span>' : '') +
+        '</span>' +
+      '</summary>' +
+      '<div class="usage-prov-body">' +
+        '<div class="usage-mini-grid">' +
+          '<div class="usage-mini"><div class="usage-mini-k">Requests</div><div class="usage-mini-v">' + fmt(ps.requests) + '</div><div class="usage-mini-s">' + Number(ps.errors || 0) + ' err (' + errRate + '%)</div></div>' +
+          '<div class="usage-mini"><div class="usage-mini-k">Tokens</div><div class="usage-mini-v">' + fmt(totalTok) + '</div><div class="usage-mini-s">In ' + fmt(ps.inputTokens) + ' · Out ' + fmt(ps.outputTokens) + '</div></div>' +
+          '<div class="usage-mini"><div class="usage-mini-k">Prompt cache</div><div class="usage-mini-v">' + cachePct.toFixed(1) + '%</div><div class="usage-mini-s">' + fmt(ps.cacheReadTokens) + ' cached</div></div>' +
+          '<div class="usage-mini"><div class="usage-mini-k">Latency / Value</div><div class="usage-mini-v">' + (Number(ps.avgLatencyMs) ? Number(ps.avgLatencyMs) + 'ms' : '—') + '</div><div class="usage-mini-s">~$' + Number(ps.equivUsd || 0).toFixed(2) + (Number(ps.avgTtftMs) ? ' · TTFT ' + Number(ps.avgTtftMs) + 'ms' : '') + '</div></div>' +
+        '</div>' +
+        (isOAuth ? renderChatGPTQuotaSection(id) : '') +
+        '<div>' +
+          '<div class="usage-subhead" style="margin-bottom:6px;"><span>Models</span>' + healthBadge + '</div>' +
+          modelsTable +
+        '</div>' +
+        '<div class="usage-prov-foot">' +
+          '<span class="mut mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(cfg ? (cfg.baseUrl || '') : '') + (h && h.lastError ? ' · ' + esc(h.lastError) : '') + '</span>' +
+          (cfg ? '<button type="button" class="btn btn-sm usage-probe" data-p="' + esc(id) + '">Probe</button>' : '') +
+        '</div>' +
+      '</div>' +
+    '</details>';
+  }).join('');
+
+  host.querySelectorAll('details.usage-prov').forEach((d) => {
+    d.addEventListener('toggle', () => {
+      const pid = d.dataset.pid;
+      state.openUsageProv[pid] = d.open;
+      const p = (state.config?.providers || []).find((x) => x.id === pid);
+      if (d.open && (p?.auth === 'chatgpt-oauth' || pid === 'chatgpt-sub')) {
+        maybeLoadChatGPTUsage(false);
+      }
+    });
+  });
+  host.querySelectorAll('.usage-probe').forEach((b) => {
+    b.onclick = () => runProbe(b.dataset.p, '', b);
+  });
+  host.querySelectorAll('.btn-refresh-quota-inline').forEach((b) => {
+    b.onclick = () => loadChatGPTUsage(true);
+  });
+}
+
 function renderUsage() {
   const sum = state.overview.summary || {};
   const tot = sum.totalRequests || 0;
@@ -2109,9 +2679,8 @@ function renderUsage() {
     $('#ctx-bar').className = 'fill';
   }
 
+  renderProviderUsageCards();
   renderChart(state.chartRange === 'hourly' ? (sum.hourly || []) : (sum.daily || []));
-  renderHealth();
-  renderModelStats(models);
 }
 
 function renderChart(buckets) {
@@ -2162,34 +2731,6 @@ function renderChart(buckets) {
     };
     g.onmouseleave = () => tip.classList.remove('visible');
   });
-}
-
-function renderHealth() {
-  const health = state.overview.health || [];
-  const provs = state.config?.providers || [];
-  $('#health-list').innerHTML = health.map((h) => {
-    const p = provs.find((x) => x.id === h.providerId);
-    const cls = h.state === 'closed' ? 'b-ok' : h.state === 'half-open' ? 'b-warn' : 'b-err';
-    const label = h.state === 'closed' ? 'healthy' : h.state === 'half-open' ? 'probing' : 'open';
-    const dialect = p ? '<span class="badge b-gray">' + esc(p.api || 'anthropic-messages') + '</span>' : '';
-    return '<div class="list-row"><div style="min-width:0;"><div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;"><strong>' + esc(p ? (p.name || p.id) : h.providerId) + '</strong><span class="badge ' + cls + '">' + label + '</span>' + dialect + '</div>' +
-      '<div class="mut mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(p ? p.baseUrl : '') + (h.lastError ? ' · ' + esc(h.lastError) : '') + '</div></div>' +
-      '<button type="button" class="btn btn-sm btn-probe-ov" data-p="' + esc(h.providerId) + '">Probe</button></div>';
-  }).join('') || '<div class="mut" style="padding:8px 0;">No providers configured. Switch to <strong>Connect</strong> to add one.</div>';
-
-  $$('.btn-probe-ov').forEach((b) => {
-    b.onclick = () => runProbe(b.dataset.p, '', b);
-  });
-}
-
-function renderModelStats(models) {
-  $('#model-stats').innerHTML = models.map((m) => '<tr>' +
-    '<td><strong>' + esc(m.modelId) + '</strong><div class="mut">' + esc(m.providerId) + '</div></td>' +
-    '<td class="num">' + fmt(m.requests) + (Number(m.errors) > 0 ? ' / <span style="color:var(--by-error)">' + Number(m.errors) + '</span>' : '') + '</td>' +
-    '<td class="num"><span class="badge ' + (Number(m.cacheHitRatePct) >= 50 ? 'b-ok' : 'b-gray') + '">' + Number(m.cacheHitRatePct || 0).toFixed(1) + '%</span></td>' +
-    '<td class="num">' + (Number(m.avgLatencyMs) || 0) + 'ms</td>' +
-    '<td class="num">' + fmt(m.inputTokens) + '/' + fmt(m.cacheReadTokens) + '/' + fmt(m.outputTokens) + '</td>' +
-    '</tr>').join('') || '<tr><td colspan="5" class="mut" style="text-align:center;padding:16px;">No model telemetry yet.</td></tr>';
 }
 
 /* ---------- Connect: Providers & Progressive Disclosure ---------- */
@@ -3231,7 +3772,11 @@ function init() {
   $('#feed-search').oninput = (e) => { state.feedSearch = e.target.value; renderActivity(); };
 
   $('#btn-theme').onclick = toggleThemeOverride;
-  $('#btn-refresh').onclick = () => loadAll(true);
+  $('#btn-refresh').onclick = () => {
+    loadAll(true);
+    if (state.tab === 'usage') loadChatGPTUsage(true);
+  };
+  $('#btn-refresh-quota').onclick = () => loadChatGPTUsage(true);
   $('#btn-save').onclick = saveConfig;
   $('#btn-retry-offline').onclick = async (e) => {
     const btn = e.currentTarget;
@@ -3478,6 +4023,11 @@ app.api('/api/chatgpt/reset-cooldown', (data) => proxyGateway('/api/v1/chatgpt/r
   method: 'POST',
   body: JSON.stringify(data || {}),
 }), 'POST');
+app.api('/api/chatgpt/usage', () => proxyGateway('/api/v1/chatgpt/usage', {}, 18000), 'GET');
+app.api('/api/chatgpt/usage', (data) => proxyGateway('/api/v1/chatgpt/usage', {
+  method: 'POST',
+  body: JSON.stringify(data || {}),
+}, 18000), 'POST');
 app.api('/api/antigravity/sync', (data) => proxyGateway('/api/v1/antigravity/sync', { method: 'POST', body: JSON.stringify(data || {}) }), 'POST');
 app.api('/api/metrics/reset', () => proxyGateway('/api/v1/metrics/reset', { method: 'POST', body: '{}' }), 'POST');
 app.api('/api/breaker/reset', () => proxyGateway('/api/v1/breaker/reset', { method: 'POST', body: '{}' }), 'POST');

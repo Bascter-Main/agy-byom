@@ -1140,6 +1140,51 @@ func (s *Server) handleChatGPTModels(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleChatGPTUsage(w http.ResponseWriter, r *http.Request) {
+	force := r.URL.Query().Get("force") == "1" || strings.EqualFold(r.URL.Query().Get("force"), "true")
+	accountID := strings.TrimSpace(r.URL.Query().Get("accountId"))
+	if r.Method == http.MethodPost && r.Body != nil {
+		var body struct {
+			Force     bool   `json:"force"`
+			AccountID string `json:"accountId"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err == nil {
+			if body.Force {
+				force = true
+			}
+			if strings.TrimSpace(body.AccountID) != "" {
+				accountID = strings.TrimSpace(body.AccountID)
+			}
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+
+	if accountID != "" {
+		u, err := s.siwc.FetchAccountUsage(ctx, accountID, force)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"accounts": []auth.ChatGPTAccountUsage{u},
+		})
+		return
+	}
+
+	accounts, err := s.siwc.FetchAllChatGPTUsage(ctx, force)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"accounts": accounts,
+	})
+}
+
 func (s *Server) handleAntigravitySync(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Action string `json:"action"` // "apply" or "remove"
