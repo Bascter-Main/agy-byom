@@ -2,55 +2,69 @@
   <strong>English</strong> · <a href="README.vi.md">Tiếng Việt</a>
 </p>
 
-# agy-byom — Bring Your Own Models, Keys & ChatGPT Accounts into Google Antigravity
+# agy-byom
 
 [![CI](https://github.com/minhdevtry/agy-byom/actions/workflows/ci.yml/badge.svg)](https://github.com/minhdevtry/agy-byom/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/minhdevtry/agy-byom?sort=semver)](https://github.com/minhdevtry/agy-byom/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/minhdevtry/agy-byom?style=social)](https://github.com/minhdevtry/agy-byom/stargazers)
 
-**Use your own API keys, local LLMs (Ollama / LM Studio / vLLM), or ChatGPT Subscription accounts (Free / Plus / Pro) right inside the official Google Antigravity App 2.0, IDE, and CLI** — side-by-side with native Gemini, Claude, and GPT models in the **Model Picker**, **Orchestrator**, and **Executor** slots.
+A local gateway and Antigravity sidecar plugin by [minhdevtry](https://github.com/minhdevtry) that lets you run your own API keys, local LLMs (Ollama, LM Studio, vLLM, llama.cpp), and ChatGPT Subscription accounts (Free, Plus, or Pro) directly inside the official Google Antigravity App 2.0, IDE, and CLI.
 
-No binary patching. No cloud relay. Everything runs locally on `127.0.0.1` with a native **BYOM Studio** side panel built for Antigravity.
+Your custom models show up next to native Gemini and Claude models in the model picker, in both Orchestrator and Executor settings, and inside `/swarm`. Nothing in the Antigravity binary is patched, and everything stays on `127.0.0.1:24180`.
 
 <p align="center">
-  <img src="docs/images/byom-studio.png" alt="BYOM Studio sidecar inside Google Antigravity" width="720" />
+  <img src="docs/images/byom-studio-usage.jpg" alt="Antigravity model picker with GPT-6-Luna thinking efforts on the left and BYOM Studio Usage tab showing Minimax, Qwen, and two ChatGPT OAuth accounts with live quota bars on the right" width="840" />
 </p>
 
-> **Zero Binary Patching** · **Safe & Transparent** · **Anthropic + OpenAI + Responses API** · **ChatGPT Multi-Account Pool & Live Quota** · **Linux / macOS / Windows**
+## Account safety and Antigravity Terms
 
----
+People ask about account risk before installing anything that talks to Antigravity, so here is where `agy-byom` stands relative to Google Antigravity's official Additional Terms of Service ([antigravity.google/terms](https://antigravity.google/terms/)).
 
-## Is It Safe? (Official Antigravity Terms — Section 6)
+Section 6 of those terms covers Acceptable Use, Abuse, and Third-Party Wrappers. It bans external tools that extract or piggyback on Antigravity's Google OAuth tokens and quota from outside the official client. Google also notes that enforcement under Antigravity's terms is scoped to Antigravity / Gemini CLI / Code Assist access and does not touch your broader Google Account (Gmail, Drive, Photos, etc.).
 
-> **Short answer: Yes.** `agy-byom` is built specifically to stay on the safe side of Google Antigravity's official **Additional Terms of Service** ([antigravity.google/terms](https://antigravity.google/terms/)).
+`agy-byom` runs in the opposite direction:
 
-Section 6 (**Acceptable Use / No Abuse or Third-Party Wrappers**) defines clear boundaries against external wrappers that hijack or piggyback on Antigravity's Google OAuth tokens/entitlements from outside the official app. Importantly, Google also clarifies that any enforcement under Antigravity's Additional Terms is **scoped to Antigravity / Gemini CLI / Code Assist only** — it is **isolated from and does not affect your main Google Account (Gmail, Google Drive, Photos, etc.)**.
+- You stay inside the official Antigravity App 2.0, IDE, or CLI. `Antigravity.app`, `app.asar`, and `language_server` are never modified, so official updates keep working normally.
+- `agy-byom` never reads, stores, or exports your Google OAuth tokens. Native Gemini and Claude requests go straight through with your normal Antigravity session.
+- Instead of pulling Google quota out, `agy-byom` brings your own external models in (your API keys, local GPUs, or your own ChatGPT accounts), which takes load off your Google quota.
+- All traffic between Antigravity and `agy-byom` stays on loopback (`127.0.0.1:24180`). Credentials live in a `0600` local file, prompt contents are never logged to disk, and `agy-byom uninstall` reverts every setting using the `.agy-byom.bak` backups created on install.
 
-`agy-byom` works in the **opposite direction** of abusive wrappers:
+## What it supports
 
-| What risky third-party wrappers do | What `agy-byom` does instead |
-|---|---|
-| Extract or replay your Google OAuth token in an unofficial external client | **Never reads, stores, or exports your Google OAuth tokens.** You stay 100% inside the official Antigravity App 2.0 / IDE / CLI |
-| Piggyback on or abuse Google's free Antigravity quota | **Brings *your own* external models in** (your API keys, local GPUs, or your own ChatGPT accounts) — reducing load on Google quota |
-| Patch `Antigravity.app`, `app.asar`, or `language_server` binaries | **Zero binary patching.** Your official Antigravity install stays byte-for-byte untouched and auto-updates safely |
-| Phone home or route prompts through a third-party cloud server | **100% local loopback (`127.0.0.1:24180`).** Open-source single Go binary, `0600` local credential vault, zero prompt logging |
-| Hard to undo | **Clean 1-command uninstall** (`agy-byom uninstall`) + automatic `.agy-byom.bak` backups of touched settings |
+- Translates Antigravity's Gemini wire format to Anthropic Messages (`/v1/messages` with sliding prompt-cache breakpoints and adaptive thinking), OpenAI Chat Completions (`/v1/chat/completions`), and OpenAI Responses API (`/v1/responses`).
+- Manages a multi-account ChatGPT Subscription pool via Codex OAuth (works on Free, Plus, and Pro) or `~/.codex/auth.json` import. Supports Fill-First and Round-Robin rotation with a sticky window to keep prompt caches warm, automatic cooldown on HTTP 429, and live per-account quota bars with reset countdowns.
+- Exposes BYOM models in both Orchestrator and Executor slots (mix with native Gemini or Claude freely) and inside `/swarm`. Provider replay data stays in a bounded server-side `ReplayCache` instead of Gemini's `thoughtSignature` field, avoiding cross-model `INVALID_THOUGHT_SIGNATURE` 400 errors.
+- Ships a 4-tab BYOM Studio sidecar (`Models`, `Usage`, `Connect`, `More`) styled from Antigravity's own host theme tokens (light and dark). Model switches in `Models` save and apply right away, and `Usage` shows per-provider requests, cache hit rate, latency, tokens, and live ChatGPT account quotas.
+- Auto-detects local Ollama, LM Studio, vLLM, and llama.cpp servers, tests real tool calling (`Test tools` or `agy-byom test-tools --json`), and exposes read-only MCP telemetry (`byom_status`, `byom_stats`, `byom_routes`).
 
----
+## Screenshots
 
-## Why People Use agy-byom
+### BYOM Studio (`Models` tab)
 
-- **Mix & Match Orchestrator + Executor:** Plan with a top-tier native model (e.g., **Gemini 4 Neon**) and execute edits/builds/tests with your own fast or unlimited BYOM model (**GPT-6-Luna**, **Qwen 4 Max**, **MiniMax**, **DeepSeek**, **Ollama**, etc.) — without hitting cross-model `INVALID_THOUGHT_SIGNATURE` errors.
-- **ChatGPT Subscription Multi-Account Pool + Live Quota:** Sign in with one or more ChatGPT accounts (**Free, Plus, or Pro** via Codex OAuth, or import `~/.codex/auth.json`). Supports **Fill-First** or **Round-Robin** (with sticky window for prompt cache reuse), automatic cooldown & failover on HTTP 429, and **live remaining quota bars + reset countdowns per account** inside BYOM Studio.
-- **Dedicated Usage Tab (Per-Provider & Per-Account):** Click any provider (**MiniMax**, **Qwen**, **ChatGPT**, **OpenRouter**, **Ollama**, etc.) to expand detailed stats — requests, errors, prompt cache hit rate, average latency/TTFT, token totals, per-model breakdown, and per-account ChatGPT quotas.
-- **Native BYOM Studio UI Inside Antigravity:** Clean 4-tab layout (**Models · Usage · Connect · More**) that automatically inherits Antigravity's light/dark theme. Toggle any model on/off with instant auto-apply, keep everyday setup upfront, and tuck expert knobs cleanly behind progressive disclosure.
-- **Every Major Protocol & 1-Click Local LLMs:** Native **Anthropic Messages** (`/v1/messages` with sliding prompt-cache breakpoints & adaptive thinking), **OpenAI Chat Completions** (`/v1/chat/completions`), **OpenAI Responses API** (`/v1/responses` with server-side encrypted reasoning replay), plus 1-click auto-detection for **Ollama**, **LM Studio**, **vLLM**, and **llama.cpp**.
-- **Built-in Tool-Calling Check & Agent-Friendly CLI:** Verify real function-calling compatibility before using a model in agent loops (`Test Tools` in UI or `agy-byom test-tools --json`), plus read-only MCP tools (`byom_status`, `byom_stats`, `byom_routes`).
+Native Antigravity theme, instant on/off switches, search, quick probe, and provider grouping without extra status clutter.
 
----
+<p align="center">
+  <img src="docs/images/byom-studio-models.png" alt="BYOM Studio Models tab showing Minimax, Qwen, and ChatGPT Subscription models with instant switches, Test, and Configure buttons" width="680" />
+</p>
 
-## Quick Start (1-Line Install)
+### Custom models in both Orchestrator and Executor settings
+
+Pick any BYOM model (with thinking effort levels) for either the Orchestrator or Executor slot right alongside native Gemini and Claude models.
+
+<p align="center">
+  <img src="docs/images/orchestrator-executor.png" alt="Antigravity Orchestrator Settings with GPT-6-Luna High as Orchestrator and Qwen 4 Max High selected in Executor with thinking effort options" width="760" />
+</p>
+
+### Running custom models inside Antigravity Swarm
+
+Use BYOM models such as `byom/gpt-6-luna` inside `/swarm` alongside native Orchestrator workers.
+
+<p align="center">
+  <img src="docs/images/swarm-byom.png" alt="Antigravity Swarm panel showing byom/gpt-6-luna coordinator running with gemini-pro-orchestrator-neon workers" width="720" />
+</p>
+
+## Install
 
 **Linux / macOS:**
 
@@ -64,13 +78,10 @@ curl -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.sh | b
 irm https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.ps1 | iex
 ```
 
-What this does automatically:
-1. Downloads the latest [release binary](https://github.com/minhdevtry/agy-byom/releases/latest) and verifies its **SHA-256 checksum** (fails closed if missing or mismatched; no Go toolchain needed).
-2. Installs and starts the local background service (`systemd --user` on Linux, `LaunchAgent` on macOS, Startup launcher on Windows).
-3. Installs the **BYOM Studio** plugin (Sidecar UI, MCP server, Rules, Skill) and syncs Antigravity App 2.0 / IDE / CLI safely.
+The installer downloads the latest [release binary](https://github.com/minhdevtry/agy-byom/releases/latest), verifies its SHA-256 checksum against `SHA256SUMS.txt` (aborting on mismatch unless `AGY_BYOM_SKIP_CHECKSUM=1` is set), registers the background user service (`systemd --user` on Linux, `LaunchAgent` on macOS, Startup launcher on Windows), installs the BYOM Studio plugin, and syncs Antigravity App 2.0, IDE, and CLI.
 
 <details>
-<summary>Build from source instead (Go 1.26+)</summary>
+<summary>Build from source (Go 1.26+)</summary>
 
 **Linux / macOS:**
 
@@ -88,79 +99,56 @@ git clone https://github.com/minhdevtry/agy-byom.git; cd agy-byom
 
 </details>
 
----
+## Connect a provider
 
-## Connect Your First Model in 30 Seconds
+### Using BYOM Studio
 
-### Option A: Inside BYOM Studio (Recommended)
-1. Open the **BYOM Studio** side panel inside Antigravity.
-2. Open the **Connect** tab and choose how you want to connect:
-   - **API Provider (URL & Key):** Pick a preset (**OpenAI**, **OpenAI Responses**, **Anthropic**, **OpenRouter**, **DeepSeek**, **Groq**, **Together**, **Fireworks**, **Google AI Studio**, **Qwen**, **Z.ai/GLM**, **Kimi**, **Ollama**, **LM Studio**), paste your key, and click **Fetch models** → **Test** / **Test tools**.
-   - **Local LLMs:** Click **Detect local** to auto-import running Ollama / LM Studio / vLLM / llama.cpp models.
-   - **ChatGPT Account:** Click **+ Add account** (or **Import `~/.codex`**) → **Fetch & add models**. Add multiple accounts anytime for automatic rotation.
-3. Click **Save & Apply** (and restart Antigravity only when the subtle hint says settings changed on disk).
-4. Manage everything daily from **Models** (instant on/off toggles + quick test) and monitor per-provider & per-account quotas from **Usage**.
+1. Open the **BYOM Studio** panel inside Antigravity.
+2. Go to **Connect** and pick one of:
+   - **Add API provider:** choose a preset (OpenAI, OpenAI Responses, Anthropic, OpenRouter, DeepSeek, Groq, Together, Fireworks, Google AI Studio, Qwen, Z.ai/GLM, Kimi, Ollama, LM Studio), enter your Base URL and API key, then click **Fetch models** and **Test** / **Test tools**.
+   - **Detect local:** scan localhost for running Ollama, LM Studio, vLLM, or llama.cpp servers.
+   - **ChatGPT Sign-in:** click **+ Add account** (or **Import `~/.codex`**) and then **Fetch & add models**. Add multiple accounts if you want automatic rotation.
+3. Click **Save & Apply**. Restart Antigravity only when the panel tells you on-disk settings changed.
+4. Use **Models** for daily on/off toggles and **Usage** to check per-provider stats and live ChatGPT account quotas.
 
-### Option B: CLI / Automation (`--json` supported)
+### Using the CLI (`--json` supported)
 
 ```bash
-# 1. Auto-detect local Ollama / LM Studio / vLLM and sync to Antigravity
+# Detect local Ollama / LM Studio / vLLM and sync to Antigravity
 agy-byom detect-local --add --sync --json
 
-# 2. Add any cloud provider non-interactively (reads secret from env var)
+# Add an API provider without putting secrets in shell history
 agy-byom add-provider --preset openrouter --api-key-env OPENROUTER_API_KEY \
   --model anthropic/claude-sonnet-4.5 --sync --json
 
-# 3. Verify function-calling compatibility
+# Check tool-calling compatibility
 agy-byom test-tools --provider openrouter --model anthropic/claude-sonnet-4.5 --json
 
-# 4. Sign in with ChatGPT Subscription (Codex OAuth)
+# Sign in with a ChatGPT account (Codex OAuth)
 agy-byom chatgpt login
 agy-byom chatgpt models --add --sync
 
-# 5. Run health & live probe diagnostics
+# Verify gateway health, sync status, and live provider probes
 agy-byom doctor --json
 ```
 
 Supported `--preset` values: `anthropic`, `openai`, `openai-responses`, `openrouter`, `deepseek`, `groq`, `together`, `fireworks`, `gemini`, `qwen`, `zai`, `kimi`, `ollama`, `lmstudio`, `chatgpt`.
 
----
+## CLI commands
 
-## Screenshots
-
-### Custom BYOM models alongside native models — App 2.0 & IDE
-
-**Antigravity App 2.0:**
-
-![Antigravity App 2.0 model picker showing custom BYOM models alongside native Gemini and Claude models](docs/images/model-picker.png)
-
-**Antigravity IDE:**
-
-![Antigravity IDE model picker showing custom BYOM models with thinking effort levels alongside native models](docs/images/ide-model-picker.png)
-
-### Mix & match in Orchestrator Settings
-
-![Antigravity Orchestrator Settings with custom model selected alongside native Gemini and Claude options](docs/images/executor-model.png)
-
----
-
-## CLI Reference
-
-| Command | Description |
+| Command | Purpose |
 |---|---|
-| `agy-byom serve` | Start local loopback gateway (`127.0.0.1:24180`) |
-| `agy-byom add-provider [flags]` | Add or update a provider & models (`--preset`, `--api-key-env`, `--sync`, `--json`) |
-| `agy-byom detect-local [--add] [--sync]` | Discover local Ollama / LM Studio / vLLM / llama.cpp runtimes |
-| `agy-byom test-tools --provider <id>` | Verify tool-calling compatibility with Antigravity's tool schema |
-| `agy-byom chatgpt <login\|status\|models\|use\|logout>` | Manage ChatGPT OAuth accounts, pool, and models |
-| `agy-byom agy [--model ...]` | Launch an isolated `agy` CLI session routed through `agy-byom` |
-| `agy-byom sync-antigravity [--remove]` | Apply or cleanly remove integration across App 2.0 / IDE / CLI |
-| `agy-byom status` / `doctor [--json]` | Live status, sync state, and upstream probe diagnostics |
-| `agy-byom install` / `uninstall [--purge]` | Install or cleanly remove background service + integrations |
+| `agy-byom serve` | Run the local loopback gateway (`127.0.0.1:24180`) |
+| `agy-byom add-provider [flags]` | Add or update a provider and models non-interactively |
+| `agy-byom detect-local [--add] [--sync]` | Scan localhost for Ollama, LM Studio, vLLM, and llama.cpp |
+| `agy-byom test-tools --provider <id>` | Verify function calling against Antigravity's tool format |
+| `agy-byom chatgpt <login\|status\|models\|use\|logout>` | Manage ChatGPT OAuth accounts, pool rotation, and models |
+| `agy-byom agy [--model ...]` | Run an isolated `agy` CLI session routed through `agy-byom` |
+| `agy-byom sync-antigravity [--remove]` | Apply or remove integration across App 2.0, IDE, and CLI |
+| `agy-byom status` / `doctor [--json]` | Inspect live status, sync state, and upstream probe results |
+| `agy-byom install` / `uninstall [--purge]` | Install or remove the background service and integrations |
 | `agy-byom install-plugin` | Install or update the BYOM Studio Antigravity plugin |
-| `agy-byom mcp` | Run stdio MCP server (`byom_status`, `byom_stats`, `byom_routes`) |
-
----
+| `agy-byom mcp` | Start the read-only stdio MCP server (`byom_status`, `byom_stats`, `byom_routes`) |
 
 ## Architecture
 
@@ -175,8 +163,20 @@ flowchart LR
     B --> H["BYOM Studio (Models · Usage · Connect · More) + MCP"]
 ```
 
-Native model traffic bypasses the translator and keeps using your official Antigravity session directly. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (including protocol invariants & lessons learned) and [docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md) for deep technical details.
+Technical details, security controls, and protocol invariants live in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md).
 
-## License
+## Contributing
 
-[MIT](LICENSE)
+Bug reports, provider presets, protocol fixes, and UI improvements are welcome:
+
+1. Fork the repository and create a branch from `main`.
+2. Run `make sync-plugin && go vet ./... && go test -race ./...` before opening a pull request.
+3. Keep pull requests focused and include tests for protocol, auth, or sync changes.
+
+If you hit an issue with a specific provider or Antigravity version, open an issue with the output of `agy-byom doctor --json` (it masks all API keys and tokens).
+
+## Distribution, author, and license
+
+- **Author & maintainer:** [minhdevtry](https://github.com/minhdevtry) (`https://github.com/minhdevtry/agy-byom`)
+- **Distribution:** Prebuilt binaries for Linux, macOS, and Windows are published on [GitHub Releases](https://github.com/minhdevtry/agy-byom/releases) with `SHA256SUMS.txt`. You are free to use, modify, package, and redistribute `agy-byom` under the terms of the MIT License (please retain the original copyright notice and license file).
+- **License:** [MIT](LICENSE)
