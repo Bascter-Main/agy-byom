@@ -7,9 +7,11 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"agy-byom/internal/auth"
 	"agy-byom/internal/config"
 	"agy-byom/internal/router"
 	"agy-byom/internal/telemetry"
@@ -21,6 +23,7 @@ type Server struct {
 	guard      *router.Guard
 	telemetry  *telemetry.Store
 	cloudCode  *cloudCodeClient
+	siwc       *auth.SIWCManager
 	httpClient *http.Client
 	startedAt  time.Time
 	mux        *http.ServeMux
@@ -86,8 +89,15 @@ func New(store *config.Store, tel *telemetry.Store) *Server {
 		s.guard.UpdateConfig(next.Guardrails)
 	})
 
+	accountsPath := auth.DefaultChatGPTAccountsPath(filepath.Dir(store.Path()))
+	s.siwc = auth.NewSIWCManager(accountsPath, s.httpClient)
+
 	s.registerRoutes()
 	return s
+}
+
+func (s *Server) SIWC() *auth.SIWCManager {
+	return s.siwc
 }
 
 func (s *Server) Handler() http.Handler {
@@ -130,7 +140,16 @@ func (s *Server) registerRoutes() {
 	}))
 	s.mux.HandleFunc("/api/v1/import/omp", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleImportOMP)))
 	s.mux.HandleFunc("/api/v1/providers/test", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleTestProvider)))
+	s.mux.HandleFunc("/api/v1/providers/test-tools", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleTestTools)))
 	s.mux.HandleFunc("/api/v1/providers/models", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleDiscoverModels)))
+	s.mux.HandleFunc("/api/v1/providers/detect-local", s.protectAdminAPI(requireMethod(http.MethodGet, s.handleDetectLocal)))
+	s.mux.HandleFunc("/api/v1/chatgpt/accounts", s.protectAdminAPI(requireMethod(http.MethodGet, s.handleChatGPTAccounts)))
+	s.mux.HandleFunc("/api/v1/chatgpt/signin", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleChatGPTSignIn)))
+	s.mux.HandleFunc("/api/v1/chatgpt/signin/status", s.protectAdminAPI(requireMethod(http.MethodGet, s.handleChatGPTSignInStatus)))
+	s.mux.HandleFunc("/api/v1/chatgpt/cancel", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleChatGPTCancel)))
+	s.mux.HandleFunc("/api/v1/chatgpt/activate", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleChatGPTActivate)))
+	s.mux.HandleFunc("/api/v1/chatgpt/remove", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleChatGPTRemove)))
+	s.mux.HandleFunc("/api/v1/chatgpt/models", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleChatGPTModels)))
 	s.mux.HandleFunc("/api/v1/antigravity/sync", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleAntigravitySync)))
 	s.mux.HandleFunc("/api/v1/events", s.protectAdminAPI(requireMethod(http.MethodGet, s.handleLiveEvents)))
 	s.mux.HandleFunc("/api/v1/metrics/reset", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleResetMetrics)))

@@ -18,7 +18,7 @@
           </svg>
         </div>
         <div class="brand-meta">
-          <div class="brand-title">agy-byom <span class="ver-tag">v1.0</span></div>
+          <div class="brand-title">agy-byom <span class="ver-tag">v1.1</span></div>
           <div class="brand-sub">Local BYOM Gateway</div>
         </div>
       </div>
@@ -249,16 +249,41 @@
             <p class="muted">API keys and custom headers are stored locally in <code>0600</code> permissions and always masked in API/UI responses. Leave masked values untouched to keep existing secrets.</p>
           </div>
           <div class="banner-actions">
-            <select id="web-preset-select" style="width:auto;min-width:190px;">
-              <option value="openai">+ Preset: OpenAI-Compatible</option>
+            <select id="web-preset-select" style="width:auto;min-width:210px;">
+              <option value="openai">+ Preset: OpenAI (Chat Completions)</option>
+              <option value="openai-responses">+ Preset: OpenAI (Responses / GPT-5+)</option>
               <option value="anthropic">+ Preset: Anthropic Messages</option>
               <option value="openrouter">+ Preset: OpenRouter</option>
               <option value="deepseek">+ Preset: DeepSeek</option>
-              <option value="ollama">+ Preset: Local HTTP (Ollama/vLLM)</option>
+              <option value="groq">+ Preset: Groq</option>
+              <option value="together">+ Preset: Together AI</option>
+              <option value="fireworks">+ Preset: Fireworks AI</option>
+              <option value="gemini">+ Preset: Google AI Studio</option>
+              <option value="qwen">+ Preset: Qwen / DashScope</option>
+              <option value="zai">+ Preset: Z.ai / GLM</option>
+              <option value="kimi">+ Preset: Moonshot / Kimi</option>
+              <option value="ollama">+ Preset: Ollama (Local)</option>
+              <option value="lmstudio">+ Preset: LM Studio (Local)</option>
             </select>
+            <button class="btn btn-secondary" id="btn-detect-local">Detect Local</button>
             <button class="btn btn-primary" id="btn-add-provider">+ Add Provider</button>
           </div>
         </div>
+
+        <div class="card" id="chatgpt-sub-card" style="margin-bottom:14px;">
+          <div class="card-header">
+            <div>
+              <h3>ChatGPT Subscription (Optional OAuth)</h3>
+              <p class="muted">Use your existing ChatGPT Plus/Pro subscription quota via OpenAI's official OAuth flow — no separate API billing required.</p>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-secondary btn-sm" id="btn-chatgpt-signin">Sign in with ChatGPT</button>
+              <button class="btn btn-primary btn-sm" id="btn-chatgpt-models">Add Subscription Models</button>
+            </div>
+          </div>
+          <div id="chatgpt-accounts-list" class="muted">Loading ChatGPT accounts...</div>
+        </div>
+
         <div id="providers-list" class="stack"></div>
       </section>
 

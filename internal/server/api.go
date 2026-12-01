@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"agy-byom/internal/antigravity"
+	"agy-byom/internal/auth"
 	"agy-byom/internal/config"
+	"agy-byom/internal/protocol"
 )
 
 // protectAdminAPI blocks DNS rebinding (Host check), cross-site browser requests
@@ -121,18 +123,21 @@ func (s *Server) handleOverview(w http.ResponseWriter, _ *http.Request) {
 		}
 	}
 
+	chatgptAccounts, _ := s.siwc.List()
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":     "1.0.0",
-		"uptimeSec":   int64(time.Since(s.startedAt).Seconds()),
-		"endpoint":    antigravity.EndpointBase(cfg),
-		"configPath":  s.store.Path(),
-		"inFlight":    s.guard.InFlight(),
-		"health":      s.guard.Snapshot(providerIDs),
-		"models":      models,
-		"routing":     cfg.Routing,
-		"guardrails":  cfg.Guardrails,
-		"antigravity": antigravity.GetSyncStatus(cfg),
-		"summary":     s.telemetry.Summary(60),
+		"version":         "1.2.0",
+		"uptimeSec":       int64(time.Since(s.startedAt).Seconds()),
+		"endpoint":        antigravity.EndpointBase(cfg),
+		"configPath":      s.store.Path(),
+		"inFlight":        s.guard.InFlight(),
+		"health":          s.guard.Snapshot(providerIDs),
+		"models":          models,
+		"routing":         cfg.Routing,
+		"guardrails":      cfg.Guardrails,
+		"antigravity":     antigravity.GetSyncStatus(cfg),
+		"chatgptAccounts": chatgptAccounts,
+		"summary":         s.telemetry.Summary(60),
 	})
 }
 
@@ -140,10 +145,9 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, _ *http.Request) {
 	// SecretString.MarshalJSON automatically masks all API keys!
 	cfg := s.store.Get()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"config":        cfg,
-		"configPath":    s.store.Path(),
-		"ompModelsPath": config.DefaultOMPModelsPath(),
-		"endpoint":      antigravity.EndpointBase(cfg),
+		"config":     cfg,
+		"configPath": s.store.Path(),
+		"endpoint":   antigravity.EndpointBase(cfg),
 	})
 }
 
@@ -224,6 +228,7 @@ type providerActionReq struct {
 	API           string            `json:"api"`
 	AuthType      string            `json:"auth"`
 	APIKey        string            `json:"apiKey"`
+	AccountID     string            `json:"accountId"`
 	CustomHeaders map[string]string `json:"customHeaders"`
 }
 
@@ -241,7 +246,7 @@ func resolveActionProvider(cfg config.Config, req providerActionReq) (config.Pro
 	}
 
 	// Saved-only lookup (e.g. CLI `doctor` or Overview probe button)
-	if strings.TrimSpace(req.BaseURL) == "" {
+	if strings.TrimSpace(req.BaseURL) == "" && strings.TrimSpace(req.AuthType) != "chatgpt-oauth" {
 		if saved == nil {
 			return config.ProviderConfig{}, "", errors.New("provider not found")
 		}
@@ -259,12 +264,22 @@ func resolveActionProvider(cfg config.Config, req providerActionReq) (config.Pro
 	if api == "" {
 		api = "anthropic-messages"
 	}
-	auth := strings.TrimSpace(req.AuthType)
-	if auth == "" {
-		if api == "openai-compatible" {
-			auth = "bearer"
+	authType := strings.TrimSpace(req.AuthType)
+	if authType == "siwc" {
+		authType = "chatgpt-oauth"
+	}
+	if authType == "" {
+		if api == "openai-compatible" || api == "openai-responses" {
+			authType = "bearer"
 		} else {
-			auth = "apiKey"
+			authType = "apiKey"
+		}
+	}
+	baseURL := strings.TrimSpace(req.BaseURL)
+	if authType == "chatgpt-oauth" {
+		api = "openai-responses"
+		if baseURL == "" {
+			baseURL = auth.DefaultSIWCResourceURL
 		}
 	}
 	key := req.APIKey
@@ -286,18 +301,28 @@ func resolveActionProvider(cfg config.Config, req providerActionReq) (config.Pro
 		}
 	}
 
+	accountID := strings.TrimSpace(req.AccountID)
+	if accountID == "" && saved != nil {
+		accountID = saved.AccountID
+	}
+
 	prov := config.ProviderConfig{
 		ID:            req.ProviderID,
-		BaseURL:       strings.TrimSpace(req.BaseURL),
+		BaseURL:       baseURL,
 		API:           api,
-		AuthType:      auth,
+		AuthType:      authType,
 		APIKey:        config.NewSecret(key),
+		AccountID:     accountID,
 		CustomHeaders: hdrs,
 	}
 	if err := config.ValidateUpstreamURL(prov.BaseURL, cfg.Server.AllowInsecureLAN); err != nil {
 		return config.ProviderConfig{}, "", err
 	}
-	return prov, strings.TrimSpace(req.ModelID), nil
+	modelID := strings.TrimSpace(req.ModelID)
+	if modelID == "" && saved != nil && len(saved.Models) > 0 {
+		modelID = saved.Models[0].ID
+	}
+	return prov, modelID, nil
 }
 
 func buildModelsListURL(baseURL string) string {
@@ -305,9 +330,11 @@ func buildModelsListURL(baseURL string) string {
 	switch {
 	case strings.HasSuffix(b, "/chat/completions"):
 		return strings.TrimSuffix(b, "/chat/completions") + "/models"
+	case strings.HasSuffix(b, "/responses"):
+		return strings.TrimSuffix(b, "/responses") + "/models"
 	case strings.HasSuffix(b, "/v1/messages"):
 		return strings.TrimSuffix(b, "/messages") + "/models"
-	case strings.HasSuffix(b, "/v1"):
+	case hasVersionedOrOpenAISuffix(b):
 		return b + "/models"
 	default:
 		return b + "/v1/models"
@@ -344,8 +371,17 @@ func (s *Server) handleDiscoverModels(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	if prov.API != "openai-compatible" {
+	if prov.API == "anthropic-messages" {
 		httpReq.Header.Set("anthropic-version", anthropicVersion)
+	}
+	if prov.AuthType == "chatgpt-oauth" {
+		tok, _, terr := s.siwc.AccessToken(ctx, prov.AccountID)
+		if terr != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": terr.Error()})
+			return
+		}
+		prov.AuthType = "bearer"
+		prov.APIKey = config.NewSecret(tok)
 	}
 	applyProviderAuth(httpReq, prov)
 
@@ -426,6 +462,55 @@ func (s *Server) handleDiscoverModels(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) hydrateActionAuth(ctx context.Context, prov *config.ProviderConfig) error {
+	if prov.AuthType == "chatgpt-oauth" {
+		tok, _, err := s.siwc.AccessToken(ctx, prov.AccountID)
+		if err != nil {
+			return err
+		}
+		prov.AuthType = "bearer"
+		prov.APIKey = config.NewSecret(tok)
+		if strings.TrimSpace(prov.BaseURL) == "" {
+			prov.BaseURL = auth.DefaultSIWCResourceURL
+		}
+		return nil
+	}
+	if (prov.API == "openai-compatible" || prov.API == "openai-responses") && prov.AuthType == "" {
+		prov.AuthType = "bearer"
+	}
+	return nil
+}
+
+func (s *Server) doProviderProbe(
+	ctx context.Context,
+	prov config.ProviderConfig,
+	endpoint string,
+	payload map[string]any,
+) (int, int64, []byte, error) {
+	b, _ := json.Marshal(payload)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(b))
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	if prov.API == "anthropic-messages" {
+		httpReq.Header.Set("anthropic-version", anthropicVersion)
+	}
+	applyProviderAuth(httpReq, prov)
+
+	start := time.Now()
+	testClient := s.noRedirectClient()
+	resp, err := testClient.Do(httpReq)
+	latencyMs := time.Since(start).Milliseconds()
+	if err != nil {
+		return 0, latencyMs, nil, errors.New(redactProviderSecrets(err.Error(), prov))
+	}
+	defer resp.Body.Close()
+
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	return resp.StatusCode, latencyMs, respBody, nil
+}
+
 func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 	var req providerActionReq
 	if err := json.NewDecoder(io.LimitReader(r.Body, 128*1024)).Decode(&req); err != nil {
@@ -451,12 +536,18 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 
-	start := time.Now()
+	isSIWC := prov.AuthType == "chatgpt-oauth"
+	provCopy := prov
+	if err := s.hydrateActionAuth(ctx, &provCopy); err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "providerId": prov.ID, "modelId": modelID, "error": err.Error()})
+		return
+	}
+
 	var testPayload map[string]any
 	var endpoint string
-	provCopy := prov
-	if prov.API == "openai-compatible" {
-		endpoint = buildOpenAIChatURL(prov.BaseURL)
+	switch prov.API {
+	case "openai-compatible":
+		endpoint = buildOpenAIChatURL(provCopy.BaseURL)
 		testPayload = map[string]any{
 			"model":                 modelID,
 			"max_completion_tokens": 32,
@@ -465,11 +556,23 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 				"content": "Reply with exactly: OK",
 			}},
 		}
-		if provCopy.AuthType == "" || provCopy.AuthType == "apiKey" {
-			provCopy.AuthType = "bearer"
+	case "openai-responses":
+		endpoint = buildOpenAIResponsesURL(provCopy.BaseURL)
+		role := "user"
+		testPayload = map[string]any{
+			"model":  modelID,
+			"store":  false,
+			"stream": false,
+			"input": []map[string]any{{
+				"role":    role,
+				"content": "Reply with exactly: OK",
+			}},
 		}
-	} else {
-		endpoint = buildAnthropicMessagesURL(prov.BaseURL)
+		if !isSIWC {
+			testPayload["max_output_tokens"] = 32
+		}
+	default:
+		endpoint = buildAnthropicMessagesURL(provCopy.BaseURL)
 		testPayload = map[string]any{
 			"model":      modelID,
 			"max_tokens": 32,
@@ -479,47 +582,33 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 			}},
 		}
 	}
-	b, _ := json.Marshal(testPayload)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(b))
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if prov.API != "openai-compatible" {
-		httpReq.Header.Set("anthropic-version", anthropicVersion)
-	}
-	applyProviderAuth(httpReq, provCopy)
 
-	testClient := s.noRedirectClient()
-	resp, err := testClient.Do(httpReq)
-	latencyMs := time.Since(start).Milliseconds()
+	statusCode, latencyMs, respBody, err := s.doProviderProbe(ctx, provCopy, endpoint, testPayload)
 	if err != nil {
-		safeErr := redactProviderSecrets(err.Error(), provCopy)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":         false,
 			"providerId": prov.ID,
 			"modelId":    modelID,
 			"latencyMs":  latencyMs,
-			"error":      safeErr,
+			"error":      err.Error(),
 		})
 		return
 	}
-	defer resp.Body.Close()
 
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 16384))
-	if resp.StatusCode >= 400 {
+	if statusCode >= 400 {
 		msg := redactProviderSecrets(strings.TrimSpace(string(respBody)), provCopy)
-		if len(msg) > 300 {
+		if isSIWC {
+			msg = auth.FormatSIWCError(statusCode, respBody).Error()
+		} else if len(msg) > 300 {
 			msg = msg[:300]
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":         false,
 			"providerId": prov.ID,
 			"modelId":    modelID,
-			"statusCode": resp.StatusCode,
+			"statusCode": statusCode,
 			"latencyMs":  latencyMs,
-			"error":      fmt.Sprintf("HTTP %d: %s", resp.StatusCode, msg),
+			"error":      fmt.Sprintf("HTTP %d: %s", statusCode, msg),
 		})
 		return
 	}
@@ -548,11 +637,397 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 		"ok":           true,
 		"providerId":   prov.ID,
 		"modelId":      modelID,
-		"statusCode":   resp.StatusCode,
+		"statusCode":   statusCode,
 		"latencyMs":    latencyMs,
 		"responseId":   parsed.ID,
 		"inputTokens":  inTok,
 		"outputTokens": outTok,
+	})
+}
+
+// handleTestTools verifies whether a provider/model supports Antigravity-style
+// function calling end-to-end by requesting a single ping_check tool call.
+func (s *Server) handleTestTools(w http.ResponseWriter, r *http.Request) {
+	var req providerActionReq
+	if err := json.NewDecoder(io.LimitReader(r.Body, 128*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+		return
+	}
+	cfg := s.store.Get()
+	prov, modelID, err := resolveActionProvider(cfg, req)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if modelID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "add or select at least one model ID before testing tools"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+
+	isSIWC := prov.AuthType == "chatgpt-oauth"
+	provCopy := prov
+	if err := s.hydrateActionAuth(ctx, &provCopy); err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "providerId": prov.ID, "modelId": modelID, "error": err.Error()})
+		return
+	}
+
+	gReq := &protocol.GeminiRequest{
+		Tools: []protocol.GeminiTool{{
+			FunctionDeclarations: []protocol.GeminiFunctionDeclaration{{
+				Name:        "ping_check",
+				Description: "Echo back a short status check message.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"message": map[string]any{"type": "string"},
+					},
+					"required": []string{"message"},
+				},
+			}},
+		}},
+		ToolConfig: &protocol.GeminiToolConfig{
+			FunctionCallingConfig: &protocol.GeminiFunctionCallingConfig{
+				Mode:                 "ANY",
+				AllowedFunctionNames: []string{"ping_check"},
+			},
+		},
+		Contents: []protocol.GeminiContent{{
+			Role:  "user",
+			Parts: []protocol.GeminiPart{{Text: "Call the ping_check tool with message \"ok\"."}},
+		}},
+	}
+	tOpts := protocol.TranslateOptions{
+		Model: config.ModelConfig{
+			ID:            modelID,
+			SupportsTools: true,
+			MaxTokens:     1024,
+			DefaultMaxOut: 1024,
+		},
+		Stream: false,
+	}
+
+	var endpoint string
+	var payloadMap map[string]any
+	switch prov.API {
+	case "openai-compatible":
+		endpoint = buildOpenAIChatURL(provCopy.BaseURL)
+		oReq, err := protocol.GeminiToOpenAI(gReq, tOpts)
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		raw, _ := json.Marshal(oReq)
+		_ = json.Unmarshal(raw, &payloadMap)
+	case "openai-responses":
+		endpoint = buildOpenAIResponsesURL(provCopy.BaseURL)
+		rReq, err := protocol.GeminiToResponses(gReq, protocol.ResponsesOptions{
+			TranslateOptions: tOpts,
+			OfficialOpenAI:   isSIWC || isOfficialOpenAIBase(provCopy.BaseURL),
+			Subscription:     isSIWC,
+		})
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		raw, _ := json.Marshal(rReq)
+		_ = json.Unmarshal(raw, &payloadMap)
+	default:
+		endpoint = buildAnthropicMessagesURL(provCopy.BaseURL)
+		aReq, err := protocol.GeminiToAnthropic(gReq, tOpts)
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		raw, _ := json.Marshal(aReq)
+		_ = json.Unmarshal(raw, &payloadMap)
+	}
+
+	statusCode, latencyMs, respBody, err := s.doProviderProbe(ctx, provCopy, endpoint, payloadMap)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": false, "providerId": prov.ID, "modelId": modelID, "latencyMs": latencyMs, "error": err.Error(),
+		})
+		return
+	}
+	if statusCode >= 400 {
+		msg := redactProviderSecrets(strings.TrimSpace(string(respBody)), provCopy)
+		if isSIWC {
+			msg = auth.FormatSIWCError(statusCode, respBody).Error()
+		} else if len(msg) > 300 {
+			msg = msg[:300]
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": false, "providerId": prov.ID, "modelId": modelID, "statusCode": statusCode, "latencyMs": latencyMs,
+			"error": fmt.Sprintf("HTTP %d: %s", statusCode, msg),
+		})
+		return
+	}
+
+	var gResp *protocol.GeminiResponse
+	var parseErr error
+	switch prov.API {
+	case "openai-compatible":
+		var oResp protocol.OpenAIResponse
+		if json.Unmarshal(respBody, &oResp) == nil {
+			if parseErr = protocol.ValidateOpenAIUnary(&oResp); parseErr == nil {
+				gResp, _ = protocol.OpenAIUnaryToGemini(&oResp, modelID)
+			}
+		}
+	case "openai-responses":
+		var rResp protocol.ResponsesObject
+		if json.Unmarshal(respBody, &rResp) == nil {
+			gResp, _, parseErr = protocol.ResponsesUnaryToGemini(&rResp, modelID, isSIWC || isOfficialOpenAIBase(provCopy.BaseURL))
+		}
+	default:
+		var aResp protocol.AnthropicResponse
+		if json.Unmarshal(respBody, &aResp) == nil {
+			gResp, _ = protocol.AnthropicUnaryToGemini(&aResp, modelID)
+		}
+	}
+
+	toolCalled := false
+	toolName := ""
+	if gResp != nil {
+		for _, c := range gResp.Candidates {
+			if c.Content == nil {
+				continue
+			}
+			for _, p := range c.Content.Parts {
+				if p.FunctionCall != nil {
+					toolCalled = true
+					toolName = p.FunctionCall.Name
+					break
+				}
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         toolCalled,
+		"toolCalled": toolCalled,
+		"toolName":   toolName,
+		"providerId": prov.ID,
+		"modelId":    modelID,
+		"statusCode": statusCode,
+		"latencyMs":  latencyMs,
+		"error": func() string {
+			if toolCalled {
+				return ""
+			}
+			if parseErr != nil {
+				return parseErr.Error()
+			}
+			return "upstream accepted request but did not emit a tool call"
+		}(),
+	})
+}
+
+type localRuntimeCandidate struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	BaseURL string `json:"baseUrl"`
+	API     string `json:"api"`
+}
+
+var defaultLocalRuntimes = []localRuntimeCandidate{
+	{ID: "ollama", Name: "Ollama (Local)", BaseURL: "http://127.0.0.1:11434/v1", API: "openai-compatible"},
+	{ID: "lmstudio", Name: "LM Studio (Local)", BaseURL: "http://127.0.0.1:1234/v1", API: "openai-compatible"},
+	{ID: "vllm", Name: "vLLM (Local)", BaseURL: "http://127.0.0.1:8000/v1", API: "openai-compatible"},
+	{ID: "llamacpp", Name: "llama.cpp (Local)", BaseURL: "http://127.0.0.1:8080/v1", API: "openai-compatible"},
+}
+
+func (s *Server) handleDetectLocal(w http.ResponseWriter, r *http.Request) {
+	type detectedRuntime struct {
+		ID      string   `json:"id"`
+		Name    string   `json:"name"`
+		BaseURL string   `json:"baseUrl"`
+		API     string   `json:"api"`
+		Models  []string `json:"models"`
+	}
+	client := &http.Client{Timeout: 450 * time.Millisecond}
+	found := make([]detectedRuntime, 0)
+	for _, cand := range defaultLocalRuntimes {
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, cand.BaseURL+"/models", nil)
+		if err != nil {
+			continue
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			continue
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+		resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			continue
+		}
+		var parsed struct {
+			Data []struct {
+				ID string `json:"id"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(body, &parsed) != nil {
+			continue
+		}
+		models := make([]string, 0, len(parsed.Data))
+		for _, m := range parsed.Data {
+			if id := strings.TrimSpace(m.ID); id != "" {
+				models = append(models, id)
+			}
+		}
+		found = append(found, detectedRuntime{
+			ID:      cand.ID,
+			Name:    cand.Name,
+			BaseURL: cand.BaseURL,
+			API:     cand.API,
+			Models:  models,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"runtimes": found,
+	})
+}
+
+func (s *Server) handleChatGPTAccounts(w http.ResponseWriter, _ *http.Request) {
+	accounts, err := s.siwc.List()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"accounts": accounts,
+	})
+}
+
+// handleChatGPTSignIn starts the OAuth flow in the background and returns
+// immediately; clients poll /api/v1/chatgpt/signin/status for progress. Holding
+// the HTTP request open for the full browser wait broke behind the sidecar
+// proxy's 180s timeout while the flow itself allows 10 minutes.
+func (s *Server) handleChatGPTSignIn(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		AccountID string `json:"accountId"`
+		Reconsent bool   `json:"reconsent"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body)
+	st, err := s.siwc.BeginSignIn(strings.TrimSpace(body.AccountID), body.Reconsent, nil)
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": err.Error(), "status": s.siwc.SignInStatus()})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "status": st})
+}
+
+func (s *Server) handleChatGPTSignInStatus(w http.ResponseWriter, _ *http.Request) {
+	st := s.siwc.SignInStatus()
+	resp := map[string]any{"ok": true, "status": st}
+	if st.Status == "success" {
+		accounts, _ := s.siwc.List()
+		resp["account"] = st.Account
+		resp["accounts"] = accounts
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleChatGPTCancel(w http.ResponseWriter, _ *http.Request) {
+	cancelled := s.siwc.CancelSignIn()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cancelled": cancelled})
+}
+
+func (s *Server) handleChatGPTActivate(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		AccountID string `json:"accountId"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil || strings.TrimSpace(body.AccountID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "accountId is required"})
+		return
+	}
+	accounts, err := s.siwc.Activate(strings.TrimSpace(body.AccountID))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "accounts": accounts})
+}
+
+func (s *Server) handleChatGPTRemove(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		AccountID string `json:"accountId"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil || strings.TrimSpace(body.AccountID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "accountId is required"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	accounts, err := s.siwc.Remove(ctx, strings.TrimSpace(body.AccountID))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "accounts": accounts})
+}
+
+func (s *Server) handleChatGPTModels(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		AccountID string `json:"accountId"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body)
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+
+	tok, acc, err := s.siwc.AccessToken(ctx, strings.TrimSpace(body.AccountID))
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(s.siwc.ResourceURL(), "/")+"/models", nil)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+tok)
+
+	client := s.noRedirectClient()
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if resp.StatusCode >= 400 {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": auth.FormatSIWCError(resp.StatusCode, raw).Error()})
+		return
+	}
+
+	var parsed struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "invalid /models JSON from OpenAI"})
+		return
+	}
+	models := make([]map[string]string, 0, len(parsed.Data))
+	for _, m := range parsed.Data {
+		id := strings.TrimSpace(m.ID)
+		low := strings.ToLower(id)
+		if id == "" {
+			continue
+		}
+		if strings.HasPrefix(low, "gpt-") || strings.HasPrefix(low, "o3") || strings.HasPrefix(low, "o4") || strings.Contains(low, "codex") {
+			models = append(models, map[string]string{"id": id, "name": id})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"account": acc,
+		"models":  models,
 	})
 }
 

@@ -13,20 +13,20 @@ const responsesSignaturePrefix = "agy-openai-reasoning-v1:"
 
 // ResponsesRequest models an OpenAI Responses API (/v1/responses) request.
 type ResponsesRequest struct {
-	Model             string               `json:"model"`
-	Instructions      string               `json:"instructions,omitempty"`
-	Input             []any                `json:"input"`
-	Tools             []ResponsesTool      `json:"tools,omitempty"`
-	ToolChoice        any                  `json:"tool_choice,omitempty"`
-	ParallelToolCalls *bool                `json:"parallel_tool_calls,omitempty"`
-	Reasoning         *ResponsesReasoning  `json:"reasoning,omitempty"`
-	Include           []string             `json:"include,omitempty"`
-	Store             *bool                `json:"store,omitempty"`
-	Stream            bool                 `json:"stream"`
-	MaxOutputTokens   int                  `json:"max_output_tokens,omitempty"`
-	Temperature       *float64             `json:"temperature,omitempty"`
-	TopP              *float64             `json:"top_p,omitempty"`
-	PromptCacheKey    string               `json:"prompt_cache_key,omitempty"`
+	Model             string              `json:"model"`
+	Instructions      string              `json:"instructions,omitempty"`
+	Input             []any               `json:"input"`
+	Tools             []ResponsesTool     `json:"tools,omitempty"`
+	ToolChoice        any                 `json:"tool_choice,omitempty"`
+	ParallelToolCalls *bool               `json:"parallel_tool_calls,omitempty"`
+	Reasoning         *ResponsesReasoning `json:"reasoning,omitempty"`
+	Include           []string            `json:"include,omitempty"`
+	Store             *bool               `json:"store,omitempty"`
+	Stream            bool                `json:"stream"`
+	MaxOutputTokens   int                 `json:"max_output_tokens,omitempty"`
+	Temperature       *float64            `json:"temperature,omitempty"`
+	TopP              *float64            `json:"top_p,omitempty"`
+	PromptCacheKey    string              `json:"prompt_cache_key,omitempty"`
 }
 
 type ResponsesReasoning struct {
@@ -67,13 +67,13 @@ type ResponsesFunctionOutputItem struct {
 }
 
 type ResponsesObject struct {
-	ID                string                    `json:"id"`
-	Model             string                    `json:"model"`
-	Status            string                    `json:"status"`
-	IncompleteDetails *ResponsesIncompleteInfo  `json:"incomplete_details,omitempty"`
-	Error             *ResponsesErrorInfo       `json:"error,omitempty"`
-	Output            []json.RawMessage         `json:"output"`
-	Usage             *ResponsesUsage           `json:"usage,omitempty"`
+	ID                string                   `json:"id"`
+	Model             string                   `json:"model"`
+	Status            string                   `json:"status"`
+	IncompleteDetails *ResponsesIncompleteInfo `json:"incomplete_details,omitempty"`
+	Error             *ResponsesErrorInfo      `json:"error,omitempty"`
+	Output            []json.RawMessage        `json:"output"`
+	Usage             *ResponsesUsage          `json:"usage,omitempty"`
 }
 
 type ResponsesIncompleteInfo struct {
@@ -120,9 +120,9 @@ type ResponsesOutputTokensDetail struct {
 }
 
 type ResponsesStreamEvent struct {
-	Type     string           `json:"type"`
-	Delta    string           `json:"delta,omitempty"`
-	Response *ResponsesObject `json:"response,omitempty"`
+	Type     string              `json:"type"`
+	Delta    string              `json:"delta,omitempty"`
+	Response *ResponsesObject    `json:"response,omitempty"`
 	Error    *ResponsesErrorInfo `json:"error,omitempty"`
 }
 

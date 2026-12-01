@@ -432,3 +432,114 @@ func TestDiscoverModelsDraftProbeAndSyncSave(t *testing.T) {
 		t.Fatalf("expected ok=true synced=true, got %+v", saveOut)
 	}
 }
+
+func TestTestToolsAndDetectLocalAndResponsesProxy(t *testing.T) {
+	mockAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/responses" {
+			_, _ = io.WriteString(w, `{"id":"resp_1","status":"completed","output":[{"type":"function_call","call_id":"call_1","name":"ping_check","arguments":"{\"message\":\"ok\"}"}],"usage":{"input_tokens":12,"output_tokens":6}}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockAPI.Close()
+
+	dir := t.TempDir()
+	store, err := config.NewStore(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	cfg := store.Get()
+	cfg.Providers = []config.ProviderConfig{{
+		ID:       "openai-resp",
+		Name:     "OpenAI Responses",
+		Enabled:  true,
+		API:      "openai-responses",
+		BaseURL:  mockAPI.URL + "/v1",
+		AuthType: "bearer",
+		APIKey:   config.NewSecret("sk-resp-test"),
+		Models: []config.ModelConfig{{
+			ID: "gpt-5.4", Alias: "gpt-5.4", Name: "GPT 5.4", Enabled: true, SupportsTools: true,
+		}},
+	}}
+	if err := store.Save(cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	srv := New(store, telemetry.NewStore(filepath.Join(dir, "data")))
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Test tools probe on openai-responses provider
+	ttRes, err := http.Post(ts.URL+"/api/v1/providers/test-tools", "application/json", strings.NewReader(`{
+		"providerId":"openai-resp",
+		"modelId":"gpt-5.4"
+	}`))
+	if err != nil {
+		t.Fatalf("test-tools: %v", err)
+	}
+	var ttOut struct {
+		OK         bool   `json:"ok"`
+		ToolCalled bool   `json:"toolCalled"`
+		ToolName   string `json:"toolName"`
+	}
+	_ = json.NewDecoder(ttRes.Body).Decode(&ttOut)
+	ttRes.Body.Close()
+	if !ttOut.OK || !ttOut.ToolCalled || ttOut.ToolName != "ping_check" {
+		t.Fatalf("expected tool probe OK with ping_check, got %+v", ttOut)
+	}
+
+	// 2. Detect local returns 200 OK JSON
+	dlRes, err := http.Get(ts.URL + "/api/v1/providers/detect-local")
+	if err != nil {
+		t.Fatalf("detect-local: %v", err)
+	}
+	dlRes.Body.Close()
+	if dlRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 from detect-local, got %d", dlRes.StatusCode)
+	}
+
+	// 3. Gemini unary proxy dispatches openai-responses cleanly
+	gRes, err := http.Post(ts.URL+"/v1beta/models/gpt-5.4:generateContent", "application/json", strings.NewReader(`{
+		"contents":[{"role":"user","parts":[{"text":"Ping"}]}]
+	}`))
+	if err != nil {
+		t.Fatalf("responses proxy: %v", err)
+	}
+	defer gRes.Body.Close()
+	if gRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 from responses proxy, got %d", gRes.StatusCode)
+	}
+}
+
+func TestURLBuildersAndGeminiPathParsing(t *testing.T) {
+	// Fireworks-style model IDs containing "models/" must parse intact
+	m, act, ok := parseGeminiActionPath("/v1beta/models/accounts/fireworks/models/deepseek-v3:streamGenerateContent")
+	if !ok || m != "accounts/fireworks/models/deepseek-v3" || act != "streamGenerateContent" {
+		t.Fatalf("parseGeminiActionPath fireworks = (%q, %q, %v)", m, act, ok)
+	}
+	m, act, ok = parseGeminiActionPath("/models/prefix/v1beta/models/accounts/fireworks/models/deepseek-v3:generateContent")
+	if !ok || m != "accounts/fireworks/models/deepseek-v3" || act != "generateContent" {
+		t.Fatalf("parseGeminiActionPath prefixed fireworks = (%q, %q, %v)", m, act, ok)
+	}
+
+	// Presets with non-/v1 API paths (Google AI Studio /v1beta/openai, Z.ai /api/paas/v4)
+	cases := []struct {
+		base       string
+		wantChat   string
+		wantModels string
+	}{
+		{"https://generativelanguage.googleapis.com/v1beta/openai", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "https://generativelanguage.googleapis.com/v1beta/openai/models"},
+		{"https://api.z.ai/api/paas/v4", "https://api.z.ai/api/paas/v4/chat/completions", "https://api.z.ai/api/paas/v4/models"},
+		{"https://api.openai.com/v1", "https://api.openai.com/v1/chat/completions", "https://api.openai.com/v1/models"},
+		{"https://custom.example.com", "https://custom.example.com/v1/chat/completions", "https://custom.example.com/v1/models"},
+	}
+	for _, tc := range cases {
+		if got := buildOpenAIChatURL(tc.base); got != tc.wantChat {
+			t.Fatalf("buildOpenAIChatURL(%q) = %q, want %q", tc.base, got, tc.wantChat)
+		}
+		if got := buildModelsListURL(tc.base); got != tc.wantModels {
+			t.Fatalf("buildModelsListURL(%q) = %q, want %q", tc.base, got, tc.wantModels)
+		}
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"agy-byom/internal/auth"
 	"agy-byom/internal/config"
 	"agy-byom/internal/protocol"
 	"agy-byom/internal/router"
@@ -597,7 +598,8 @@ func (s *Server) executeResponsesTarget(
 	isStream bool,
 	wantSSE bool,
 ) (int, int64, protocol.UsageSnapshot, error) {
-	officialOpenAI := isOfficialOpenAIBase(target.Provider.BaseURL)
+	isSIWC := target.Provider.AuthType == "chatgpt-oauth"
+	officialOpenAI := isSIWC || isOfficialOpenAIBase(target.Provider.BaseURL)
 
 	// OpenAI's official /v1/responses endpoint streams reliably and returns
 	// full usage + encrypted reasoning on response.completed.
@@ -611,6 +613,7 @@ func (s *Server) executeResponsesTarget(
 			PromptCacheKey: derivePromptCacheKey(target.Provider.ID, target.Model.ID),
 		},
 		OfficialOpenAI: officialOpenAI,
+		Subscription:   isSIWC,
 	})
 	if err != nil {
 		return http.StatusBadRequest, 0, protocol.UsageSnapshot{}, err
@@ -622,12 +625,24 @@ func (s *Server) executeResponsesTarget(
 
 	prov := target.Provider
 	endpoint := buildOpenAIResponsesURL(prov.BaseURL)
-	if prov.AuthType == "" {
+	var siwcToken string
+	if isSIWC {
+		tok, _, terr := s.siwc.AccessToken(ctx, prov.AccountID)
+		if terr != nil {
+			return http.StatusUnauthorized, 0, protocol.UsageSnapshot{}, terr
+		}
+		siwcToken = tok
+		prov.AuthType = "bearer"
+		prov.APIKey = config.NewSecret(tok)
+		// The resource URL embeds the version prefix already (…/v1).
+		endpoint = strings.TrimRight(s.siwc.ResourceURL(), "/") + "/responses"
+	} else if prov.AuthType == "" {
 		prov.AuthType = "bearer"
 	}
 
 	reqStart := time.Now()
 	retries := max(0, cfg.Guardrails.MaxRetries)
+	refreshedOn401 := false
 	var resp *http.Response
 	var reqErr error
 	for try := 0; ; try++ {
@@ -642,6 +657,22 @@ func (s *Server) executeResponsesTarget(
 		applyProviderAuth(httpReq, prov)
 
 		resp, reqErr = s.httpClient.Do(httpReq)
+		// A subscription token can be revoked server-side before its stated
+		// expiry: force one refresh-token exchange and retry a single time.
+		if reqErr == nil && resp.StatusCode == http.StatusUnauthorized && isSIWC && !refreshedOn401 {
+			refreshedOn401 = true
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			resp = nil
+			tok, _, terr := s.siwc.RefreshAccessToken(ctx, prov.AccountID, siwcToken)
+			if terr != nil {
+				return http.StatusUnauthorized, 0, protocol.UsageSnapshot{}, terr
+			}
+			siwcToken = tok
+			prov.APIKey = config.NewSecret(tok)
+			try-- // the auth retry does not consume an upstream retry slot
+			continue
+		}
 		if reqErr == nil && (resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests || try >= retries) {
 			break
 		}
@@ -663,6 +694,9 @@ func (s *Server) executeResponsesTarget(
 
 	if resp.StatusCode >= 400 {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		if isSIWC {
+			return resp.StatusCode, 0, protocol.UsageSnapshot{}, auth.FormatSIWCError(resp.StatusCode, errBody)
+		}
 		msg := strings.TrimSpace(string(errBody))
 		if len(msg) > 400 {
 			msg = msg[:400]

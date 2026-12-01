@@ -15,18 +15,21 @@
    - **Fallback & Half-Open Breaker**: orders fallback targets preferring closed breakers or a single half-open probe slot.
 4. **Protocol Translation (`internal/protocol/`)**:
    - **Anthropic Messages** (`translate_req.go`, `translate_resp.go`, `sanitize.go`):
-     - Normalizes JSON Schema from either `parameters` or `parametersJsonSchema`, strips `$schema`, and enforces top-level `type: "object"`.
+     - Normalizes JSON Schema from either `parameters` or `parametersJsonSchema` (including Gemini string-encoded integer keywords such as `minItems`/`maxLength`), strips `$schema`, and enforces top-level `type: "object"`.
      - Merges adjacent same-role turns, routes `FunctionResponse` to `role: "user"`, orders `thinking` blocks before `tool_use`, clamps `temperature` to `[0, 1]`, and ensures `budget_tokens < max_tokens`.
      - Runs `sanitizeToolPairs` and `neutralizeDegradedToolCalls` to strip/repair orphaned tool history caused by context compaction.
      - Places sliding `ephemeral` cache breakpoints within Anthropic's 4-breakpoint limit.
-   - **OpenAI-compatible** (`openai.go`):
-     - Translates unary and streaming `/v1/chat/completions`, `reasoning_effort`, enforces tool-call/result pairing (`sanitizeOpenAIMessages`), preserves explicit notices for non-image media/files, and emits streamed tool calls sorted by index.
+   - **OpenAI Chat Completions** (`openai.go`):
+     - Translates unary and streaming `/v1/chat/completions`, `reasoning_effort`, enforces tool-call/result pairing (`sanitizeOpenAIMessages`), preserves explicit notices for non-image media/files, reads both `prompt_tokens_details.cached_tokens` and DeepSeek `prompt_cache_hit_tokens`, and emits streamed tool calls sorted by index.
+   - **OpenAI Responses API & ChatGPT Subscription OAuth** (`responses.go`, `internal/auth/siwc.go`):
+     - Translates unary and streaming `/v1/responses` with `instructions`, `input` items, `reasoning.effort`, `prompt_cache_key`, and encrypted reasoning replay (`agy-openai-reasoning-v1:` in `thoughtSignature`).
+     - For `chatgpt-oauth` (`auth.openai.com` PKCE + OIDC/JWKS verification), routes system prompts into a leading `developer` message, omits unsupported `max_output_tokens`, and refreshes tokens automatically with `0600` persistence.
 
 ### B. CloudCode & AICode Interception (`internal/server/cloudcode.go`)
 
-- Only three metadata endpoints are augmented so Antigravity Desktop displays BYOM models alongside native models:
-  - `POST /v1internal:fetchAvailableModels` → `InjectBYOMModelsIntoCatalog`
-  - `POST /v1internal:listExperiments` → `InjectOrchestratorRolesIntoExperiments`
+- Only three metadata endpoints are augmented so Antigravity displays BYOM models alongside native models without binary patching:
+  - `POST /v1internal:fetchAvailableModels` → `InjectBYOMModelsIntoCatalog` (sets `recommended: true` and pads catalog `maxTokens` with Antigravity's 40K host output reserve)
+  - `POST /v1internal:listExperiments` → `InjectOrchestratorRolesIntoExperiments` (injects BYOM models into both `orchestrators` and `executors`, respecting per-model `roles` filters)
   - `GET /v1alpha:fetchConfig` (AICode Mendel) → `InjectOrchestratorRolesIntoAICodeConfig`
 - All other CloudCode/AICode traffic—including every prompt sent to native Google/Claude/GPT models—is forwarded unmodified via `handleUpstreamPassthrough` with the session's own OAuth headers.
 

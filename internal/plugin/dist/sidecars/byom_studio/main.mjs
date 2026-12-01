@@ -2,12 +2,12 @@ import { SidecarApp, Response } from 'sidecar_sdk';
 
 const GATEWAY = (process.env.AGY_BYOM_URL || 'http://127.0.0.1:24180').replace(/\/+$/, '');
 
-async function proxyGateway(path, opts = {}) {
+async function proxyGateway(path, opts = {}, timeoutMs = 20000) {
   try {
     const res = await fetch(`${GATEWAY}${path}`, {
       ...opts,
       headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const text = await res.text();
     let data;
@@ -580,16 +580,36 @@ const HTML = `<!DOCTYPE html>
       <div class="toolbar">
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;width:100%;">
           <select id="preset-select" style="flex:1;min-width:170px;">
-            <option value="openai">OpenAI-Compatible API (/v1/chat/completions)</option>
+            <option value="openai">OpenAI (Chat Completions)</option>
+            <option value="openai-responses">OpenAI (Responses API / GPT-5+)</option>
             <option value="anthropic">Anthropic Messages API (/v1/messages)</option>
             <option value="openrouter">OpenRouter (openrouter.ai/api/v1)</option>
             <option value="deepseek">DeepSeek (api.deepseek.com/v1)</option>
-            <option value="ollama">Local HTTP Server (Ollama / vLLM / llama.cpp)</option>
+            <option value="groq">Groq (api.groq.com/openai/v1)</option>
+            <option value="together">Together AI</option>
+            <option value="fireworks">Fireworks AI</option>
+            <option value="gemini">Google AI Studio</option>
+            <option value="qwen">Qwen / DashScope</option>
+            <option value="zai">Z.ai / GLM</option>
+            <option value="kimi">Moonshot / Kimi</option>
+            <option value="ollama">Ollama (Local :11434)</option>
+            <option value="lmstudio">LM Studio (Local :1234)</option>
           </select>
+          <button class="btn btn-sm" id="btn-detect-local">Detect local</button>
           <button class="btn btn-primary btn-sm" id="btn-add-provider">Add provider</button>
         </div>
       </div>
-      <div class="mut" style="margin-bottom:10px;">Configure any upstream endpoint, choose its API dialect, auth header mode, custom headers, and model capabilities in your 0600 vault.</div>
+      <div class="card" style="margin-bottom:10px;">
+        <div class="ch">
+          <span class="ch-title">ChatGPT Subscription (OAuth)</span>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;">
+            <button class="btn btn-sm" id="btn-chatgpt-signin">Sign in</button>
+            <button class="btn btn-primary btn-sm" id="btn-chatgpt-models">Add models</button>
+          </div>
+        </div>
+        <div id="chatgpt-accounts" class="mut">Checking ChatGPT accounts...</div>
+      </div>
+      <div class="mut" style="margin-bottom:10px;">Configure any upstream endpoint, choose its API dialect, auth mode, custom headers, and Orchestrator/Executor roles in your 0600 vault.</div>
       <div id="providers-list"></div>
     </section>
 
@@ -752,7 +772,8 @@ async function api(path, method = 'GET', body) {
     res = await window.sidecar.fetch(path, opts);
   } else {
     const tok = new URLSearchParams(location.search).get('token');
-    res = await fetch(path + (tok ? '?token=' + encodeURIComponent(tok) : ''), opts);
+    const sep = path.includes('?') ? '&' : '?';
+    res = await fetch(path + (tok ? sep + 'token=' + encodeURIComponent(tok) : ''), opts);
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok || data.offline) {
@@ -793,6 +814,7 @@ function renderAll() {
   renderFeed();
   renderSync();
   renderOnboardingAndStatus();
+  renderChatGPTAccounts();
   if (!state.dirty && state.config) {
     renderProviders();
     renderRoutingForm();
@@ -934,6 +956,7 @@ function renderProviders() {
         '</div>' +
         '<div style="display:flex;gap:5px;">' +
           '<button class="btn btn-sm p-probe">Probe</button>' +
+          '<button class="btn btn-sm p-test-tools">Test tools</button>' +
           '<button class="btn btn-sm p-add-m">Add model</button>' +
           '<button class="btn btn-sm p-toggle">' + (open ? 'Collapse' : 'Edit') + '</button>' +
           '<button class="btn btn-sm btn-danger p-del">Delete</button>' +
@@ -949,6 +972,7 @@ function renderProviders() {
               '<select class="p-api">' +
                 '<option value="anthropic-messages" ' + (p.api === 'anthropic-messages' ? 'selected' : '') + '>anthropic-messages (/v1/messages)</option>' +
                 '<option value="openai-compatible" ' + (p.api === 'openai-compatible' ? 'selected' : '') + '>openai-compatible (/v1/chat/completions)</option>' +
+                '<option value="openai-responses" ' + (p.api === 'openai-responses' ? 'selected' : '') + '>openai-responses (/v1/responses)</option>' +
               '</select>' +
             '</div>' +
             '<div class="field"><label>Auth header mode</label>' +
@@ -956,9 +980,10 @@ function renderProviders() {
                 '<option value="apiKey" ' + (p.auth === 'apiKey' ? 'selected' : '') + '>x-api-key</option>' +
                 '<option value="bearer" ' + (p.auth === 'bearer' ? 'selected' : '') + '>Authorization: Bearer</option>' +
                 '<option value="none" ' + (p.auth === 'none' ? 'selected' : '') + '>None (local)</option>' +
+                '<option value="chatgpt-oauth" ' + (p.auth === 'chatgpt-oauth' ? 'selected' : '') + '>ChatGPT Subscription (OAuth)</option>' +
               '</select>' +
             '</div>' +
-            '<div class="field"><label>API key (leave masked value to keep)</label><input type="password" class="p-key" value="' + esc(p.apiKey || '') + '" placeholder="Enter key..." autocomplete="off" /></div>' +
+            '<div class="field"><label>API key (leave masked value to keep)</label><input type="password" class="p-key" value="' + esc(p.apiKey || '') + '" placeholder="' + (p.auth === 'chatgpt-oauth' ? 'Managed by ChatGPT OAuth' : 'Enter key...') + '" autocomplete="off" /></div>' +
           '</div>' +
           '<div class="fetch-models-bar">' +
             '<span class="mut">Discover available models from upstream <code>/v1/models</code> or add manually below.</span>' +
@@ -999,6 +1024,8 @@ function renderProviders() {
                 '<label class="pill-chk"><input type="checkbox" class="m-in-img" ' + ((m.inputs || []).includes('image') ? 'checked' : '') + ' /> Image</label>' +
                 '<label class="pill-chk"><input type="checkbox" class="m-in-vid" ' + ((m.inputs || []).includes('video') ? 'checked' : '') + ' /> Video</label>' +
                 '<label class="pill-chk"><input type="checkbox" class="m-tools" ' + (m.supportsTools !== false ? 'checked' : '') + ' /> Tools</label>' +
+                '<label class="pill-chk"><input type="checkbox" class="m-role-orch" ' + (!m.roles?.length || m.roles.includes('orchestrator') ? 'checked' : '') + ' /> Orchestrator</label>' +
+                '<label class="pill-chk"><input type="checkbox" class="m-role-exec" ' + (!m.roles?.length || m.roles.includes('executor') ? 'checked' : '') + ' /> Executor</label>' +
               '</div>' +
             '</div>';
           }).join('') +
@@ -1008,6 +1035,25 @@ function renderProviders() {
   }).join('');
 
   bindProviderEvents();
+}
+
+function uniqueAlias(base, excludeProviderId = '', extraUsed = null) {
+  const clean = String(base || 'model').toLowerCase().replace(/[^a-z0-9._:-]/g, '-');
+  const used = new Set(extraUsed || []);
+  for (const p of state.config?.providers || []) {
+    if (excludeProviderId && p.id === excludeProviderId) continue;
+    for (const m of p.models || []) {
+      used.add((m.alias || m.id || '').toLowerCase());
+    }
+  }
+  let out = clean;
+  if (used.has(out)) {
+    let n = 2;
+    while (used.has(clean + '-' + n)) n++;
+    out = clean + '-' + n;
+  }
+  if (extraUsed) extraUsed.add(out);
+  return out;
 }
 
 function bindProviderEvents() {
@@ -1055,12 +1101,18 @@ function bindProviderEvents() {
         if (box.querySelector('.m-in-vid').checked) ins.push('video');
         m.inputs = ins.length ? ins : ['text'];
         m.supportsTools = box.querySelector('.m-tools').checked;
+        const rOrch = box.querySelector('.m-role-orch')?.checked ?? true;
+        const rExec = box.querySelector('.m-role-exec')?.checked ?? true;
+        if (rOrch && rExec) m.roles = [];
+        else if (rOrch) m.roles = ['orchestrator'];
+        else if (rExec) m.roles = ['executor'];
+        else m.roles = ['none'];
       });
       markDirty(true);
     };
 
     card.querySelectorAll('input, select').forEach((el) => el.addEventListener('change', syncProv));
-    card.querySelectorAll('input[type="text"], input[type="number"]').forEach((el) => el.addEventListener('input', syncProv));
+    card.querySelectorAll('input[type="text"], input[type="password"], input[type="number"]').forEach((el) => el.addEventListener('input', syncProv));
 
     const toggle = () => {
       const listLen = (state.config?.providers || []).length;
@@ -1075,11 +1127,18 @@ function bindProviderEvents() {
       const p = state.config.providers[pi];
       runProbe(p, p.models[0]?.id || '', e.currentTarget);
     };
-    card.querySelector('.p-fetch-models').onclick = (e) => {
+    card.querySelector('.p-test-tools').onclick = (e) => {
       syncProv();
       const p = state.config.providers[pi];
-      fetchModelsForProvider(pi, e.currentTarget);
+      runToolTest(p, p.models[0]?.id || '', e.currentTarget);
     };
+    const fetchBtn = card.querySelector('.p-fetch-models');
+    if (fetchBtn) {
+      fetchBtn.onclick = (e) => {
+        syncProv();
+        fetchModelsForProvider(pi, e.currentTarget);
+      };
+    }
     card.querySelector('.p-del').onclick = () => {
       state.config.providers.splice(pi, 1);
       markDirty(true);
@@ -1088,8 +1147,9 @@ function bindProviderEvents() {
     };
     card.querySelector('.p-add-m').onclick = () => {
       state.expanded[pi] = true;
+      const alias = uniqueAlias('new-model');
       state.config.providers[pi].models.push({
-        id: 'new-model', alias: 'new-model', name: 'New Model', enabled: true,
+        id: alias, alias, name: 'New Model', enabled: true,
         inputs: ['text'], reasoning: true,
         thinking: { mode: 'anthropic-adaptive', efforts: ['low', 'medium', 'high'], defaultLevel: 'high' },
         contextWindow: 200000, maxTokens: 32768, defaultMaxOut: 16384, supportsTools: true,
@@ -1252,11 +1312,12 @@ function renderSync() {
 }
 
 async function saveConfig() {
+  if (!state.config) return false;
   collectRoutingAndSync();
   const btn = $('#btn-save');
   btn.disabled = true;
   try {
-    const res = await api('/api/config?sync=1', 'PUT', state.config);
+    const res = await api('/api/config', 'PUT', state.config);
     state.config = res.config;
     markDirty(false);
     if (res.synced) {
@@ -1267,8 +1328,10 @@ async function saveConfig() {
       toast('Saved configuration.');
     }
     await loadAll(false);
+    return true;
   } catch (err) {
     toast('Save failed: ' + err.message, 'err');
+    return false;
   } finally {
     btn.disabled = false;
   }
@@ -1283,6 +1346,7 @@ async function runProbe(providerOrId, modelId, btn) {
         api: providerOrId.api,
         auth: providerOrId.auth,
         apiKey: providerOrId.apiKey,
+        accountId: providerOrId.accountId || '',
         customHeaders: providerOrId.customHeaders || {},
       }
     : { providerId: providerOrId, modelId: modelId || '' };
@@ -1302,6 +1366,109 @@ async function runProbe(providerOrId, modelId, btn) {
   }
 }
 
+async function runToolTest(providerOrId, modelId, btn) {
+  const payload = typeof providerOrId === 'object' && providerOrId !== null
+    ? {
+        providerId: providerOrId.id,
+        modelId: modelId || providerOrId.models?.[0]?.id || '',
+        baseUrl: providerOrId.baseUrl,
+        api: providerOrId.api,
+        auth: providerOrId.auth,
+        apiKey: providerOrId.apiKey,
+        accountId: providerOrId.accountId || '',
+        customHeaders: providerOrId.customHeaders || {},
+      }
+    : { providerId: providerOrId, modelId: modelId || '' };
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '...';
+  try {
+    const res = await api('/api/test-tools', 'POST', payload);
+    if (res.ok) toast(res.providerId + '/' + res.modelId + ' tools OK (' + res.latencyMs + 'ms)');
+    else toast('Tool test failed: ' + res.error, 'err');
+  } catch (err) {
+    toast('Tool test error: ' + err.message, 'err');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+
+function renderChatGPTAccounts() {
+  const el = $('#chatgpt-accounts');
+  if (!el) return;
+  const list = state.overview?.chatgptAccounts || [];
+  if (!list.length) {
+    el.innerHTML = 'No ChatGPT account signed in. Click <strong>Sign in</strong> to authorize in browser.';
+    return;
+  }
+  el.innerHTML = list.map((a) => '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 0;border-top:1px solid var(--bd);">' +
+    '<div><strong>' + esc(a.email || a.name || a.id) + '</strong> ' +
+    (a.active ? '<span class="badge b-ok">Active</span>' : '<span class="badge b-gray">Saved</span>') + ' ' +
+    '<span class="badge ' + (a.sharingEnabled ? 'b-amber' : 'b-warn') + '">' + (a.sharingEnabled ? 'Subscription ready' : esc(a.status)) + '</span></div>' +
+    '<div style="display:flex;gap:4px;">' +
+      (!a.active ? '<button class="btn btn-sm cgpt-use" data-id="' + esc(a.id) + '">Use</button>' : '') +
+      '<button class="btn btn-sm btn-danger cgpt-del" data-id="' + esc(a.id) + '">Sign out</button>' +
+    '</div></div>').join('');
+  el.querySelectorAll('.cgpt-use').forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await api('/api/chatgpt/activate', 'POST', { accountId: b.dataset.id });
+        toast('Switched ChatGPT account.');
+        loadAll(true);
+      } catch (err) { toast('Switch failed: ' + err.message, 'err'); }
+    };
+  });
+  el.querySelectorAll('.cgpt-del').forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await api('/api/chatgpt/remove', 'POST', { accountId: b.dataset.id });
+        toast('Removed ChatGPT account.');
+        loadAll(true);
+      } catch (err) { toast('Sign out failed: ' + err.message, 'err'); }
+    };
+  });
+}
+
+async function detectLocalRuntimes(btn) {
+  if (!state.config) { toast('Gateway offline — cannot scan yet.', 'err'); return; }
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Scanning...';
+  try {
+    const res = await api('/api/detect-local', 'GET');
+    const rts = res.runtimes || [];
+    if (!rts.length) { toast('No local runtimes found (Ollama/LM Studio/vLLM/llama.cpp).', 'err'); return; }
+    for (const rt of rts) {
+      if (!rt.models?.length) continue;
+      const batchUsed = new Set();
+      const models = rt.models.map((mid) => ({
+        id: mid, alias: uniqueAlias(mid, rt.id, batchUsed), name: mid, enabled: true,
+        inputs: ['text'], reasoning: false, thinking: { mode: 'off', efforts: ['low', 'medium', 'high'], defaultLevel: 'high' },
+        contextWindow: 128000, maxTokens: 16384, defaultMaxOut: 8192, supportsTools: true,
+      }));
+      const existing = state.config.providers.find((p) => p.id === rt.id);
+      if (existing) {
+        const have = new Set((existing.models || []).map((m) => m.id));
+        for (const m of models) if (!have.has(m.id)) existing.models.push(m);
+      } else {
+        state.config.providers.push({
+          id: rt.id, name: rt.name, enabled: true, api: rt.api, baseUrl: rt.baseUrl, auth: 'none', apiKey: '', source: 'local', models,
+        });
+      }
+    }
+    markDirty(true);
+    renderProviders();
+    renderRoutingForm();
+    toast('Detected ' + rts.length + ' local runtime(s). Click Save & Apply.');
+  } catch (err) {
+    toast('Detect failed: ' + err.message, 'err');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+
 async function fetchModelsForProvider(pi, btn) {
   const p = state.config.providers[pi];
   if (!p || !p.baseUrl) { toast('Enter a Base URL first.', 'err'); return; }
@@ -1315,20 +1482,22 @@ async function fetchModelsForProvider(pi, btn) {
       api: p.api,
       auth: p.auth,
       apiKey: p.apiKey,
+      accountId: p.accountId || '',
       customHeaders: p.customHeaders || {},
     });
     if (!res.ok) throw new Error(res.error || 'discovery failed');
     const discovered = res.models || [];
     if (!discovered.length) { toast('Upstream returned no models.', 'err'); return; }
     const existing = new Set((p.models || []).map((m) => m.id));
+    const isReasoning = p.api === 'anthropic-messages' || p.api === 'openai-responses';
     let added = 0;
     for (const dm of discovered) {
       if (existing.has(dm.id)) continue;
       existing.add(dm.id);
       p.models.push({
-        id: dm.id, alias: dm.id.toLowerCase(), name: dm.name || dm.id, enabled: true,
-        inputs: ['text'], reasoning: p.api === 'anthropic-messages',
-        thinking: { mode: p.api === 'anthropic-messages' ? 'anthropic-adaptive' : 'off', efforts: ['low', 'medium', 'high'], defaultLevel: 'high' },
+        id: dm.id, alias: uniqueAlias(dm.id), name: dm.name || dm.id, enabled: true,
+        inputs: ['text'], reasoning: isReasoning,
+        thinking: { mode: isReasoning ? 'anthropic-adaptive' : 'off', efforts: ['low', 'medium', 'high'], defaultLevel: 'high' },
         contextWindow: 200000, maxTokens: 32768, defaultMaxOut: 16384, supportsTools: true,
       });
       added++;
@@ -1336,6 +1505,7 @@ async function fetchModelsForProvider(pi, btn) {
     state.expanded[pi] = true;
     markDirty(true);
     renderProviders();
+    renderChatGPTAccounts();
     renderRoutingForm();
     toast('Fetched ' + discovered.length + ' models (' + added + ' added). Click Save & Apply to persist.');
   } catch (err) {
@@ -1394,18 +1564,28 @@ function addProviderPreset(kind) {
   const n = state.config.providers.length + 1;
   const presets = {
     anthropic: { id: 'anthropic-' + n, name: 'Anthropic ' + n, api: 'anthropic-messages', auth: 'apiKey', baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-4-5' },
-    openai: { id: 'openai-' + n, name: 'OpenAI-Compatible ' + n, api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1' },
+    openai: { id: 'openai-' + n, name: 'OpenAI ' + n, api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1' },
+    'openai-responses': { id: 'openai-resp-' + n, name: 'OpenAI Responses ' + n, api: 'openai-responses', auth: 'bearer', baseUrl: 'https://api.openai.com/v1', model: 'gpt-5.4' },
     openrouter: { id: 'openrouter-' + n, name: 'OpenRouter ' + n, api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://openrouter.ai/api/v1', model: 'anthropic/claude-sonnet-4.5' },
     deepseek: { id: 'deepseek-' + n, name: 'DeepSeek ' + n, api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
-    ollama: { id: 'local-' + n, name: 'Local HTTP ' + n, api: 'openai-compatible', auth: 'none', baseUrl: 'http://127.0.0.1:11434/v1', model: 'llama3.3' },
+    groq: { id: 'groq-' + n, name: 'Groq ' + n, api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile' },
+    together: { id: 'together-' + n, name: 'Together AI ' + n, api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://api.together.xyz/v1', model: 'meta-llama/Llama-3.3-70B-Instruct-Turbo' },
+    fireworks: { id: 'fireworks-' + n, name: 'Fireworks AI ' + n, api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://api.fireworks.ai/inference/v1', model: 'accounts/fireworks/models/deepseek-v3' },
+    gemini: { id: 'gemini-api-' + n, name: 'Google AI Studio ' + n, api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-pro' },
+    qwen: { id: 'qwen-' + n, name: 'Qwen / DashScope ' + n, api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1', model: 'qwen-max' },
+    zai: { id: 'zai-' + n, name: 'Z.ai / GLM ' + n, api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://api.z.ai/api/paas/v4', model: 'glm-5.3' },
+    kimi: { id: 'kimi-' + n, name: 'Moonshot / Kimi ' + n, api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://api.moonshot.ai/v1', model: 'kimi-k2.5' },
+    ollama: { id: 'ollama-' + n, name: 'Ollama (Local) ' + n, api: 'openai-compatible', auth: 'none', baseUrl: 'http://127.0.0.1:11434/v1', model: 'llama3.3' },
+    lmstudio: { id: 'lmstudio-' + n, name: 'LM Studio (Local) ' + n, api: 'openai-compatible', auth: 'none', baseUrl: 'http://127.0.0.1:1234/v1', model: 'local-model' },
   };
   const p = presets[kind] || presets.openai;
   const idx = state.config.providers.length;
+  const isReasoning = p.api === 'anthropic-messages' || p.api === 'openai-responses';
   state.config.providers.push({
-    id: p.id, name: p.name, enabled: true, api: p.api, baseUrl: p.baseUrl, auth: p.auth, apiKey: '', source: 'manual',
+    id: p.id, name: p.name, enabled: true, api: p.api, baseUrl: p.baseUrl, auth: p.auth, apiKey: '', source: p.auth === 'none' ? 'local' : 'manual',
     models: [{
-      id: p.model, alias: p.model.toLowerCase().replace(/[^a-z0-9._-]/g, '-'), name: p.model, enabled: true, inputs: ['text'],
-      reasoning: p.api === 'anthropic-messages', thinking: { mode: p.api === 'anthropic-messages' ? 'anthropic-adaptive' : 'off', efforts: ['low', 'medium', 'high'], defaultLevel: 'high' },
+      id: p.model, alias: uniqueAlias(p.model), name: p.model, enabled: true, inputs: ['text'],
+      reasoning: isReasoning, thinking: { mode: isReasoning ? 'anthropic-adaptive' : 'off', efforts: ['low', 'medium', 'high'], defaultLevel: 'high' },
       contextWindow: 200000, maxTokens: 32768, defaultMaxOut: 16384, supportsTools: true,
     }],
   });
@@ -1449,6 +1629,69 @@ function init() {
   $('#btn-refresh').onclick = () => loadAll(true);
   $('#btn-save').onclick = saveConfig;
   $('#btn-add-provider').onclick = () => addProviderPreset($('#preset-select').value);
+  $('#btn-detect-local').onclick = (e) => detectLocalRuntimes(e.currentTarget);
+  $('#btn-chatgpt-signin').onclick = async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Browser...';
+    try {
+      // Async flow: gateway returns immediately; poll status until the browser
+      // callback completes (up to the gateway's 10-minute sign-in window).
+      // The sidecar api() helper throws on non-2xx, so an "already in progress"
+      // conflict surfaces as an exception — fall through to polling either way.
+      try {
+        await api('/api/chatgpt/signin', 'POST', {});
+      } catch (startErr) {
+        if (!/already in progress/i.test(String(startErr.message || startErr))) throw startErr;
+        toast('ChatGPT sign-in already in progress — waiting for browser...');
+      }
+      const deadline = Date.now() + 610000;
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 1500));
+        const st = (await api('/api/chatgpt/signin/status', 'GET')).status || {};
+        if (st.status === 'success') {
+          toast('Signed in: ' + (st.account?.email || st.account?.id));
+          loadAll(true);
+          break;
+        }
+        if (st.status === 'error' || st.status === 'cancelled') throw new Error(st.error || 'Sign-in ' + st.status);
+        if (st.status === 'idle') throw new Error('Sign-in flow is no longer running');
+        if (Date.now() > deadline) throw new Error('Sign-in timed out — please try again');
+      }
+    } catch (err) { toast('ChatGPT sign-in failed: ' + err.message, 'err'); }
+    finally { btn.disabled = false; btn.textContent = 'Sign in'; }
+  };
+  $('#btn-chatgpt-models').onclick = async (e) => {
+    if (!state.config) { toast('Gateway offline — cannot add models yet.', 'err'); return; }
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Fetching...';
+    try {
+      const res = await api('/api/chatgpt/models', 'POST', {});
+      if (!res.ok) throw new Error(res.error || 'Failed to fetch models');
+      const list = res.models || [];
+      if (!list.length) { toast('No subscription models returned.', 'err'); return; }
+      const batchUsed = new Set();
+      const models = list.map((m) => ({
+        id: m.id, alias: uniqueAlias(m.id, 'chatgpt-sub', batchUsed), name: m.name || m.id, enabled: true,
+        inputs: ['text', 'image'], reasoning: true,
+        thinking: { mode: 'anthropic-adaptive', efforts: ['low', 'medium', 'high', 'xhigh'], defaultLevel: 'high' },
+        contextWindow: 400000, maxTokens: 128000, defaultMaxOut: 16384, supportsTools: true,
+      }));
+      const idx = state.config.providers.findIndex((p) => p.id === 'chatgpt-sub');
+      const prov = {
+        id: 'chatgpt-sub', name: 'ChatGPT Subscription', enabled: true, api: 'openai-responses',
+        baseUrl: 'https://api.openai.com/v1', auth: 'chatgpt-oauth', accountId: res.account?.id || '', source: 'chatgpt', models,
+      };
+      if (idx >= 0) state.config.providers[idx] = prov;
+      else state.config.providers.push(prov);
+      markDirty(true);
+      renderProviders();
+      renderRoutingForm();
+      toast('Added ' + models.length + ' ChatGPT subscription model(s). Click Save & Apply.');
+    } catch (err) { toast('ChatGPT models failed: ' + err.message, 'err'); }
+    finally { btn.disabled = false; btn.textContent = 'Add models'; }
+  };
   $('#btn-onboard-action').onclick = async () => {
     const provs = state.config?.providers || [];
     if (!provs.length) {
@@ -1462,7 +1705,7 @@ function init() {
   };
   $('#btn-status-sync').onclick = async () => {
     try {
-      if (state.dirty) await saveConfig();
+      if (state.dirty && !(await saveConfig())) return;
       await api('/api/antigravity/sync', 'POST', { action: 'apply' });
       toast('Applied Antigravity integration.');
       loadAll(true);
@@ -1478,7 +1721,7 @@ function init() {
   };
   $('#btn-agy-apply').onclick = async () => {
     try {
-      if (state.dirty) await saveConfig();
+      if (state.dirty && !(await saveConfig())) return;
       await api('/api/antigravity/sync', 'POST', { action: 'apply' });
       toast('Enabled Antigravity integration.');
       loadAll(true);
@@ -1514,12 +1757,35 @@ app.page('/', () => new Response(HTML, { contentType: 'text/html; charset=utf-8'
 
 app.api('/api/overview', () => proxyGateway('/api/v1/overview'), 'GET');
 app.api('/api/config', () => proxyGateway('/api/v1/config'), 'GET');
-app.api('/api/config', (data) => proxyGateway('/api/v1/config', { method: 'PUT', body: JSON.stringify(data || {}) }), 'PUT');
+app.api('/api/config', (data) => proxyGateway('/api/v1/config?sync=1', { method: 'PUT', body: JSON.stringify(data || {}) }), 'PUT');
 app.api('/api/test', (data) => proxyGateway('/api/v1/providers/test', {
   method: 'POST',
   body: JSON.stringify(data || {}),
-}), 'POST');
+}, 25000), 'POST');
+app.api('/api/test-tools', (data) => proxyGateway('/api/v1/providers/test-tools', {
+  method: 'POST',
+  body: JSON.stringify(data || {}),
+}, 30000), 'POST');
 app.api('/api/models', (data) => proxyGateway('/api/v1/providers/models', {
+  method: 'POST',
+  body: JSON.stringify(data || {}),
+}), 'POST');
+app.api('/api/detect-local', () => proxyGateway('/api/v1/providers/detect-local'), 'GET');
+app.api('/api/chatgpt/accounts', () => proxyGateway('/api/v1/chatgpt/accounts'), 'GET');
+app.api('/api/chatgpt/signin', (data) => proxyGateway('/api/v1/chatgpt/signin', {
+  method: 'POST',
+  body: JSON.stringify(data || {}),
+}, 30000), 'POST');
+app.api('/api/chatgpt/signin/status', () => proxyGateway('/api/v1/chatgpt/signin/status'), 'GET');
+app.api('/api/chatgpt/activate', (data) => proxyGateway('/api/v1/chatgpt/activate', {
+  method: 'POST',
+  body: JSON.stringify(data || {}),
+}), 'POST');
+app.api('/api/chatgpt/remove', (data) => proxyGateway('/api/v1/chatgpt/remove', {
+  method: 'POST',
+  body: JSON.stringify(data || {}),
+}), 'POST');
+app.api('/api/chatgpt/models', (data) => proxyGateway('/api/v1/chatgpt/models', {
   method: 'POST',
   body: JSON.stringify(data || {}),
 }), 'POST');

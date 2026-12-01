@@ -17,13 +17,14 @@ import (
 	"time"
 
 	"agy-byom/internal/antigravity"
+	"agy-byom/internal/auth"
 	"agy-byom/internal/config"
 	byomplugin "agy-byom/internal/plugin"
 	"agy-byom/internal/server"
 	"agy-byom/internal/telemetry"
 )
 
-const version = "1.0.1"
+const version = "1.2.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -38,7 +39,16 @@ func main() {
 	switch cmd {
 	case "serve":
 		err = cmdServe(args)
+	case "add-provider":
+		err = cmdAddProvider(args)
+	case "detect-local":
+		err = cmdDetectLocal(args)
+	case "test-tools":
+		err = cmdTestTools(args)
+	case "chatgpt":
+		err = cmdChatGPT(args)
 	case "sync-omp", "init":
+		// Kept as an unlisted legacy migration alias only.
 		err = cmdSyncOMP(args)
 	case "sync-antigravity":
 		err = cmdSyncAntigravity(args)
@@ -75,20 +85,22 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Printf(`agy-byom v%s — Secure, Cross-Platform Local BYOM Gateway & Studio for Antigravity
+	fmt.Printf(`agy-byom v%s — Local BYOM / BYOK Gateway & Studio for Google Antigravity
 
 Usage:
-  agy-byom serve [--port 24180] [--config path]    Start loopback gateway + Web UI dashboard
-  agy-byom agy [--model byom/fast] [agy args...]   Launch an isolated agy CLI session routed via agy-byom (keeps Google OAuth untouched)
-  agy-byom sync-omp [--omp-path path]              Import/update providers & models from OMP models.yml
-  agy-byom sync-antigravity [--remove]             Safely patch/remove customModelsConfig in Antigravity settings.json
-  agy-byom status                                  Show live gateway status & metrics
-  agy-byom doctor                                  Verify vault security, Antigravity sync & live upstreams
-  agy-byom install [--sync]                        Install background service (systemd / launchd / Windows)
-  agy-byom install-plugin [--source ./plugin]      Install Antigravity plugin (Sidecar UI, MCP, Rules, Skill)
-  agy-byom uninstall [--keep-settings] [--purge]   Remove service (--purge also deletes vault, metrics & plugin)
-  agy-byom mcp                                     Run stdio MCP telemetry server for Antigravity
-  agy-byom hook <session-start|pre-tool-use>       Run Antigravity lifecycle hooks
+  agy-byom serve [--port 24180] [--config path]      Start loopback gateway + Web UI dashboard
+  agy-byom add-provider [flags]                      Add or update a provider & model (great for scripts/agents)
+  agy-byom detect-local [--add] [--sync] [--json]    Detect local Ollama / LM Studio / vLLM / llama.cpp runtimes
+  agy-byom test-tools --provider <id> [--model id]   Verify tool-calling compatibility for a provider model
+  agy-byom chatgpt <login|status|models|use|logout>  Manage ChatGPT subscription sign-in & models
+  agy-byom agy [--model <alias>] [agy args...]       Launch an isolated agy CLI session routed via agy-byom
+  agy-byom sync-antigravity [--remove]               Sync custom models into Antigravity (App 2.0 / IDE / CLI)
+  agy-byom status                                    Show live gateway status & metrics (JSON)
+  agy-byom doctor [--json]                           Verify vault security, Antigravity sync & live upstreams
+  agy-byom install [--sync]                          Install background service (systemd / launchd / Windows)
+  agy-byom install-plugin [--source ./plugin]        Install BYOM Studio plugin (Sidecar UI, MCP, Rules, Skill)
+  agy-byom uninstall [--keep-settings] [--purge]     Remove service (--purge also deletes vault, metrics & plugin)
+  agy-byom mcp                                       Run stdio MCP telemetry server for Antigravity
 `, version)
 }
 
@@ -101,20 +113,6 @@ func cmdServe(args []string) error {
 	store, err := config.NewStore(*cfgPath)
 	if err != nil {
 		return err
-	}
-
-	// First-run convenience: auto-import OMP models.yml if config vault does not exist yet
-	if !store.Exists() {
-		if imported, ierr := config.ImportOMPFile(""); ierr == nil && len(imported) > 0 {
-			cfg := store.Get()
-			if *portFlag > 0 {
-				cfg.Server.Port = *portFlag
-			}
-			added, _, total := config.MergeOMPIntoConfig(&cfg, imported)
-			if serr := store.Save(cfg); serr == nil {
-				fmt.Printf("[agy-byom] Initialized vault (%s) from OMP: %d providers, %d models\n", store.Path(), added, total)
-			}
-		}
 	}
 
 	cfg := store.Get()
@@ -262,6 +260,7 @@ func cmdStatus(args []string) error {
 func cmdDoctor(args []string) error {
 	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "Path to config.json vault")
+	jsonOut := fs.Bool("json", false, "Emit machine-readable JSON diagnostics")
 	_ = fs.Parse(args)
 
 	store, err := config.NewStore(*cfgPath)
@@ -270,61 +269,90 @@ func cmdDoctor(args []string) error {
 	}
 	cfg := store.Get()
 	base := antigravity.EndpointBase(cfg)
-
-	fmt.Println("agy-byom Doctor Diagnostics")
-	fmt.Println("===========================")
-	fmt.Printf("[Config Vault] %s (exists=%v, providers=%d)\n", store.Path(), store.Exists(), len(cfg.Providers))
-	if err := config.ValidateConfig(&cfg); err != nil {
-		fmt.Printf("  ✗ Validation error: %v\n", err)
-	} else {
-		fmt.Println("  ✓ Security & SSRF validation passed")
-	}
-
-	ompPath := config.DefaultOMPModelsPath()
-	if _, err := os.Stat(ompPath); err == nil {
-		fmt.Printf("[OMP Source]   ✓ Found %s\n", ompPath)
-	} else {
-		fmt.Printf("[OMP Source]   - Not found at %s\n", ompPath)
-	}
-
+	valErr := config.ValidateConfig(&cfg)
 	st := antigravity.GetSyncStatus(cfg)
-	fmt.Printf("[Antigravity]  %s (inSync=%v, synced=%d, pending=%d)\n", st.SettingsPath, st.InSync, len(st.SyncedKeys), len(st.PendingKeys))
-	if st.IDE.Installed {
-		fmt.Printf("[Antigravity IDE] %s (inSync=%v)\n", st.IDE.SettingsPath, st.IDE.InSync)
-		if st.IDE.Note != "" {
-			fmt.Printf("  ! %s\n", st.IDE.Note)
-		}
-	} else {
-		fmt.Println("[Antigravity IDE] - Not detected (CLI/App integration only)")
-	}
+
+	siwc := auth.NewSIWCManager(auth.DefaultChatGPTAccountsPath(filepath.Dir(store.Path())), nil)
+	chatgptAccounts, _ := siwc.List()
 
 	client := &http.Client{Timeout: 3 * time.Second}
+	gatewayOnline := false
 	if resp, err := client.Get(base + "/healthz"); err == nil {
 		resp.Body.Close()
-		fmt.Printf("[Gateway]      ✓ Running at %s (Web UI: %s/ui/)\n", base, base)
-		// Run live upstream probe via gateway if providers exist
+		gatewayOnline = true
+	}
+
+	var probes []map[string]any
+	if gatewayOnline {
 		for _, p := range cfg.Providers {
 			if !p.Enabled || len(p.Models) == 0 {
 				continue
 			}
 			payload := fmt.Sprintf(`{"providerId":%q,"modelId":%q}`, p.ID, p.Models[0].ID)
-			tClient := &http.Client{Timeout: 20 * time.Second}
+			tClient := &http.Client{Timeout: 25 * time.Second}
 			tResp, terr := tClient.Post(base+"/api/v1/providers/test", "application/json", strings.NewReader(payload))
 			if terr != nil {
-				fmt.Printf("  ✗ Probe %s/%s failed: %v\n", p.ID, p.Models[0].ID, terr)
+				probes = append(probes, map[string]any{"providerId": p.ID, "modelId": p.Models[0].ID, "ok": false, "error": terr.Error()})
 				continue
 			}
 			var res map[string]any
 			_ = json.NewDecoder(tResp.Body).Decode(&res)
 			tResp.Body.Close()
+			probes = append(probes, res)
+		}
+	}
+
+	if *jsonOut {
+		out := map[string]any{
+			"version":         version,
+			"configPath":      store.Path(),
+			"configExists":    store.Exists(),
+			"providers":       len(cfg.Providers),
+			"validationOk":    valErr == nil,
+			"antigravity":     st,
+			"chatgptAccounts": chatgptAccounts,
+			"gatewayOnline":   gatewayOnline,
+			"endpoint":        base,
+			"probes":          probes,
+		}
+		if valErr != nil {
+			out["validationError"] = valErr.Error()
+		}
+		b, _ := json.MarshalIndent(out, "", "  ")
+		fmt.Println(string(b))
+		return nil
+	}
+
+	fmt.Println("agy-byom Doctor Diagnostics")
+	fmt.Println("===========================")
+	fmt.Printf("[Config Vault]     %s (exists=%v, providers=%d)\n", store.Path(), store.Exists(), len(cfg.Providers))
+	if valErr != nil {
+		fmt.Printf("  ✗ Validation error: %v\n", valErr)
+	} else {
+		fmt.Println("  ✓ Security & SSRF validation passed")
+	}
+	fmt.Printf("[ChatGPT OAuth]    %d account(s) saved\n", len(chatgptAccounts))
+	fmt.Printf("[Antigravity App]  %s (inSync=%v, synced=%d, pending=%d)\n", st.SettingsPath, st.InSync, len(st.SyncedKeys), len(st.PendingKeys))
+	if st.IDE.Installed {
+		fmt.Printf("[Antigravity IDE]  %s (inSync=%v)\n", st.IDE.SettingsPath, st.IDE.InSync)
+		if st.IDE.Note != "" {
+			fmt.Printf("  ! %s\n", st.IDE.Note)
+		}
+	} else {
+		fmt.Println("[Antigravity IDE]  - Not detected (App 2.0 / CLI integration only)")
+	}
+
+	if gatewayOnline {
+		fmt.Printf("[Gateway]          ✓ Running at %s (Web UI: %s/ui/)\n", base, base)
+		for _, res := range probes {
 			if ok, _ := res["ok"].(bool); ok {
-				fmt.Printf("  ✓ Probe %s/%s OK (%vms)\n", p.ID, p.Models[0].ID, res["latencyMs"])
+				fmt.Printf("  ✓ Probe %v/%v OK (%vms)\n", res["providerId"], res["modelId"], res["latencyMs"])
 			} else {
-				fmt.Printf("  ✗ Probe %s/%s FAILED: %v\n", p.ID, p.Models[0].ID, res["error"])
+				fmt.Printf("  ✗ Probe %v/%v FAILED: %v\n", res["providerId"], res["modelId"], res["error"])
 			}
 		}
 	} else {
-		fmt.Printf("[Gateway]      - Offline at %s (start with `agy-byom serve` or `agy-byom install`)\n", base)
+		fmt.Printf("[Gateway]          - Offline at %s (start with `agy-byom serve` or `agy-byom install`)\n", base)
 	}
 	return nil
 }
