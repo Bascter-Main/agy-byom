@@ -5,7 +5,9 @@
 # Downloads the latest release binary (no Go needed), installs the background
 # service + Antigravity integration and the BYOM Studio plugin.
 #
-# Env overrides: $env:AGY_BYOM_VERSION (pin a tag, default: latest)
+# Env overrides:
+#   $env:AGY_BYOM_VERSION         pin a tag (default: latest)
+#   $env:AGY_BYOM_SKIP_CHECKSUM=1 skip SHA-256 verification (NOT recommended)
 
 $ErrorActionPreference = "Stop"
 $Repo = "minhdevtry/agy-byom"
@@ -31,21 +33,46 @@ $Tmp = Join-Path $env:TEMP "agy-byom-download.exe"
 
 try {
     Invoke-WebRequest -Uri "$BaseUrl/$Asset" -OutFile $Tmp -UseBasicParsing
-    try {
-        $Sums = (Invoke-WebRequest -Uri "$BaseUrl/SHA256SUMS.txt" -UseBasicParsing).Content
-        $Line = ($Sums -split "`n") | Where-Object { $_ -match [regex]::Escape($Asset) } | Select-Object -First 1
-        if ($Line) {
-            $Expected = ($Line -split "\s+")[0].Trim().ToLower()
-            $Actual = (Get-FileHash $Tmp -Algorithm SHA256).Hash.ToLower()
-            if ($Actual -ne $Expected) { throw "Checksum mismatch for $Asset - aborting." }
-            Write-Host "Checksum verified"
+} catch {
+    Remove-Item -Force $Tmp -ErrorAction SilentlyContinue
+    throw "Could not download $Asset. If no release exists yet, clone the repo and run install.ps1 (requires Go 1.26+). Original error: $_"
+}
+
+# Verify SHA-256 checksum. Fail closed: a missing/unreadable SHA256SUMS.txt or
+# a missing entry for this asset aborts the install, unless the user explicitly
+# opts out with $env:AGY_BYOM_SKIP_CHECKSUM = "1".
+try {
+    if ($env:AGY_BYOM_SKIP_CHECKSUM -eq "1") {
+        Write-Warning "AGY_BYOM_SKIP_CHECKSUM=1 - skipping SHA-256 verification."
+        Write-Warning "The downloaded binary will be installed WITHOUT integrity checks."
+    } else {
+        try {
+            $Sums = (Invoke-WebRequest -Uri "$BaseUrl/SHA256SUMS.txt" -UseBasicParsing).Content
+        } catch {
+            throw "Could not download $BaseUrl/SHA256SUMS.txt - refusing to install an unverified binary. Set `$env:AGY_BYOM_SKIP_CHECKSUM = '1' to skip verification (not recommended). Original error: $_"
         }
-    } catch [System.Net.WebException] { }
+        # Match the exact asset name in field 2 (same semantics as get.sh).
+        $Line = ($Sums -split "`n") |
+            ForEach-Object { $_.Trim() } |
+            Where-Object {
+                $Fields = $_ -split "\s+", 2
+                if ($Fields.Count -lt 2) { return $false }
+                $Name = $Fields[1].TrimStart("*").Trim()
+                ($Name -eq $Asset) -or ($Name -eq "*$Asset")
+            } | Select-Object -First 1
+        if (-not $Line) {
+            throw "No checksum entry for $Asset in SHA256SUMS.txt - refusing to install an unverified binary. Set `$env:AGY_BYOM_SKIP_CHECKSUM = '1' to skip verification (not recommended)."
+        }
+        $Expected = ($Line -split "\s+")[0].Trim().ToLower()
+        $Actual = (Get-FileHash $Tmp -Algorithm SHA256).Hash.ToLower()
+        if ($Actual -ne $Expected) { throw "Checksum mismatch for $Asset - aborting." }
+        Write-Host "Checksum verified"
+    }
     Move-Item -Force $Tmp $BinPath
     Write-Host "Downloaded release binary: $BinPath"
 } catch {
     Remove-Item -Force $Tmp -ErrorAction SilentlyContinue
-    throw "Could not download $Asset. If no release exists yet, clone the repo and run install.ps1 (requires Go 1.26+). Original error: $_"
+    throw
 }
 
 # Add BinDir to User PATH if missing
@@ -70,5 +97,5 @@ Write-Host "==> Running diagnostics..."
 Write-Host ""
 Write-Host "Ready!"
 Write-Host "  1. Open Antigravity (App 2.0 or IDE) -> BYOM Studio sidecar (or http://127.0.0.1:24180/ui/)"
-Write-Host "  2. Add a provider, paste Base URL & API key, fetch models, Save & Apply."
-Write-Host "  3. Restart Antigravity once - your models appear in the picker + Executor slot."
+Write-Host "  2. Pick a provider preset, click Detect Local (Ollama/LM Studio), or Sign in with ChatGPT."
+Write-Host "  3. Save & Apply and restart Antigravity once - your models appear in the picker, Orchestrator, and Executor."

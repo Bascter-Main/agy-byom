@@ -11,8 +11,9 @@ set -euo pipefail
 # only when no release binary matches this platform and Go is available.
 #
 # Env overrides:
-#   AGY_BYOM_VERSION   pin a release tag (default: latest)
-#   AGY_BYOM_BIN_DIR   install dir (default: ~/.local/bin)
+#   AGY_BYOM_VERSION         pin a release tag (default: latest)
+#   AGY_BYOM_BIN_DIR         install dir (default: ~/.local/bin)
+#   AGY_BYOM_SKIP_CHECKSUM=1 skip SHA-256 verification (NOT recommended)
 
 REPO="minhdevtry/agy-byom"
 BIN_DIR="${AGY_BYOM_BIN_DIR:-${HOME}/.local/bin}"
@@ -51,15 +52,22 @@ TMP_FILE="$(mktemp)"
 trap 'rm -f "${TMP_FILE}"' EXIT
 
 if curl -fsSL --retry 2 -o "${TMP_FILE}" "${BASE_URL}/${ASSET}"; then
-  # Verify checksum when the release publishes SHA256SUMS.txt.
-  if SUMS="$(curl -fsSL "${BASE_URL}/SHA256SUMS.txt" 2>/dev/null)"; then
+  # Verify SHA-256 checksum. Fail closed: a missing/unreadable SHA256SUMS.txt
+  # or a missing entry for this asset aborts the install, unless the user
+  # explicitly opts out with AGY_BYOM_SKIP_CHECKSUM=1.
+  if [[ "${AGY_BYOM_SKIP_CHECKSUM:-}" == "1" ]]; then
+    say "WARNING: AGY_BYOM_SKIP_CHECKSUM=1 — skipping SHA-256 verification."
+    say "WARNING: the downloaded binary will be installed WITHOUT integrity checks."
+  else
+    SUMS="$(curl -fsSL "${BASE_URL}/SHA256SUMS.txt")" \
+      || die "Could not download ${BASE_URL}/SHA256SUMS.txt — refusing to install an unverified binary. Set AGY_BYOM_SKIP_CHECKSUM=1 to skip verification (not recommended)."
     EXPECTED="$(printf '%s\n' "${SUMS}" | awk -v a="${ASSET}" '$2 == a || $2 == "*"a {print $1; exit}')"
-    if [[ -n "${EXPECTED}" ]]; then
-      ACTUAL="$(sha256sum "${TMP_FILE}" 2>/dev/null | awk '{print $1}')"
-      [[ -z "${ACTUAL}" ]] && ACTUAL="$(shasum -a 256 "${TMP_FILE}" | awk '{print $1}')"
-      [[ "${ACTUAL}" == "${EXPECTED}" ]] || die "Checksum mismatch for ${ASSET} — aborting."
-      say "✓ Checksum verified"
-    fi
+    [[ -n "${EXPECTED}" ]] \
+      || die "No checksum entry for ${ASSET} in SHA256SUMS.txt — refusing to install an unverified binary. Set AGY_BYOM_SKIP_CHECKSUM=1 to skip verification (not recommended)."
+    ACTUAL="$(sha256sum "${TMP_FILE}" 2>/dev/null | awk '{print $1}')"
+    [[ -z "${ACTUAL}" ]] && ACTUAL="$(shasum -a 256 "${TMP_FILE}" | awk '{print $1}')"
+    [[ "${ACTUAL}" == "${EXPECTED}" ]] || die "Checksum mismatch for ${ASSET} — aborting."
+    say "✓ Checksum verified"
   fi
   install -m 755 "${TMP_FILE}" "${BIN_PATH}"
   say "✓ Downloaded release binary: ${BIN_PATH}"
@@ -69,7 +77,12 @@ else
   command -v git >/dev/null 2>&1 || die "git is required for the source fallback."
   SRC_DIR="$(mktemp -d)"
   trap 'rm -rf "${SRC_DIR}" "${TMP_FILE}"' EXIT
-  git clone --depth 1 "https://github.com/${REPO}.git" "${SRC_DIR}"
+  if [[ "${TAG}" != "latest" ]]; then
+    # Honor the pinned version in the source fallback too, not main HEAD.
+    git clone --depth 1 --branch "${TAG}" "https://github.com/${REPO}.git" "${SRC_DIR}"
+  else
+    git clone --depth 1 "https://github.com/${REPO}.git" "${SRC_DIR}"
+  fi
   (cd "${SRC_DIR}" && go build -trimpath -ldflags="-s -w" -o "${BIN_PATH}" ./cmd/agy-byom)
   chmod 755 "${BIN_PATH}"
   say "✓ Built from source: ${BIN_PATH}"
@@ -88,8 +101,8 @@ say ""
 say "Ready!"
 say "  1. Open Antigravity (App 2.0 or IDE) -> BYOM Studio sidecar"
 say "     (or open http://127.0.0.1:24180/ui/ in any browser)"
-say "  2. Add a provider, paste Base URL & API key, fetch models, Save & Apply."
-say "  3. Restart Antigravity once — your models appear in the picker + Executor slot."
+say "  2. Pick a provider preset, click Detect Local (Ollama/LM Studio), or Sign in with ChatGPT."
+say "  3. Save & Apply and restart Antigravity once — your models appear in the picker, Orchestrator, and Executor."
 if [[ ":${PATH}:" != *":${BIN_DIR}:"* ]]; then
   say ""
   say "Note: add ${BIN_DIR} to PATH to run \`agy-byom\` from a terminal:"
