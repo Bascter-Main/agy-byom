@@ -185,6 +185,15 @@ func TestApplySyncConcurrentWithUserEdits(t *testing.T) {
 	close(stop)
 	editor.Wait()
 
+	// The simulated editor does read-modify-write WITHOUT the advisory lock,
+	// so its final rename can land after the last ApplySync returned and
+	// clobber the gateway model. That post-return write is unwinnable inside
+	// applyCLISettings; production converges on the next sync. Mirror that:
+	// run one final ApplySync now that the editor is quiet, then assert.
+	if _, err := ApplySync(cfg); err != nil {
+		t.Fatalf("final ApplySync: %v", err)
+	}
+
 	// The document must still parse and still carry userKey0 (written before
 	// any sync) plus the gateway model — sync never wholesale-replaces the doc.
 	raw, _ := os.ReadFile(settingsPath)

@@ -21,6 +21,13 @@ func (m *SIWCManager) SetHTTPClientForTest(c *http.Client) { m.httpClient = c }
 // SetResourceURLForTest overrides the OAuth resource / API base URL.
 func (m *SIWCManager) SetResourceURLForTest(u string) { m.resourceURL = u }
 
+// SetCodexBaseURLForTest overrides the ChatGPT Codex backend base URL.
+func (m *SIWCManager) SetCodexBaseURLForTest(u string) { m.codexBaseURL = u }
+
+// SetCodexCallbackAddrForTest overrides the Codex OAuth loopback callback
+// address (use "127.0.0.1:0" so tests never bind the real port 1455).
+func (m *SIWCManager) SetCodexCallbackAddrForTest(addr string) { m.codexCallbackAddr = addr }
+
 // SetBrowserOpenerForTest overrides the browser opener used when a caller
 // passes nil (the gateway API path), so tests never launch a real browser.
 func (m *SIWCManager) SetBrowserOpenerForTest(f func(string) error) { m.browserOpener = f }

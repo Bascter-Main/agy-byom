@@ -100,7 +100,6 @@ say "==> Running diagnostics..."
 say ""
 say "Ready!"
 say "  1. Open Antigravity (App 2.0 or IDE) -> BYOM Studio sidecar"
-say "     (or open http://127.0.0.1:24180/ui/ in any browser)"
 say "  2. Pick a provider preset, click Detect Local (Ollama/LM Studio), or Sign in with ChatGPT."
 say "  3. Save & Apply and restart Antigravity once — your models appear in the picker, Orchestrator, and Executor."
 if [[ ":${PATH}:" != *":${BIN_DIR}:"* ]]; then

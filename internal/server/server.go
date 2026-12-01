@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -15,7 +14,6 @@ import (
 	"agy-byom/internal/config"
 	"agy-byom/internal/router"
 	"agy-byom/internal/telemetry"
-	"agy-byom/internal/ui"
 )
 
 type Server struct {
@@ -138,18 +136,22 @@ func (s *Server) registerRoutes() {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		}
 	}))
-	s.mux.HandleFunc("/api/v1/import/omp", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleImportOMP)))
 	s.mux.HandleFunc("/api/v1/providers/test", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleTestProvider)))
 	s.mux.HandleFunc("/api/v1/providers/test-tools", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleTestTools)))
 	s.mux.HandleFunc("/api/v1/providers/models", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleDiscoverModels)))
 	s.mux.HandleFunc("/api/v1/providers/detect-local", s.protectAdminAPI(requireMethod(http.MethodGet, s.handleDetectLocal)))
 	s.mux.HandleFunc("/api/v1/chatgpt/accounts", s.protectAdminAPI(requireMethod(http.MethodGet, s.handleChatGPTAccounts)))
 	s.mux.HandleFunc("/api/v1/chatgpt/signin", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleChatGPTSignIn)))
+	s.mux.HandleFunc("/api/v1/chatgpt/import-codex", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleChatGPTImportCodex)))
 	s.mux.HandleFunc("/api/v1/chatgpt/signin/status", s.protectAdminAPI(requireMethod(http.MethodGet, s.handleChatGPTSignInStatus)))
 	s.mux.HandleFunc("/api/v1/chatgpt/cancel", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleChatGPTCancel)))
 	s.mux.HandleFunc("/api/v1/chatgpt/activate", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleChatGPTActivate)))
 	s.mux.HandleFunc("/api/v1/chatgpt/remove", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleChatGPTRemove)))
 	s.mux.HandleFunc("/api/v1/chatgpt/models", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleChatGPTModels)))
+	s.mux.HandleFunc("/api/v1/chatgpt/pool", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleChatGPTPool)))
+	s.mux.HandleFunc("/api/v1/chatgpt/toggle", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleChatGPTToggle)))
+	s.mux.HandleFunc("/api/v1/chatgpt/reorder", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleChatGPTReorder)))
+	s.mux.HandleFunc("/api/v1/chatgpt/reset-cooldown", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleChatGPTResetCooldown)))
 	s.mux.HandleFunc("/api/v1/antigravity/sync", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleAntigravitySync)))
 	s.mux.HandleFunc("/api/v1/events", s.protectAdminAPI(requireMethod(http.MethodGet, s.handleLiveEvents)))
 	s.mux.HandleFunc("/api/v1/metrics/reset", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleResetMetrics)))
@@ -161,19 +163,6 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/models", s.handleGeminiProxy)
 	s.mux.HandleFunc("/models/", s.handleGeminiProxy)
 
-	// Embedded Web UI Dashboard
-	distFS, err := fs.Sub(ui.Assets, "dist")
-	if err != nil {
-		panic("failed to load embedded UI: " + err.Error())
-	}
-	fileServer := http.FileServer(http.FS(distFS))
-
-	s.mux.HandleFunc("/ui/", func(w http.ResponseWriter, r *http.Request) {
-		http.StripPrefix("/ui", fileServer).ServeHTTP(w, r)
-	})
-	s.mux.HandleFunc("/ui", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/ui/", http.StatusTemporaryRedirect)
-	})
 	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if isCloudCodePath(r.URL.Path) {
 			s.handleCloudCode(w, r)
@@ -184,11 +173,12 @@ func (s *Server) registerRoutes() {
 			return
 		}
 		if r.URL.Path == "/" {
-			http.Redirect(w, r, "/ui/", http.StatusTemporaryRedirect)
-			return
-		}
-		if strings.HasPrefix(r.URL.Path, "/assets/") {
-			fileServer.ServeHTTP(w, r)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":      true,
+				"service": "agy-byom",
+				"ui":      "Use the BYOM Studio plugin inside Antigravity (or CLI agy-byom)",
+				"health":  "/healthz",
+			})
 			return
 		}
 		http.NotFound(w, r)

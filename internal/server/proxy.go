@@ -114,11 +114,12 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 		var ttftMs int64
 		var usage protocol.UsageSnapshot
 		var callErr error
+		var accountID string
 		switch target.Provider.API {
 		case "openai-compatible":
 			statusCode, ttftMs, usage, callErr = s.executeOpenAITarget(r.Context(), w, cfg, &gReq, target, isStream, wantSSE)
 		case "openai-responses":
-			statusCode, ttftMs, usage, callErr = s.executeResponsesTarget(r.Context(), w, cfg, &gReq, target, isStream, wantSSE)
+			statusCode, ttftMs, usage, accountID, callErr = s.executeResponsesTarget(r.Context(), w, cfg, &gReq, target, isStream, wantSSE)
 		default:
 			statusCode, ttftMs, usage, callErr = s.executeAnthropicTarget(r.Context(), w, cfg, &gReq, target, isStream, wantSSE)
 		}
@@ -132,6 +133,7 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 				Timestamp:         time.Now().UTC(),
 				RequestedModel:    requestedModel,
 				ProviderID:        target.Provider.ID,
+				AccountID:         accountID,
 				ModelID:           target.Model.ID,
 				ModelRef:          target.Ref,
 				RouteReason:       target.Reason,
@@ -174,6 +176,7 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 			Timestamp:      time.Now().UTC(),
 			RequestedModel: requestedModel,
 			ProviderID:     target.Provider.ID,
+			AccountID:      accountID,
 			ModelID:        target.Model.ID,
 			ModelRef:       target.Ref,
 			RouteReason:    target.Reason,
@@ -597,9 +600,105 @@ func (s *Server) executeResponsesTarget(
 	target router.ResolvedTarget,
 	isStream bool,
 	wantSSE bool,
+) (int, int64, protocol.UsageSnapshot, string, error) {
+	if target.Provider.AuthType != "chatgpt-oauth" {
+		status, ttft, usage, err := s.executeResponsesOnce(ctx, w, cfg, gReq, target, isStream, wantSSE, auth.TokenInfo{}, false)
+		return status, ttft, usage, "", err
+	}
+
+	// ChatGPT subscription: rotate across the account pool. Per-account
+	// cooldowns absorb 429/auth failures WITHOUT tripping the provider
+	// breaker while another account can still serve the request.
+	excludeIDs := make(map[string]bool)
+	var lastStatus int
+	var lastErr error
+	for attempt := 0; attempt < 32; attempt++ {
+		ti, terr := s.siwc.SelectPoolCandidate(ctx, target.Provider.AccountID, target.Model.ID, excludeIDs)
+		if terr != nil {
+			var pe *auth.PoolExhaustedError
+			if errors.As(terr, &pe) && (lastStatus == http.StatusTooManyRequests || len(excludeIDs) == 0) {
+				// All accounts cooling down: surface 429 + earliest reset.
+				return http.StatusTooManyRequests, 0, protocol.UsageSnapshot{}, "", pe
+			}
+			if len(excludeIDs) > 0 && lastErr != nil {
+				// Every candidate failed this request: surface the last real
+				// upstream error (keeps single-account 401 semantics).
+				return lastStatus, 0, protocol.UsageSnapshot{}, "", lastErr
+			}
+			if errors.As(terr, &pe) {
+				return http.StatusTooManyRequests, 0, protocol.UsageSnapshot{}, "", pe
+			}
+			return http.StatusUnauthorized, 0, protocol.UsageSnapshot{}, "", terr
+		}
+		status, ttft, usage, err := s.executeResponsesOnce(ctx, w, cfg, gReq, target, isStream, wantSSE, ti, true)
+		if err == nil {
+			s.siwc.MarkAccountSuccess(ti.Account.ID, target.Model.ID)
+			return status, ttft, usage, ti.Account.ID, nil
+		}
+		if errors.Is(err, errStreamCommitted) || ctx.Err() != nil {
+			// Headers already sent (or client gone): no failover possible.
+			return status, ttft, usage, ti.Account.ID, err
+		}
+		lastStatus, lastErr = status, err
+		var af *accountUpstreamFailure
+		if errors.As(err, &af) {
+			shouldFailover, _ := s.siwc.MarkAccountFailed(ti.Account.ID, target.Model.ID, af.Status, af.Body, af.RetryAfter)
+			if !shouldFailover {
+				// Request-scoped error (bad payload): identical on every
+				// account — do not penalize or rotate.
+				return status, ttft, usage, ti.Account.ID, err
+			}
+		} else {
+			// Local failure (translation, decode): not the account's fault.
+			return status, ttft, usage, ti.Account.ID, err
+		}
+		excludeIDs[ti.Account.ID] = true
+	}
+	if lastErr == nil {
+		lastErr = errors.New("ChatGPT account pool exhausted")
+		lastStatus = http.StatusTooManyRequests
+	}
+	return lastStatus, 0, protocol.UsageSnapshot{}, "", lastErr
+}
+
+// accountUpstreamFailure carries the raw upstream error body so the pool can
+// classify cooldowns (Codex usage_limit_reached resets, Retry-After, …).
+type accountUpstreamFailure struct {
+	Status     int
+	Body       []byte
+	RetryAfter string
+	Err        error
+}
+
+func (e *accountUpstreamFailure) Error() string { return e.Err.Error() }
+func (e *accountUpstreamFailure) Unwrap() error { return e.Err }
+
+// executeResponsesOnce performs ONE upstream attempt for a resolved token.
+// For subscription accounts ti is the selected pool account; for plain
+// openai-responses providers ti is zero and isSIWC is false.
+func (s *Server) executeResponsesOnce(
+	ctx context.Context,
+	w http.ResponseWriter,
+	cfg config.Config,
+	gReq *protocol.GeminiRequest,
+	target router.ResolvedTarget,
+	isStream bool,
+	wantSSE bool,
+	ti auth.TokenInfo,
+	isSIWC bool,
 ) (int, int64, protocol.UsageSnapshot, error) {
-	isSIWC := target.Provider.AuthType == "chatgpt-oauth"
 	officialOpenAI := isSIWC || isOfficialOpenAIBase(target.Provider.BaseURL)
+
+	prov := target.Provider
+	// The account's auth mode decides both the request dialect (Codex
+	// backend vs SIWC) and the endpoint.
+	var siwcToken, codexAccountID string
+	isCodex := false
+	if isSIWC {
+		isCodex = ti.AuthMode == auth.AuthModeCodex
+		siwcToken = ti.AccessToken
+		codexAccountID = ti.ChatGPTAccountID
+	}
 
 	// OpenAI's official /v1/responses endpoint streams reliably and returns
 	// full usage + encrypted reasoning on response.completed.
@@ -613,7 +712,8 @@ func (s *Server) executeResponsesTarget(
 			PromptCacheKey: derivePromptCacheKey(target.Provider.ID, target.Model.ID),
 		},
 		OfficialOpenAI: officialOpenAI,
-		Subscription:   isSIWC,
+		Subscription:   isSIWC && !isCodex,
+		CodexBackend:   isCodex,
 	})
 	if err != nil {
 		return http.StatusBadRequest, 0, protocol.UsageSnapshot{}, err
@@ -623,25 +723,27 @@ func (s *Server) executeResponsesTarget(
 		return http.StatusInternalServerError, 0, protocol.UsageSnapshot{}, err
 	}
 
-	prov := target.Provider
 	endpoint := buildOpenAIResponsesURL(prov.BaseURL)
-	var siwcToken string
 	if isSIWC {
-		tok, _, terr := s.siwc.AccessToken(ctx, prov.AccountID)
-		if terr != nil {
-			return http.StatusUnauthorized, 0, protocol.UsageSnapshot{}, terr
-		}
-		siwcToken = tok
 		prov.AuthType = "bearer"
-		prov.APIKey = config.NewSecret(tok)
-		// The resource URL embeds the version prefix already (…/v1).
-		endpoint = strings.TrimRight(s.siwc.ResourceURL(), "/") + "/responses"
+		prov.APIKey = config.NewSecret(siwcToken)
+		if isCodex {
+			endpoint = s.siwc.CodexResponsesURL()
+		} else {
+			// The resource URL embeds the version prefix already (…/v1).
+			endpoint = strings.TrimRight(s.siwc.ResourceURL(), "/") + "/responses"
+		}
 	} else if prov.AuthType == "" {
 		prov.AuthType = "bearer"
 	}
 
 	reqStart := time.Now()
 	retries := max(0, cfg.Guardrails.MaxRetries)
+	if isSIWC {
+		// Account rotation handles transient failures; retrying the same
+		// rate-limited account only burns quota.
+		retries = 0
+	}
 	refreshedOn401 := false
 	var resp *http.Response
 	var reqErr error
@@ -651,8 +753,11 @@ func (s *Server) executeResponsesTarget(
 			return http.StatusBadRequest, 0, protocol.UsageSnapshot{}, err
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
-		if isStream {
+		if isStream || isCodex {
 			httpReq.Header.Set("Accept", "text/event-stream")
+		}
+		if isCodex {
+			auth.ApplyCodexHeaders(httpReq, codexAccountID, derivePromptCacheKey(target.Provider.ID, target.Model.ID))
 		}
 		applyProviderAuth(httpReq, prov)
 
@@ -664,16 +769,20 @@ func (s *Server) executeResponsesTarget(
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
 			resp = nil
-			tok, _, terr := s.siwc.RefreshAccessToken(ctx, prov.AccountID, siwcToken)
+			rti, terr := s.siwc.RefreshTokenForAccount(ctx, ti.Account.ID, siwcToken)
 			if terr != nil {
+				if isSIWC {
+					return http.StatusUnauthorized, 0, protocol.UsageSnapshot{}, &accountUpstreamFailure{Status: http.StatusUnauthorized, Err: terr}
+				}
 				return http.StatusUnauthorized, 0, protocol.UsageSnapshot{}, terr
 			}
-			siwcToken = tok
-			prov.APIKey = config.NewSecret(tok)
+			siwcToken = rti.AccessToken
+			codexAccountID = rti.ChatGPTAccountID
+			prov.APIKey = config.NewSecret(siwcToken)
 			try-- // the auth retry does not consume an upstream retry slot
 			continue
 		}
-		if reqErr == nil && (resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests || try >= retries) {
+		if (reqErr == nil && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests) || try >= retries {
 			break
 		}
 		if resp != nil {
@@ -688,14 +797,23 @@ func (s *Server) executeResponsesTarget(
 		}
 	}
 	if reqErr != nil {
-		return http.StatusBadGateway, 0, protocol.UsageSnapshot{}, fmt.Errorf("upstream network error (%s): %w", target.Provider.ID, reqErr)
+		netErr := fmt.Errorf("upstream network error (%s): %w", target.Provider.ID, reqErr)
+		if isSIWC {
+			return http.StatusBadGateway, 0, protocol.UsageSnapshot{}, &accountUpstreamFailure{Status: 0, Err: netErr}
+		}
+		return http.StatusBadGateway, 0, protocol.UsageSnapshot{}, netErr
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 400 {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 		if isSIWC {
-			return resp.StatusCode, 0, protocol.UsageSnapshot{}, auth.FormatSIWCError(resp.StatusCode, errBody)
+			return resp.StatusCode, 0, protocol.UsageSnapshot{}, &accountUpstreamFailure{
+				Status:     resp.StatusCode,
+				Body:       errBody,
+				RetryAfter: resp.Header.Get("Retry-After"),
+				Err:        auth.FormatSIWCError(resp.StatusCode, errBody),
+			}
 		}
 		msg := strings.TrimSpace(string(errBody))
 		if len(msg) > 400 {
@@ -704,13 +822,28 @@ func (s *Server) executeResponsesTarget(
 		return resp.StatusCode, 0, protocol.UsageSnapshot{}, fmt.Errorf("upstream %s HTTP %d: %s", target.Provider.ID, resp.StatusCode, msg)
 	}
 
+	if isSIWC {
+		w.Header().Set("X-BYOM-Account", ti.Account.ID)
+	}
+
 	if !isStream {
 		ttft := time.Since(reqStart).Milliseconds()
-		var rResp protocol.ResponsesObject
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&rResp); err != nil {
-			return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, fmt.Errorf("decode responses unary payload: %w", err)
+		var rResp *protocol.ResponsesObject
+		if isCodex {
+			// The Codex backend always streams, even for unary callers.
+			collected, cerr := protocol.CollectResponsesSSE(resp.Body)
+			if cerr != nil {
+				return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, fmt.Errorf("collect codex responses stream: %w", cerr)
+			}
+			rResp = collected
+		} else {
+			var obj protocol.ResponsesObject
+			if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&obj); err != nil {
+				return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, fmt.Errorf("decode responses unary payload: %w", err)
+			}
+			rResp = &obj
 		}
-		gResp, usage, cerr := protocol.ResponsesUnaryToGemini(&rResp, target.Ref, officialOpenAI)
+		gResp, usage, cerr := protocol.ResponsesUnaryToGemini(rResp, target.Ref, officialOpenAI)
 		if cerr != nil {
 			return http.StatusBadGateway, ttft, usage, cerr
 		}

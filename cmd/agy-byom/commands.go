@@ -486,7 +486,7 @@ func cmdTestTools(args []string) error {
 
 func cmdChatGPT(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: agy-byom chatgpt <login|status|models|use|logout>")
+		return errors.New("usage: agy-byom chatgpt <login|import-codex|status|models|pool|enable|disable|reset-cooldown|use|logout>")
 	}
 	sub := args[0]
 	rest := args[1:]
@@ -494,9 +494,13 @@ func cmdChatGPT(args []string) error {
 	fs := flag.NewFlagSet("chatgpt", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "Path to config.json vault")
 	accountID := fs.String("account", "", "ChatGPT account ID")
+	modeFlag := fs.String("mode", "codex", "OAuth mode for login: codex (Free/Plus/Pro) or siwc (subscription sharing)")
+	fileFlag := fs.String("file", "", "Codex auth.json path for import-codex (default ~/.codex/auth.json)")
 	addFlag := fs.Bool("add", false, "Add fetched subscription models as a provider")
 	syncFlag := fs.Bool("sync", false, "Sync Antigravity after adding")
 	jsonOut := fs.Bool("json", false, "Emit JSON output")
+	strategyFlag := fs.String("strategy", "", "Pool strategy: fill-first or round-robin")
+	stickyFlag := fs.Int("sticky", 0, "Round-robin sticky limit (consecutive uses per account, 1..50)")
 	_ = fs.Parse(rest)
 
 	store, err := config.NewStore(*cfgPath)
@@ -507,7 +511,13 @@ func cmdChatGPT(args []string) error {
 
 	switch sub {
 	case "login":
-		acc, err := mgr.StartSignIn(context.Background(), *accountID, false, nil)
+		var onAuthURL func(string)
+		if !*jsonOut {
+			onAuthURL = func(u string) {
+				fmt.Fprintf(os.Stderr, "Open this URL to sign in with ChatGPT (%s mode):\n%s\n", *modeFlag, u)
+			}
+		}
+		acc, err := mgr.StartSignInWithMode(context.Background(), *accountID, false, *modeFlag, nil, onAuthURL)
 		if err != nil {
 			return err
 		}
@@ -516,10 +526,116 @@ func cmdChatGPT(args []string) error {
 			fmt.Println(string(b))
 			return nil
 		}
-		fmt.Printf("✓ Signed in to ChatGPT: %s (%s, sharing=%v)\n", acc.Email, acc.ID, acc.SharingEnabled)
+		plan := acc.PlanType
+		if plan == "" {
+			plan = "unknown"
+		}
+		fmt.Printf("✓ Signed in to ChatGPT: %s (%s, mode=%s, plan=%s)\n", acc.Email, acc.ID, acc.AuthMode, plan)
+		return nil
+	case "import-codex":
+		acc, err := mgr.ImportCodexAuthFile(*fileFlag)
+		if err != nil {
+			return err
+		}
+		if *jsonOut {
+			b, _ := json.MarshalIndent(acc, "", "  ")
+			fmt.Println(string(b))
+			return nil
+		}
+		plan := acc.PlanType
+		if plan == "" {
+			plan = "unknown"
+		}
+		fmt.Printf("✓ Imported Codex CLI login: %s (%s, plan=%s)\n", acc.Email, acc.ID, plan)
 		return nil
 	case "status":
 		accounts, err := mgr.List()
+		if err != nil {
+			return err
+		}
+		pool, _ := mgr.PoolConfig()
+		if *jsonOut {
+			b, _ := json.MarshalIndent(map[string]any{"accounts": accounts, "pool": pool}, "", "  ")
+			fmt.Println(string(b))
+			return nil
+		}
+		if len(accounts) == 0 {
+			fmt.Println("No ChatGPT accounts signed in. Run `agy-byom chatgpt login` (Codex OAuth) or `agy-byom chatgpt import-codex`.")
+			return nil
+		}
+		fmt.Printf("Pool: strategy=%s stickyLimit=%d\n", pool.Strategy, pool.StickyLimit)
+		nowMs := time.Now().UnixMilli()
+		for _, a := range accounts {
+			mark := " "
+			if a.Active {
+				mark = "*"
+			}
+			line := fmt.Sprintf("%s %s (%s) mode=%s status=%s", mark, a.ID, a.Email, a.AuthMode, a.Status)
+			if a.PlanType != "" {
+				line += " plan=" + a.PlanType
+			}
+			if a.Priority > 0 {
+				line += fmt.Sprintf(" priority=%d", a.Priority)
+			}
+			if a.Disabled {
+				line += " DISABLED"
+			}
+			if a.CooldownUntil > nowMs {
+				line += " cooldown=" + auth.FormatResetDuration(a.CooldownUntil-nowMs)
+			}
+			if a.RequestCount > 0 {
+				line += fmt.Sprintf(" req=%d", a.RequestCount)
+			}
+			fmt.Println(line)
+		}
+		return nil
+	case "pool":
+		if *strategyFlag == "" && *stickyFlag == 0 {
+			pool, perr := mgr.PoolConfig()
+			if perr != nil {
+				return perr
+			}
+			if *jsonOut {
+				b, _ := json.MarshalIndent(pool, "", "  ")
+				fmt.Println(string(b))
+				return nil
+			}
+			fmt.Printf("Pool: strategy=%s stickyLimit=%d\n", pool.Strategy, pool.StickyLimit)
+			return nil
+		}
+		cur, perr := mgr.PoolConfig()
+		if perr != nil {
+			return perr
+		}
+		if *strategyFlag != "" {
+			if *strategyFlag != auth.PoolStrategyFillFirst && *strategyFlag != auth.PoolStrategyRoundRobin {
+				return fmt.Errorf("--strategy must be %q or %q", auth.PoolStrategyFillFirst, auth.PoolStrategyRoundRobin)
+			}
+			cur.Strategy = *strategyFlag
+		}
+		if *stickyFlag != 0 {
+			cur.StickyLimit = *stickyFlag
+		}
+		pool, perr := mgr.SetPoolConfig(cur)
+		if perr != nil {
+			return perr
+		}
+		if *jsonOut {
+			b, _ := json.MarshalIndent(pool, "", "  ")
+			fmt.Println(string(b))
+			return nil
+		}
+		fmt.Printf("✓ Pool: strategy=%s stickyLimit=%d\n", pool.Strategy, pool.StickyLimit)
+		return nil
+	case "enable", "disable":
+		id := strings.TrimSpace(*accountID)
+		if id == "" && len(fs.Args()) > 0 {
+			id = fs.Args()[0]
+		}
+		if id == "" {
+			return errors.New("account ID required: --account <id> or positional argument")
+		}
+		accounts, err := mgr.SetAccountEnabled(id, sub == "enable")
 		if err != nil {
 			return err
 		}
@@ -528,16 +644,26 @@ func cmdChatGPT(args []string) error {
 			fmt.Println(string(b))
 			return nil
 		}
-		if len(accounts) == 0 {
-			fmt.Println("No ChatGPT subscription accounts signed in. Run `agy-byom chatgpt login`.")
+		fmt.Printf("✓ Account %s %sd\n", id, sub)
+		return nil
+	case "reset-cooldown":
+		id := strings.TrimSpace(*accountID)
+		if id == "" && len(fs.Args()) > 0 {
+			id = fs.Args()[0]
+		}
+		accounts, err := mgr.ResetCooldown(id)
+		if err != nil {
+			return err
+		}
+		if *jsonOut {
+			b, _ := json.MarshalIndent(map[string]any{"accounts": accounts}, "", "  ")
+			fmt.Println(string(b))
 			return nil
 		}
-		for _, a := range accounts {
-			mark := " "
-			if a.Active {
-				mark = "*"
-			}
-			fmt.Printf("%s %s (%s) status=%s sharing=%v\n", mark, a.ID, a.Email, a.Status, a.SharingEnabled)
+		if id == "" {
+			fmt.Println("✓ Cleared cooldowns for all ChatGPT accounts")
+		} else {
+			fmt.Printf("✓ Cleared cooldown for account %s\n", id)
 		}
 		return nil
 	case "use":
@@ -571,52 +697,61 @@ func cmdChatGPT(args []string) error {
 		fmt.Printf("✓ Removed ChatGPT account %s\n", *accountID)
 		return nil
 	case "models":
-		tok, acc, err := mgr.AccessToken(context.Background(), *accountID)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		infos, acc, err := mgr.FetchModels(ctx, *accountID)
 		if err != nil {
 			return err
 		}
-		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, auth.DefaultSIWCResourceURL+"/models", nil)
-		req.Header.Set("Authorization", "Bearer "+tok)
-		resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
-		if err != nil {
-			return err
+		isCodex := acc.AuthMode == auth.AuthModeCodex
+		baseURL := auth.DefaultSIWCResourceURL
+		defaultCtxWindow := 400000
+		if isCodex {
+			baseURL = auth.DefaultCodexBaseURL
+			defaultCtxWindow = 272000
 		}
-		defer resp.Body.Close()
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-		if resp.StatusCode >= 400 {
-			return auth.FormatSIWCError(resp.StatusCode, raw)
+		ids := make([]string, 0, len(infos))
+		for _, m := range infos {
+			ids = append(ids, m.ID)
 		}
-		var parsed struct {
-			Data []struct {
-				ID string `json:"id"`
-			} `json:"data"`
-		}
-		if err := json.Unmarshal(raw, &parsed); err != nil {
-			return err
-		}
-		ids := make([]string, 0, len(parsed.Data))
-		for _, m := range parsed.Data {
-			low := strings.ToLower(m.ID)
-			if strings.HasPrefix(low, "gpt-") || strings.HasPrefix(low, "o3") || strings.HasPrefix(low, "o4") || strings.Contains(low, "codex") {
-				ids = append(ids, m.ID)
-			}
-		}
-		if *addFlag && len(ids) > 0 {
+		if *addFlag && len(infos) > 0 {
 			cfg := store.Get()
-			models := make([]config.ModelConfig, 0, len(ids))
-			for _, mid := range ids {
+			models := make([]config.ModelConfig, 0, len(infos))
+			for _, m := range infos {
+				ctxWindow := m.ContextWindow
+				if ctxWindow <= 0 {
+					ctxWindow = defaultCtxWindow
+				}
+				efforts := m.ReasoningEfforts
+				defaultLevel := m.DefaultEffort
+				if len(efforts) == 0 {
+					efforts = []string{"low", "medium", "high"}
+				}
+				if defaultLevel == "" {
+					defaultLevel = "medium"
+				}
+				inputs := m.Inputs
+				if len(inputs) == 0 {
+					inputs = []string{"text", "image"}
+				}
 				models = append(models, config.ModelConfig{
-					ID: mid, Alias: strings.ToLower(mid), Name: mid, Enabled: true,
-					Inputs: []string{"text", "image"}, Reasoning: true,
-					Thinking:      config.ThinkingConfig{Mode: "anthropic-adaptive", Efforts: []string{"low", "medium", "high", "xhigh"}, DefaultLevel: "high"},
-					ContextWindow: 400000, MaxTokens: 128000, DefaultMaxOut: 16384, SupportsTools: true,
+					ID: m.ID, Alias: strings.ToLower(m.ID), Name: m.Name, Enabled: true,
+					Inputs: inputs, Reasoning: m.Reasoning,
+					Thinking:      config.ThinkingConfig{Mode: "anthropic-adaptive", Efforts: efforts, DefaultLevel: defaultLevel},
+					ContextWindow: ctxWindow, MaxTokens: 128000, DefaultMaxOut: 16384, SupportsTools: true,
 				})
 			}
 			dedupeProviderAliases(cfg, "chatgpt-sub", "chatgpt", models)
+			// Default to pool mode (all enabled accounts rotate); an explicit
+			// --account pins the provider to that single account.
+			pinnedAccount := ""
+			if strings.TrimSpace(*accountID) != "" {
+				pinnedAccount = acc.ID
+			}
 			prov := config.ProviderConfig{
 				ID: "chatgpt-sub", Name: "ChatGPT Subscription", Enabled: true,
-				API: "openai-responses", BaseURL: auth.DefaultSIWCResourceURL,
-				AuthType: "chatgpt-oauth", AccountID: acc.ID, Source: "chatgpt", Models: models,
+				API: "openai-responses", BaseURL: baseURL,
+				AuthType: "chatgpt-oauth", AccountID: pinnedAccount, Source: "chatgpt", Models: models,
 			}
 			replaced := false
 			for i := range cfg.Providers {
@@ -639,11 +774,11 @@ func cmdChatGPT(args []string) error {
 			}
 		}
 		if *jsonOut {
-			b, _ := json.MarshalIndent(map[string]any{"account": acc, "models": ids}, "", "  ")
+			b, _ := json.MarshalIndent(map[string]any{"account": acc, "authMode": acc.AuthMode, "baseUrl": baseURL, "models": infos}, "", "  ")
 			fmt.Println(string(b))
 			return nil
 		}
-		fmt.Printf("ChatGPT models (%s): %s\n", acc.Email, strings.Join(ids, ", "))
+		fmt.Printf("ChatGPT models (%s, mode=%s): %s\n", acc.Email, acc.AuthMode, strings.Join(ids, ", "))
 		return nil
 	default:
 		return fmt.Errorf("unknown chatgpt subcommand %q", sub)

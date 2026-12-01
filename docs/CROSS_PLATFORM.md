@@ -6,7 +6,6 @@
 |---|---|---|---|
 | Config Vault | `~/.config/agy-byom/config.json` | `~/Library/Application Support/agy-byom/config.json` | `%AppData%\agy-byom\config.json` |
 | Telemetry Store | `~/.config/agy-byom/data/metrics.json` | `~/Library/Application Support/agy-byom/data/metrics.json` | `%AppData%\agy-byom\data\metrics.json` |
-| OMP Models | `~/.omp/agent/models.yml` | `~/.omp/agent/models.yml` | `%USERPROFILE%\.omp\agent\models.yml` |
 | Antigravity CLI Settings | `~/.gemini/antigravity-cli/settings.json` | `~/.gemini/antigravity-cli/settings.json` | `%USERPROFILE%\.gemini\antigravity-cli\settings.json` |
 | Antigravity Plugin | `~/.gemini/config/plugins/agy-byom` | `~/.gemini/config/plugins/agy-byom` | `%USERPROFILE%\.gemini\config\plugins\agy-byom` |
 | Background Service | `~/.config/systemd/user/agy-byom.service` | `~/Library/LaunchAgents/io.agy.byom.plist` | `%AppData%\Microsoft\Windows\Start Menu\Programs\Startup\agy-byom.vbs` |
@@ -23,12 +22,12 @@
    make install-local
    ```
    Ensure `~/.local/bin` is in your `PATH`.
-2. **Import OMP models, install daemon & plugin:**
+2. **Install background daemon & plugin:**
    ```bash
-   agy-byom sync-omp
    agy-byom install
    agy-byom install-plugin
    ```
+   Then open **BYOM Studio** in Antigravity (or use `agy-byom add-provider`, `agy-byom detect-local`, or `agy-byom chatgpt login`) to connect your models.
 3. **Inspect service & logs:**
    ```bash
    systemctl --user status agy-byom.service
@@ -45,9 +44,8 @@
    mkdir -p ~/.local/bin
    install -m 755 agy-byom ~/.local/bin/agy-byom
    ```
-2. **Import OMP models, install LaunchAgent & plugin:**
+2. **Install LaunchAgent & plugin:**
    ```bash
-   agy-byom sync-omp
    agy-byom install
    agy-byom install-plugin
    ```
@@ -62,9 +60,8 @@
 
 1. **Prepare binary:**
    Build on Windows (`go build -trimpath -ldflags="-s -w" -o agy-byom.exe .\cmd\agy-byom`) or rename `dist/agy-byom-windows-amd64.exe` to `agy-byom.exe` in a directory on your User `PATH`.
-2. **Configure & start background gateway:**
+2. **Install & start background gateway:**
    ```powershell
-   agy-byom.exe sync-omp
    agy-byom.exe install
    agy-byom.exe install-plugin
    agy-byom.exe doctor

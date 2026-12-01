@@ -174,50 +174,93 @@ func applyCLISettings(cfg config.Config) error {
 		return errors.New("could not determine Antigravity settings.json path")
 	}
 
-	doc := map[string]any{}
-	if raw, err := os.ReadFile(path); err == nil {
-		if err := json.Unmarshal(raw, &doc); err != nil {
-			return fmt.Errorf("parse existing %s: %w", path, err)
-		}
-		bakPath := path + ".agy-byom.bak"
-		if _, berr := os.Stat(bakPath); errors.Is(berr, os.ErrNotExist) {
-			if werr := os.WriteFile(bakPath, raw, 0o600); werr != nil {
-				return fmt.Errorf("write backup %s: %w", bakPath, werr)
-			}
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-
-	cmc, ok := doc["customModelsConfig"].(map[string]any)
-	if !ok || cmc == nil {
-		cmc = map[string]any{}
-	}
-
 	basePrefix := "gemini-api://" + EndpointBase(cfg) + "/models/"
-	// Keep non-agy-byom entries if existing customModels is already an array
-	kept := make([]any, 0)
-	if arr, ok := cmc["customModels"].([]any); ok {
-		for _, item := range arr {
-			if m, ok := item.(map[string]any); ok {
-				if mn, _ := m["modelName"].(string); strings.HasPrefix(mn, basePrefix) {
-					continue
+	desired := BuildCustomModelsList(cfg)
+
+	// Antigravity (or the user) may rewrite settings.json between our read and
+	// rename without taking our advisory lock. Each attempt re-reads the
+	// freshest document, preserves non-agy-byom entries, re-applies our owned
+	// keys, writes atomically, and verifies the result. Bounded retries keep
+	// the read→rename window vanishingly small without livelocking.
+	const maxAttempts = 5
+	for attempt := 0; ; attempt++ {
+		doc := map[string]any{}
+		if raw, rerr := os.ReadFile(path); rerr == nil {
+			if uerr := json.Unmarshal(raw, &doc); uerr != nil {
+				return fmt.Errorf("parse existing %s: %w", path, uerr)
+			}
+			if attempt == 0 {
+				bakPath := path + ".agy-byom.bak"
+				if _, berr := os.Stat(bakPath); errors.Is(berr, os.ErrNotExist) {
+					if werr := os.WriteFile(bakPath, raw, 0o600); werr != nil {
+						return fmt.Errorf("write backup %s: %w", bakPath, werr)
+					}
 				}
 			}
-			kept = append(kept, item)
+		} else if !errors.Is(rerr, os.ErrNotExist) {
+			return rerr
+		}
+
+		cmc, _ := doc["customModelsConfig"].(map[string]any)
+		if cmc == nil {
+			cmc = map[string]any{}
+		}
+		// Keep non-agy-byom entries from the freshest file.
+		kept := make([]any, 0)
+		if arr, ok := cmc["customModels"].([]any); ok {
+			for _, item := range arr {
+				if m, ok := item.(map[string]any); ok {
+					if mn, _ := m["modelName"].(string); strings.HasPrefix(mn, basePrefix) {
+						continue
+					}
+				}
+				kept = append(kept, item)
+			}
+		}
+		for _, entry := range desired {
+			kept = append(kept, map[string]any{
+				"modelName": entry.ModelName,
+				"label":     entry.Label,
+			})
+		}
+		cmc["customModels"] = kept
+		doc["customModelsConfig"] = cmc
+
+		if err := writeJSONAtomic(path, doc); err != nil {
+			return err
+		}
+		if len(desired) == 0 {
+			return nil
+		}
+		raw, rerr := os.ReadFile(path)
+		if rerr != nil {
+			if errors.Is(rerr, os.ErrNotExist) && attempt < maxAttempts-1 {
+				continue
+			}
+			return rerr
+		}
+		var check map[string]any
+		if json.Unmarshal(raw, &check) != nil {
+			if attempt < maxAttempts-1 {
+				continue
+			}
+			return fmt.Errorf("parse written %s: file corrupted by concurrent writer", path)
+		}
+		names := extractCustomModelNames(check)
+		verified := true
+		for _, entry := range desired {
+			if !names[entry.ModelName] {
+				verified = false
+				break
+			}
+		}
+		if verified {
+			return nil
+		}
+		if attempt >= maxAttempts-1 {
+			return fmt.Errorf("settings.json kept being rewritten by another process; gateway models not applied")
 		}
 	}
-
-	for _, entry := range BuildCustomModelsList(cfg) {
-		kept = append(kept, map[string]any{
-			"modelName": entry.ModelName,
-			"label":     entry.Label,
-		})
-	}
-	cmc["customModels"] = kept
-	doc["customModelsConfig"] = cmc
-
-	return writeJSONAtomic(path, doc)
 }
 
 // RemoveSync cleanly removes the Desktop App env hook, agy-byom entries from

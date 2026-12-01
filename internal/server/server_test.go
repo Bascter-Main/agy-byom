@@ -162,12 +162,24 @@ func TestEndToEndGeminiToAnthropicProxyAndUI(t *testing.T) {
 		t.Fatalf("expected 403 CSRF block, got %d", evilRes.StatusCode)
 	}
 
-	// 6. Verify Embedded Web UI serves cleanly
+	// 6. Verify root serves service JSON and the removed web dashboard is gone
+	rootRes, err := http.Get(ts.URL + "/")
+	if err != nil || rootRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on /, got err=%v", err)
+	}
+	rootBody, _ := io.ReadAll(rootRes.Body)
+	rootRes.Body.Close()
+	if !strings.Contains(string(rootBody), "agy-byom") {
+		t.Fatalf("expected service JSON on /, got %s", rootBody)
+	}
 	uiRes, err := http.Get(ts.URL + "/ui/")
-	if err != nil || uiRes.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 on /ui/, got err=%v", err)
+	if err != nil {
+		t.Fatalf("GET /ui/: %v", err)
 	}
 	uiRes.Body.Close()
+	if uiRes.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 on removed /ui/, got %d", uiRes.StatusCode)
+	}
 
 	// 7. Verify telemetry recorded both requests
 	sum := tel.Summary(10)

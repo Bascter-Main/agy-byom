@@ -25,5 +25,4 @@ When shell access is available, all common setup and diagnostics tasks run clean
 - **Sync Antigravity (App 2.0 / IDE / CLI)**: `agy-byom sync-antigravity`
 
 ## 3. UI Control Planes
-- **BYOM Studio Sidecar** inside Antigravity IDE (right pane)
-- **Web Dashboard**: `http://127.0.0.1:24180/ui/`
+- **BYOM Studio Sidecar** inside Antigravity (App 2.0 / IDE, right pane) — the single UI

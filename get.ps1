@@ -96,6 +96,6 @@ Write-Host "==> Running diagnostics..."
 
 Write-Host ""
 Write-Host "Ready!"
-Write-Host "  1. Open Antigravity (App 2.0 or IDE) -> BYOM Studio sidecar (or http://127.0.0.1:24180/ui/)"
+Write-Host "  1. Open Antigravity (App 2.0 or IDE) -> BYOM Studio sidecar"
 Write-Host "  2. Pick a provider preset, click Detect Local (Ollama/LM Studio), or Sign in with ChatGPT."
 Write-Host "  3. Save & Apply and restart Antigravity once - your models appear in the picker, Orchestrator, and Executor."

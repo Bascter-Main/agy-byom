@@ -18,6 +18,7 @@ type RequestEvent struct {
 	Timestamp         time.Time `json:"timestamp"`
 	RequestedModel    string    `json:"requestedModel"`
 	ProviderID        string    `json:"providerId"`
+	AccountID         string    `json:"accountId,omitempty"`
 	ModelID           string    `json:"modelId"`
 	ModelRef          string    `json:"modelRef"`
 	RouteReason       string    `json:"routeReason"`

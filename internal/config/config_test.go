@@ -9,82 +9,71 @@ import (
 	"testing"
 )
 
-const sampleOMPYAML = `providers:
-  minimax:
-    baseUrl: https://api.minimax.example.com
-    api: anthropic-messages
-    auth: apiKey
-    apiKey: sk-test-minimax-secret-123456
-    models:
-    - id: MiniMax-M3.1-Flash
-      name: MiniMax M3.1 Flash
-      api: anthropic-messages
-      reasoning: true
-      thinking:
-        mode: anthropic-adaptive
-        efforts:
-        - minimal
-        - low
-        - medium
-        - high
-        - xhigh
-        - max
-        defaultLevel: high
-      contextWindow: 1000000
-      maxTokens: 512000
-      supportsTools: true
-  qwen:
-    baseUrl: https://api.qwen.example.com
-    api: anthropic-messages
-    auth: apiKey
-    apiKey: sk-test-qwen-secret-987654
-    models:
-    - id: qwen4-max
-      name: Qwen 4 Max
-      api: anthropic-messages
-      input:
-      - text
-      - image
-      - video
-      reasoning: true
-      thinking:
-        mode: anthropic-adaptive
-        efforts:
-        - low
-        - high
-        - xhigh
-        defaultLevel: high
-      contextWindow: 1000000
-      maxTokens: 393216
-      supportsTools: true
-`
+func sampleProviders() []ProviderConfig {
+	return []ProviderConfig{
+		{
+			ID:       "minimax",
+			Name:     "Minimax",
+			Enabled:  true,
+			API:      "anthropic-messages",
+			BaseURL:  "https://api.minimax.example.com",
+			AuthType: "apiKey",
+			APIKey:   NewSecret("sk-test-minimax-secret-123456"),
+			Source:   "manual",
+			Models: []ModelConfig{
+				{
+					ID:        "MiniMax-M3.1-Flash",
+					Alias:     "minimax-m3.1-flash",
+					Name:      "MiniMax M3.1 Flash",
+					Enabled:   true,
+					Inputs:    []string{"text"},
+					Reasoning: true,
+					Thinking: ThinkingConfig{
+						Mode:         "anthropic-adaptive",
+						Efforts:      []string{"minimal", "low", "medium", "high", "xhigh", "max"},
+						DefaultLevel: "high",
+					},
+					ContextWindow: 1000000,
+					MaxTokens:     512000,
+					SupportsTools: true,
+				},
+			},
+		},
+		{
+			ID:       "qwen",
+			Name:     "Qwen",
+			Enabled:  true,
+			API:      "anthropic-messages",
+			BaseURL:  "https://api.qwen.example.com",
+			AuthType: "apiKey",
+			APIKey:   NewSecret("sk-test-qwen-secret-987654"),
+			Source:   "manual",
+			Models: []ModelConfig{
+				{
+					ID:        "qwen4-max",
+					Alias:     "qwen4-max",
+					Name:      "Qwen 4 Max",
+					Enabled:   true,
+					Inputs:    []string{"text", "image", "video"},
+					Reasoning: true,
+					Thinking: ThinkingConfig{
+						Mode:         "anthropic-adaptive",
+						Efforts:      []string{"low", "high", "xhigh"},
+						DefaultLevel: "high",
+					},
+					ContextWindow: 1000000,
+					MaxTokens:     393216,
+					SupportsTools: true,
+				},
+			},
+		},
+	}
+}
 
-func TestParseOMPModelsYAMLAndSmartRouting(t *testing.T) {
-	providers, err := ParseOMPModelsYAML(sampleOMPYAML)
-	if err != nil {
-		t.Fatalf("ParseOMPModelsYAML error: %v", err)
-	}
-	if len(providers) != 2 {
-		t.Fatalf("expected 2 providers, got %d", len(providers))
-	}
-	mm := providers[0]
-	if mm.ID != "minimax" || mm.BaseURL != "https://api.minimax.example.com" || mm.API != "anthropic-messages" {
-		t.Fatalf("unexpected minimax provider: %+v", mm)
-	}
-	if mm.APIKey.Expose() != "sk-test-minimax-secret-123456" {
-		t.Fatalf("unexpected minimax api key")
-	}
-	if len(mm.Models) != 1 || mm.Models[0].ID != "MiniMax-M3.1-Flash" || len(mm.Models[0].Thinking.Efforts) != 6 {
-		t.Fatalf("unexpected minimax model: %+v", mm.Models)
-	}
-
-	qw := providers[1]
-	if qw.ID != "qwen" || len(qw.Models) != 1 || !qw.Models[0].SupportsMedia("video") || !qw.Models[0].SupportsMedia("image") {
-		t.Fatalf("unexpected qwen model: %+v", qw)
-	}
-
+func TestAutoConfigureSmartRouting(t *testing.T) {
 	cfg := DefaultConfig()
-	MergeOMPIntoConfig(&cfg, providers)
+	cfg.Providers = sampleProviders()
+	AutoConfigureSmartRouting(&cfg)
 	if cfg.Routing.TierMap["flash"] != "minimax/MiniMax-M3.1-Flash" {
 		t.Fatalf("expected flash tier -> minimax, got %q", cfg.Routing.TierMap["flash"])
 	}
@@ -107,12 +96,9 @@ func TestSecretRedactionAndVaultRoundTrip(t *testing.T) {
 		t.Fatalf("NewStore: %v", err)
 	}
 
-	providers, err := ParseOMPModelsYAML(sampleOMPYAML)
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
 	cfg := store.Get()
-	MergeOMPIntoConfig(&cfg, providers)
+	cfg.Providers = sampleProviders()
+	AutoConfigureSmartRouting(&cfg)
 	if err := store.Save(cfg); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
@@ -232,72 +218,122 @@ func TestStoreLoadValidatesAndCustomHeadersMasked(t *testing.T) {
 		t.Fatalf("expected masked placeholder for new provider to be rejected")
 	}
 
-	// Windows CRLF line endings in models.yml must parse identically
-	crlf := strings.ReplaceAll(sampleOMPYAML, "\n", "\r\n")
-	provsCRLF, err := ParseOMPModelsYAML(crlf)
-	if err != nil || len(provsCRLF) != 2 || len(provsCRLF[0].Models) != 1 || len(provsCRLF[1].Models) != 1 {
-		t.Fatalf("CRLF OMP parse failed: err=%v provs=%+v", err, provsCRLF)
-	}
-
 	// Generic provider API dialect aliases must normalize cleanly
-	aliasYAML := `providers:
-  my_oai:
-    baseUrl: https://api.openai.example.com/v1
-    api: openai-completions
-    apiKey: sk-openai-test-123456
-    models:
-    - id: gpt-custom
-      name: GPT Custom
-`
-	aliasProvs, err := ParseOMPModelsYAML(aliasYAML)
-	if err != nil || len(aliasProvs) != 1 || aliasProvs[0].API != "openai-compatible" || aliasProvs[0].AuthType != "bearer" {
-		t.Fatalf("expected openai-completions to normalize to openai-compatible/bearer, got err=%v prov=%+v", err, aliasProvs)
+	if got := NormalizeAPIType("openai-completions"); got != "openai-compatible" {
+		t.Fatalf("expected openai-completions -> openai-compatible, got %q", got)
+	}
+	if got := NormalizeAPIType("responses"); got != "openai-responses" {
+		t.Fatalf("expected responses -> openai-responses, got %q", got)
+	}
+	if got := NormalizeAPIType("anthropic"); got != "anthropic-messages" {
+		t.Fatalf("expected anthropic -> anthropic-messages, got %q", got)
 	}
 }
 
-func TestParseOMPPerModelBaseURLSplit(t *testing.T) {
-	yml := `providers:
-  host:
-    baseUrl: https://main.example.com
-    api: anthropic-messages
-    auth: apiKey
-    apiKey: sk-test-split-123456
-    models:
-      - id: fast-model
-        name: Fast Model
-      - id: pro-model
-        name: Pro Model
-        baseUrl: https://other.example.com
-`
-	providers, err := ParseOMPModelsYAML(yml)
-	if err != nil {
-		t.Fatalf("ParseOMPModelsYAML error: %v", err)
-	}
-	if len(providers) != 2 {
-		t.Fatalf("expected 2 providers (main + split), got %d: %+v", len(providers), providers)
-	}
-	main, split := providers[0], providers[1]
-	if main.ID != "host" || len(main.Models) != 1 || main.Models[0].ID != "fast-model" {
-		t.Fatalf("unexpected main provider: %+v", main)
-	}
-	if split.ID != "host-pro-model" || split.BaseURL != "https://other.example.com" || len(split.Models) != 1 || split.Models[0].ID != "pro-model" {
-		t.Fatalf("unexpected split provider: %+v", split)
-	}
-	if split.APIKey.Expose() != "sk-test-split-123456" || split.AuthType != "apiKey" || split.API != "anthropic-messages" {
-		t.Fatalf("split provider must inherit credentials: %+v", split)
+func TestLegacySourceAndTagSanitizedOnLoad(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+
+	legacyJSON := `{
+  "schemaVersion": 1,
+  "server": {"host": "127.0.0.1", "port": 24180},
+  "providers": [
+    {
+      "id": "minimax",
+      "name": "Minimax",
+      "enabled": true,
+      "api": "anthropic-messages",
+      "baseUrl": "https://api.minimax.example.com",
+      "auth": "apiKey",
+      "apiKey": "sk-legacy-secret-123456",
+      "source": "omp",
+      "models": [
+        {
+          "id": "MiniMax-M3.1-Flash",
+          "alias": "minimax-m3.1-flash",
+          "name": "MiniMax M3.1 Flash",
+          "enabled": true,
+          "tags": ["omp", "unlimited", "fast"]
+        },
+        {
+          "id": "MiniMax-Only-Legacy-Tag",
+          "alias": "minimax-only-legacy-tag",
+          "name": "MiniMax Only Legacy Tag",
+          "enabled": true,
+          "tags": ["OMP"]
+        }
+      ]
+    },
+    {
+      "id": "ollama",
+      "name": "Ollama",
+      "enabled": true,
+      "api": "openai-compatible",
+      "baseUrl": "http://127.0.0.1:11434/v1",
+      "auth": "none",
+      "source": "local",
+      "models": [
+        {
+          "id": "llama3.3",
+          "alias": "llama3.3",
+          "name": "Llama 3.3",
+          "enabled": true,
+          "tags": ["local"]
+        }
+      ]
+    }
+  ]
+}`
+	if err := os.WriteFile(path, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatalf("write legacy config: %v", err)
 	}
 
-	cfg := DefaultConfig()
-	cfg.Providers = []ProviderConfig{{ID: "host", Name: "Host", Enabled: true, API: "anthropic-messages", AuthType: "apiKey", BaseURL: "https://main.example.com", Models: []ModelConfig{{ID: "pro-model", Name: "Pro Model", Enabled: true}}}}
-	cfg.Routing.TierMap = map[string]string{"pro": "host/pro-model"}
-	cfg.Routing.FallbackOrder = []string{"host/pro-model"}
-	MergeOMPIntoConfig(&cfg, providers)
-	if cfg.Routing.TierMap["pro"] != "host-pro-model/pro-model" {
-		t.Fatalf("expected pro tier remapped to split provider, got %q", cfg.Routing.TierMap["pro"])
+	store, err := NewStore(path)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
 	}
-	for _, ref := range cfg.Routing.FallbackOrder {
-		if ref == "host/pro-model" {
-			t.Fatalf("stale fallback ref survived merge: %v", cfg.Routing.FallbackOrder)
-		}
+	cfg := store.Get()
+	if len(cfg.Providers) != 2 {
+		t.Fatalf("expected 2 providers preserved, got %d", len(cfg.Providers))
+	}
+
+	mm := cfg.Providers[0]
+	if mm.Source != "manual" {
+		t.Fatalf("expected legacy source converted to manual, got %q", mm.Source)
+	}
+	if mm.APIKey.Expose() != "sk-legacy-secret-123456" {
+		t.Fatalf("expected API key preserved verbatim")
+	}
+	if len(mm.Models) != 2 {
+		t.Fatalf("expected 2 models preserved, got %d", len(mm.Models))
+	}
+	if got := strings.Join(mm.Models[0].Tags, ","); got != "unlimited,fast" {
+		t.Fatalf("expected legacy tag stripped from model 0, got %v", mm.Models[0].Tags)
+	}
+	if len(mm.Models[1].Tags) != 0 {
+		t.Fatalf("expected model 1 tags empty after stripping legacy tag, got %v", mm.Models[1].Tags)
+	}
+
+	local := cfg.Providers[1]
+	if local.Source != "local" {
+		t.Fatalf("expected local source untouched, got %q", local.Source)
+	}
+	if got := strings.Join(local.Models[0].Tags, ","); got != "local" {
+		t.Fatalf("expected local tag untouched, got %v", local.Models[0].Tags)
+	}
+
+	// Saving persists the cleaned metadata while preserving secrets.
+	if err := store.Save(cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	savedRaw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if strings.Contains(strings.ToLower(string(savedRaw)), `"omp"`) {
+		t.Fatalf("legacy source or tag persisted to disk:\n%s", string(savedRaw))
+	}
+	if !strings.Contains(string(savedRaw), "sk-legacy-secret-123456") {
+		t.Fatalf("API key lost on save")
 	}
 }

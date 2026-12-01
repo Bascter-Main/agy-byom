@@ -74,8 +74,8 @@ git clone https://github.com/minhdevtry/agy-byom.git; cd agy-byom
 
 Pick whichever workflow fits you best:
 
-### Option A: Inside BYOM Studio / Web Dashboard
-1. Open **Antigravity IDE → right pane → BYOM Studio** (or open `http://127.0.0.1:24180/ui/` in any browser).
+### Option A: Inside BYOM Studio
+1. Open **Antigravity IDE → right pane → BYOM Studio** (the plugin panel is the single UI; the CLI covers everything else).
 2. In **Providers & APIs**, do one of:
    - Choose a preset (**OpenAI**, **OpenAI Responses**, **Anthropic**, **OpenRouter**, **DeepSeek**, **Groq**, **Together**, **Fireworks**, **Google AI Studio**, **Qwen**, **Z.ai/GLM**, **Kimi**, **Ollama**, **LM Studio**), paste your API key, click **Fetch models** → **Probe** / **Test Tools**.
    - Click **Detect Local** to auto-import running Ollama / LM Studio / vLLM / llama.cpp models.
@@ -135,7 +135,7 @@ Supported `--preset` values: `anthropic`, `openai`, `openai-responses`, `openrou
 
 | Command | Description |
 |---|---|
-| `agy-byom serve` | Start loopback gateway + Web UI dashboard (`http://127.0.0.1:24180/ui/`) |
+| `agy-byom serve` | Start loopback gateway (UI: BYOM Studio plugin) |
 | `agy-byom add-provider [flags]` | Add/update a provider & models non-interactively (`--preset`, `--api-key-env`, `--sync`, `--json`) |
 | `agy-byom detect-local [--add] [--sync]` | Discover local Ollama / LM Studio / vLLM / llama.cpp runtimes |
 | `agy-byom test-tools --provider <id>` | Verify function-calling compatibility against Antigravity's tool format |
@@ -159,7 +159,7 @@ flowchart LR
     D --> E["Protocol Translator (Anthropic / Chat / Responses)"]
     E -->|"HTTPS + SSRF guard"| F["BYOK APIs / Local LLMs / ChatGPT OAuth"]
     C -.->|"OAuth passthrough"| G["Native Google / Claude / GPT"]
-    B --> H["BYOM Studio Sidecar + Web UI + MCP"]
+    B --> H["BYOM Studio Sidecar + MCP"]
 ```
 
 Native model requests never touch the translator — they pass straight through with your existing Google OAuth session. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md) for deep technical details.

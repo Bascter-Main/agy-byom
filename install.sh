@@ -32,7 +32,6 @@ echo "==> Running diagnostics..."
 echo ""
 echo "Ready!"
 echo "  1. Open Antigravity IDE -> right pane -> BYOM Studio"
-echo "     (or open http://127.0.0.1:24180/ui/ in any browser)"
 echo "  2. Add a provider, paste your Base URL & API key, pick or fetch models, and click Save & Apply."
 if [[ ":${PATH}:" != *":${BIN_DIR}:"* ]]; then
   echo ""

@@ -30,7 +30,8 @@ type ResponsesRequest struct {
 }
 
 type ResponsesReasoning struct {
-	Effort string `json:"effort,omitempty"`
+	Effort  string `json:"effort,omitempty"`
+	Summary string `json:"summary,omitempty"`
 }
 
 type ResponsesTool struct {
@@ -42,6 +43,7 @@ type ResponsesTool struct {
 }
 
 type ResponsesInputMessage struct {
+	Type    string `json:"type,omitempty"` // "message" (required by the Codex backend)
 	Role    string `json:"role"`
 	Content any    `json:"content"`
 }
@@ -130,6 +132,7 @@ type ResponsesOptions struct {
 	TranslateOptions
 	OfficialOpenAI bool // Enables prompt_cache_key and reasoning.encrypted_content
 	Subscription   bool // ChatGPT subscription (siwc): leading developer message, no max_output_tokens
+	CodexBackend   bool // ChatGPT Codex backend: stream-only, typed message items, strict schema validation
 }
 
 type responsesReplaySig struct {
@@ -150,8 +153,13 @@ func GeminiToResponses(req *GeminiRequest, opts ResponsesOptions) (*ResponsesReq
 		Store:  &storeFalse,
 		Stream: opts.Stream,
 	}
+	if opts.CodexBackend {
+		// The Codex backend only accepts streaming requests; unary callers
+		// collect the SSE stream (CollectResponsesSSE).
+		out.Stream = true
+	}
 
-	if !opts.Subscription {
+	if !opts.Subscription && !opts.CodexBackend {
 		maxOut := opts.Model.DefaultMaxOut
 		if maxOut <= 0 {
 			maxOut = 16384
@@ -177,16 +185,23 @@ func GeminiToResponses(req *GeminiRequest, opts ResponsesOptions) (*ResponsesReq
 		}
 		if len(texts) > 0 {
 			joined := strings.Join(texts, "\n\n")
-			if opts.Subscription {
+			switch {
+			case opts.CodexBackend:
+				// Codex requires non-empty instructions; system text goes here.
+				out.Instructions = joined
+			case opts.Subscription:
 				// ChatGPT subscription caches leading developer messages cleanly
 				input = append(input, ResponsesInputMessage{
 					Role:    "developer",
 					Content: joined,
 				})
-			} else {
+			default:
 				out.Instructions = joined
 			}
 		}
+	}
+	if opts.CodexBackend && strings.TrimSpace(out.Instructions) == "" {
+		out.Instructions = "You are a helpful coding assistant."
 	}
 
 	// 2. Tools & tool_choice
@@ -220,6 +235,9 @@ func GeminiToResponses(req *GeminiRequest, opts ResponsesOptions) (*ResponsesReq
 				if schema == nil {
 					schema = map[string]any{"type": "object", "properties": map[string]any{}}
 				}
+				if opts.CodexBackend {
+					stripUnicodePropertyPatterns(schema)
+				}
 				out.Tools = append(out.Tools, ResponsesTool{
 					Type:        "function",
 					Name:        fn.Name,
@@ -234,8 +252,10 @@ func GeminiToResponses(req *GeminiRequest, opts ResponsesOptions) (*ResponsesReq
 		if desiredToolChoice != nil {
 			out.ToolChoice = desiredToolChoice
 		}
-		parallelFalse := false
-		out.ParallelToolCalls = &parallelFalse
+		if !opts.CodexBackend {
+			parallelFalse := false
+			out.ParallelToolCalls = &parallelFalse
+		}
 	}
 
 	// 3. Conversation contents -> Responses input items
@@ -245,6 +265,9 @@ func GeminiToResponses(req *GeminiRequest, opts ResponsesOptions) (*ResponsesReq
 
 	for msgIdx, c := range req.Contents {
 		role := normalizeRole(c.Role)
+		if opts.CodexBackend && role == "system" {
+			role = "developer"
+		}
 		var textParts []string
 		var multiParts []ResponsesInputPart
 		var toolOutputs []ResponsesFunctionOutputItem
@@ -252,15 +275,27 @@ func GeminiToResponses(req *GeminiRequest, opts ResponsesOptions) (*ResponsesReq
 
 		flushBufferedMessage := func() {
 			if hasMedia && len(multiParts) > 0 {
-				input = append(input, ResponsesInputMessage{
+				msg := ResponsesInputMessage{
 					Role:    role,
 					Content: multiParts,
-				})
+				}
+				if opts.CodexBackend {
+					msg.Type = "message"
+				}
+				input = append(input, msg)
 			} else if len(textParts) > 0 {
-				input = append(input, ResponsesInputMessage{
-					Role:    role,
-					Content: strings.Join(textParts, "\n"),
-				})
+				msg := ResponsesInputMessage{Role: role}
+				if opts.CodexBackend {
+					msg.Type = "message"
+					parts := make([]ResponsesInputPart, 0, len(textParts))
+					for _, t := range textParts {
+						parts = append(parts, ResponsesInputPart{Type: inputPartTypeForRole(role), Text: t})
+					}
+					msg.Content = parts
+				} else {
+					msg.Content = strings.Join(textParts, "\n")
+				}
+				input = append(input, msg)
 			}
 			textParts = nil
 			multiParts = nil
@@ -380,12 +415,20 @@ func GeminiToResponses(req *GeminiRequest, opts ResponsesOptions) (*ResponsesReq
 	}
 
 	input = sanitizeResponsesInput(input)
+	if opts.CodexBackend {
+		input = sanitizeCodexReplayItems(input)
+	}
 	if len(input) == 0 {
-		input = append(input, ResponsesInputMessage{Role: "user", Content: "Hello"})
+		fallback := ResponsesInputMessage{Role: "user", Content: "Hello"}
+		if opts.CodexBackend {
+			fallback.Type = "message"
+			fallback.Content = []ResponsesInputPart{{Type: "input_text", Text: "Hello"}}
+		}
+		input = append(input, fallback)
 	}
 	out.Input = input
 
-	if !opts.Subscription && req.GenerationConfig != nil {
+	if !opts.Subscription && !opts.CodexBackend && req.GenerationConfig != nil {
 		out.Temperature = req.GenerationConfig.Temperature
 		out.TopP = req.GenerationConfig.TopP
 	}
@@ -400,10 +443,13 @@ func GeminiToResponses(req *GeminiRequest, opts ResponsesOptions) (*ResponsesReq
 		}
 		if effort != "" && !strings.EqualFold(effort, "off") {
 			out.Reasoning = &ResponsesReasoning{Effort: mapResponsesEffort(effort)}
+			if opts.CodexBackend && out.Reasoning.Effort != "none" {
+				out.Reasoning.Summary = "auto"
+			}
 		}
 	}
 
-	if opts.OfficialOpenAI || opts.Subscription {
+	if opts.OfficialOpenAI || opts.Subscription || opts.CodexBackend {
 		if len(out.Tools) > 0 || out.Reasoning != nil {
 			out.Include = []string{"reasoning.encrypted_content"}
 		}
@@ -420,6 +466,62 @@ func inputPartTypeForRole(role string) string {
 		return "output_text"
 	}
 	return "input_text"
+}
+
+// sanitizeCodexReplayItems drops item_reference items and strips
+// server-generated item IDs (rs_/fc_/resp_/msg_…) from replayed reasoning and
+// function_call items: the Codex backend rejects foreign server IDs with 400.
+// call_id values are client-visible pairing keys and are preserved.
+func sanitizeCodexReplayItems(items []any) []any {
+	out := make([]any, 0, len(items))
+	for _, it := range items {
+		m, ok := it.(map[string]any)
+		if !ok {
+			out = append(out, it)
+			continue
+		}
+		if t, _ := m["type"].(string); t == "item_reference" {
+			continue
+		}
+		if id, _ := m["id"].(string); isCodexServerItemID(id) {
+			delete(m, "id")
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func isCodexServerItemID(id string) bool {
+	for _, prefix := range []string{"rs_", "fc_", "resp_", "msg_"} {
+		if strings.HasPrefix(id, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// stripUnicodePropertyPatterns removes JSON Schema "pattern" values that use
+// Unicode property escapes (\p{…} / \P{…}): the Codex backend's regex
+// validator rejects them with HTTP 400.
+func stripUnicodePropertyPatterns(schema map[string]any) {
+	if schema == nil {
+		return
+	}
+	if p, ok := schema["pattern"].(string); ok && (strings.Contains(p, `\p{`) || strings.Contains(p, `\P{`)) {
+		delete(schema, "pattern")
+	}
+	for _, v := range schema {
+		switch child := v.(type) {
+		case map[string]any:
+			stripUnicodePropertyPatterns(child)
+		case []any:
+			for _, item := range child {
+				if cm, ok := item.(map[string]any); ok {
+					stripUnicodePropertyPatterns(cm)
+				}
+			}
+		}
+	}
 }
 
 func responsesPrefixHasMessage(prefix []json.RawMessage) bool {
@@ -657,6 +759,92 @@ func StreamResponsesToGemini(src io.Reader, modelLabel string, officialOpenAI bo
 		return usage, err
 	}
 	return usage, nil
+}
+
+// CollectResponsesSSE drains a Codex-backend SSE stream (which is mandatory
+// even for logically-unary requests) into a single ResponsesObject. It prefers
+// the response.completed/incomplete payload; when the stream only produced
+// text deltas it synthesizes a completed message from them.
+func CollectResponsesSSE(src io.Reader) (*ResponsesObject, error) {
+	var responseID, model string
+	var completed *ResponsesObject
+	var textBuf, refusalBuf strings.Builder
+	var usage *ResponsesUsage
+
+	scanner := bufio.NewScanner(src)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if payload == "" || payload == "[DONE]" {
+			if payload == "[DONE]" {
+				break
+			}
+			continue
+		}
+		var ev ResponsesStreamEvent
+		if err := json.Unmarshal([]byte(payload), &ev); err != nil {
+			continue
+		}
+		switch ev.Type {
+		case "response.created", "response.in_progress":
+			if ev.Response != nil {
+				if ev.Response.ID != "" {
+					responseID = ev.Response.ID
+				}
+				if ev.Response.Model != "" {
+					model = ev.Response.Model
+				}
+			}
+		case "response.output_text.delta":
+			textBuf.WriteString(ev.Delta)
+		case "response.refusal.delta":
+			refusalBuf.WriteString(ev.Delta)
+		case "response.completed", "response.incomplete":
+			if ev.Response != nil {
+				completed = ev.Response
+			}
+		case "response.failed", "error":
+			msg := "upstream Codex stream error"
+			if ev.Response != nil && ev.Response.Error != nil && ev.Response.Error.Message != "" {
+				msg = ev.Response.Error.Message
+			} else if ev.Error != nil && ev.Error.Message != "" {
+				msg = ev.Error.Message
+			}
+			return nil, fmt.Errorf("%s", msg)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	if completed != nil {
+		return completed, nil
+	}
+	if textBuf.Len() == 0 && refusalBuf.Len() == 0 {
+		return nil, fmt.Errorf("upstream Codex stream ended without response.completed")
+	}
+	part := ResponsesOutputPart{Type: "output_text", Text: textBuf.String()}
+	if refusalBuf.Len() > 0 {
+		part = ResponsesOutputPart{Type: "refusal", Refusal: refusalBuf.String()}
+	}
+	itemRaw, err := json.Marshal(ResponsesOutputItem{
+		Type:    "message",
+		Role:    "assistant",
+		Content: []ResponsesOutputPart{part},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &ResponsesObject{
+		ID:     responseID,
+		Model:  model,
+		Status: "completed",
+		Output: []json.RawMessage{itemRaw},
+		Usage:  usage,
+	}, nil
 }
 
 func extractResponsesUsage(resp *ResponsesObject) UsageSnapshot {

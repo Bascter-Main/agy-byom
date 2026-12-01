@@ -24,7 +24,7 @@ import (
 	"agy-byom/internal/telemetry"
 )
 
-const version = "1.2.0"
+const version = "1.3.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -47,9 +47,6 @@ func main() {
 		err = cmdTestTools(args)
 	case "chatgpt":
 		err = cmdChatGPT(args)
-	case "sync-omp", "init":
-		// Kept as an unlisted legacy migration alias only.
-		err = cmdSyncOMP(args)
 	case "sync-antigravity":
 		err = cmdSyncAntigravity(args)
 	case "status":
@@ -88,11 +85,11 @@ func printUsage() {
 	fmt.Printf(`agy-byom v%s — Local BYOM / BYOK Gateway & Studio for Google Antigravity
 
 Usage:
-  agy-byom serve [--port 24180] [--config path]      Start loopback gateway + Web UI dashboard
+  agy-byom serve [--port 24180] [--config path]      Start loopback gateway (UI: BYOM Studio plugin)
   agy-byom add-provider [flags]                      Add or update a provider & model (great for scripts/agents)
   agy-byom detect-local [--add] [--sync] [--json]    Detect local Ollama / LM Studio / vLLM / llama.cpp runtimes
   agy-byom test-tools --provider <id> [--model id]   Verify tool-calling compatibility for a provider model
-  agy-byom chatgpt <login|status|models|use|logout>  Manage ChatGPT subscription sign-in & models
+  agy-byom chatgpt <login|import-codex|status|models|pool|enable|disable|reset-cooldown|use|logout>  Manage ChatGPT accounts, pool & models
   agy-byom agy [--model <alias>] [agy args...]       Launch an isolated agy CLI session routed via agy-byom
   agy-byom sync-antigravity [--remove]               Sync custom models into Antigravity (App 2.0 / IDE / CLI)
   agy-byom status                                    Show live gateway status & metrics (JSON)
@@ -153,42 +150,13 @@ func cmdServe(args []string) error {
 	}()
 
 	fmt.Printf("agy-byom v%s listening on http://%s\n", version, addr)
-	fmt.Printf("  Web UI Studio : http://%s/ui/\n", addr)
+	fmt.Printf("  BYOM Studio   : Open the BYOM Studio panel in Antigravity\n")
 	fmt.Printf("  Gemini Proxy  : http://%s/v1beta/models\n", addr)
 	fmt.Printf("  Config Vault  : %s\n", store.Path())
 
 	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		return err
 	}
-	return nil
-}
-
-func cmdSyncOMP(args []string) error {
-	fs := flag.NewFlagSet("sync-omp", flag.ExitOnError)
-	cfgPath := fs.String("config", "", "Path to config.json vault")
-	ompPath := fs.String("omp-path", "", "Path to OMP models.yml (default ~/.omp/agent/models.yml)")
-	_ = fs.Parse(args)
-
-	store, err := config.NewStore(*cfgPath)
-	if err != nil {
-		return err
-	}
-	imported, err := config.ImportOMPFile(*ompPath)
-	if err != nil {
-		return err
-	}
-	cfg := store.Get()
-	added, updated, total := config.MergeOMPIntoConfig(&cfg, imported)
-	if err := store.Save(cfg); err != nil {
-		return err
-	}
-
-	fmt.Printf("Synced from OMP into %s (0600):\n", store.Path())
-	fmt.Printf("  Providers : +%d added, %d updated (%d models total)\n", added, updated, total)
-	fmt.Printf("  Flash tier: %s\n", cfg.Routing.TierMap["flash"])
-	fmt.Printf("  Pro tier  : %s\n", cfg.Routing.TierMap["pro"])
-	fmt.Printf("  Multimodal: %s\n", cfg.Routing.MultimodalModel)
-	fmt.Printf("  Background: %s (effort: %s)\n", cfg.Routing.BackgroundModel, cfg.Routing.BackgroundEffort)
 	return nil
 }
 
@@ -247,7 +215,7 @@ func cmdStatus(args []string) error {
 	}
 	pretty, _ := json.MarshalIndent(map[string]any{
 		"endpoint":    ov["endpoint"],
-		"ui":          base + "/ui/",
+		"ui":          "BYOM Studio plugin",
 		"uptimeSec":   ov["uptimeSec"],
 		"inFlight":    ov["inFlight"],
 		"health":      ov["health"],
@@ -343,7 +311,7 @@ func cmdDoctor(args []string) error {
 	}
 
 	if gatewayOnline {
-		fmt.Printf("[Gateway]          ✓ Running at %s (Web UI: %s/ui/)\n", base, base)
+		fmt.Printf("[Gateway]          ✓ Running at %s (UI: BYOM Studio plugin)\n", base)
 		for _, res := range probes {
 			if ok, _ := res["ok"].(bool); ok {
 				fmt.Printf("  ✓ Probe %v/%v OK (%vms)\n", res["providerId"], res["modelId"], res["latencyMs"])
