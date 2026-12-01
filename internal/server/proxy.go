@@ -154,9 +154,14 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 		lastErr = errors.New(safeErr)
 		lastStatus = statusCode
 
-		if statusCode == 0 || statusCode >= 500 || statusCode == http.StatusTooManyRequests ||
-			(errors.Is(callErr, errStreamCommitted) && !errors.Is(callErr, context.Canceled)) {
+		if r.Context().Err() == nil && (statusCode == 0 || statusCode >= 500 || statusCode == http.StatusTooManyRequests ||
+			(errors.Is(callErr, errStreamCommitted) && !errors.Is(callErr, context.Canceled))) {
 			s.guard.RecordFailure(target.Provider.ID, sanitizeTelemetryError(statusCode, safeErr))
+		} else {
+			// Neutral terminal outcomes (non-retryable 4xx, client cancellation):
+			// neither a provider failure nor a success. Still release any
+			// half-open probe slot so the provider is not excluded forever.
+			s.guard.RecordNeutral(target.Provider.ID)
 		}
 
 		recordedStatus := statusCode
