@@ -92,10 +92,11 @@ type OpenAIRespMsg struct {
 }
 
 type OpenAIUsage struct {
-	PromptTokens        int                  `json:"prompt_tokens"`
-	CompletionTokens    int                  `json:"completion_tokens"`
-	TotalTokens         int                  `json:"total_tokens"`
-	PromptTokensDetails *OpenAIPromptDetails `json:"prompt_tokens_details,omitempty"`
+	PromptTokens         int                  `json:"prompt_tokens"`
+	CompletionTokens     int                  `json:"completion_tokens"`
+	TotalTokens          int                  `json:"total_tokens"`
+	PromptTokensDetails  *OpenAIPromptDetails `json:"prompt_tokens_details,omitempty"`
+	PromptCacheHitTokens int                  `json:"prompt_cache_hit_tokens,omitempty"`
 }
 
 type OpenAIPromptDetails struct {
@@ -359,6 +360,7 @@ func OpenAIUnaryToGemini(resp *OpenAIResponse, modelLabel string) (*GeminiRespon
 			for _, tc := range ch.Message.ToolCalls {
 				args := decodeToolArgs(tc.Function.Arguments)
 				parts = append(parts, GeminiPart{
+					ThoughtSignature: PlaceholderThoughtSignature,
 					FunctionCall: &GeminiFunctionCall{
 						ID:   tc.ID,
 						Name: tc.Function.Name,
@@ -509,7 +511,8 @@ func StreamOpenAIToGemini(src io.Reader, modelLabel string, emitChunk func(*Gemi
 				Content: &GeminiContent{
 					Role: "model",
 					Parts: []GeminiPart{{
-						FunctionCall: &GeminiFunctionCall{ID: at.id, Name: at.name, Args: args},
+						ThoughtSignature: PlaceholderThoughtSignature,
+						FunctionCall:     &GeminiFunctionCall{ID: at.id, Name: at.name, Args: args},
 					}},
 				},
 			}},

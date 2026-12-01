@@ -11,12 +11,14 @@ import (
 var allowedAPITypes = map[string]bool{
 	"anthropic-messages": true,
 	"openai-compatible":  true,
+	"openai-responses":   true,
 }
 
 var allowedAuthTypes = map[string]bool{
-	"apiKey": true,
-	"bearer": true,
-	"none":   true,
+	"apiKey":        true,
+	"bearer":        true,
+	"none":          true,
+	"chatgpt-oauth": true,
 }
 
 // ValidateConfig checks all structural and security invariants before persisting.
@@ -53,16 +55,29 @@ func ValidateConfig(cfg *Config) error {
 		if !allowedAPITypes[p.API] {
 			return fmt.Errorf("provider %q: unsupported api type %q", p.ID, p.API)
 		}
+		if p.AuthType == "siwc" {
+			p.AuthType = "chatgpt-oauth"
+		}
 		if p.AuthType == "" {
-			p.AuthType = "apiKey"
+			if p.API == "openai-compatible" || p.API == "openai-responses" {
+				p.AuthType = "bearer"
+			} else {
+				p.AuthType = "apiKey"
+			}
 		}
 		if !allowedAuthTypes[p.AuthType] {
 			return fmt.Errorf("provider %q: unsupported auth type %q", p.ID, p.AuthType)
 		}
+		if p.AuthType == "chatgpt-oauth" {
+			p.API = "openai-responses"
+			if strings.TrimSpace(p.BaseURL) == "" {
+				p.BaseURL = "https://api.openai.com/v1"
+			}
+		}
 		if err := ValidateUpstreamURL(p.BaseURL, cfg.Server.AllowInsecureLAN); err != nil {
 			return fmt.Errorf("provider %q: %w", p.ID, err)
 		}
-		if p.Enabled && p.AuthType != "none" && p.APIKey.IsEmpty() {
+		if p.Enabled && p.AuthType != "none" && p.AuthType != "chatgpt-oauth" && p.APIKey.IsEmpty() {
 			return fmt.Errorf("provider %q: apiKey is required when enabled", p.ID)
 		}
 

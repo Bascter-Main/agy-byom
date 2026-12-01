@@ -123,9 +123,6 @@ func RunMCPServer(gatewayBaseURL string) error {
 
 func handleMCPTool(client *http.Client, baseURL, name string) (string, bool) {
 	endpoint := baseURL + "/api/v1/overview"
-	if name == "byom_routes" {
-		endpoint = baseURL + "/api/v1/config"
-	}
 	res, err := client.Get(endpoint)
 	if err != nil {
 		return fmt.Sprintf("agy-byom gateway not reachable at %s: %v. Start it with `agy-byom serve`.", baseURL, err), true

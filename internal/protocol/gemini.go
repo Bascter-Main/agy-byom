@@ -1,10 +1,77 @@
 package protocol
 
-import "encoding/json"
+import (
+	"encoding/base64"
+	"encoding/json"
+	"strings"
+)
+
+const (
+	rawPlaceholderThoughtSignature  = "skip_thought_signature_validator"
+	anthropicThoughtSignaturePrefix = "agy-anthropic-sig-v1:"
+	rawThoughtSignaturePrefix       = "agy-raw-sig-v1:"
+
+	// PlaceholderThoughtSignature is the standard-base64 encoding of
+	// "skip_thought_signature_validator". Gemini protobuf / Go SDK clients
+	// unmarshal Part.thoughtSignature into []byte, so every emitted
+	// thoughtSignature must be valid standard base64.
+	PlaceholderThoughtSignature = "c2tpcF90aG91Z2h0X3NpZ25hdHVyZV92YWxpZGF0b3I="
+)
+
+// IsPlaceholderThoughtSignature reports whether sig is empty or represents the
+// synthetic Gemini placeholder thought signature (in either base64 or raw form).
+func IsPlaceholderThoughtSignature(sig string) bool {
+	s := strings.TrimSpace(sig)
+	return s == "" || s == PlaceholderThoughtSignature || s == rawPlaceholderThoughtSignature
+}
+
+// EncodeThoughtSignature wraps an Anthropic thinking signature with a
+// provider-scoped prefix and encodes it as canonical standard base64.
+// This guarantees two invariants:
+//  1. Gemini protobuf / Go []byte clients can always unmarshal and round-trip
+//     it bit-for-bit regardless of whether the upstream emitted base64, hex,
+//     or arbitrary opaque tokens.
+//  2. On replay, DecodeAnthropicThoughtSignature can distinguish genuine
+//     Anthropic signatures from foreign Gemini native or OpenAI Responses
+//     signatures when switching models mid-conversation.
+func EncodeThoughtSignature(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if s == rawPlaceholderThoughtSignature || s == PlaceholderThoughtSignature {
+		return PlaceholderThoughtSignature
+	}
+	return base64.StdEncoding.EncodeToString(append([]byte(anthropicThoughtSignaturePrefix), []byte(s)...))
+}
+
+// DecodeAnthropicThoughtSignature unwraps an Anthropic thinking block signature
+// produced by EncodeThoughtSignature. Placeholder signatures, foreign Gemini
+// native thought signatures, and OpenAI Responses replay blobs return "" so
+// switching models mid-conversation never triggers HTTP 400 from Anthropic.
+func DecodeAnthropicThoughtSignature(sig string) string {
+	if IsPlaceholderThoughtSignature(sig) {
+		return ""
+	}
+	s := strings.TrimSpace(sig)
+	decoded, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		return ""
+	}
+	dec := string(decoded)
+	if strings.HasPrefix(dec, anthropicThoughtSignaturePrefix) {
+		return strings.TrimPrefix(dec, anthropicThoughtSignaturePrefix)
+	}
+	if strings.HasPrefix(dec, rawThoughtSignaturePrefix) {
+		return strings.TrimPrefix(dec, rawThoughtSignaturePrefix)
+	}
+	return ""
+}
 
 // Gemini GenerateContentRequest models the Gemini v1beta wire payload sent by
 // Antigravity CLI / Desktop App and Gemini SDKs.
 type GeminiRequest struct {
+	SessionID         string            `json:"sessionId,omitempty"`
 	Contents          []GeminiContent   `json:"contents"`
 	SystemInstruction *GeminiContent    `json:"systemInstruction,omitempty"`
 	SystemInstSnake   *GeminiContent    `json:"system_instruction,omitempty"`

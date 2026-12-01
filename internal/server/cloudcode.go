@@ -359,7 +359,7 @@ func byomModelAlias(m config.ModelConfig) string {
 	return strings.ToLower(m.ID)
 }
 
-func enabledBYOMBaseKeys(cfg config.Config) []string {
+func enabledBYOMKeysForRole(cfg config.Config, role string) []string {
 	var keys []string
 	seen := map[string]bool{}
 	for _, p := range cfg.Providers {
@@ -367,7 +367,7 @@ func enabledBYOMBaseKeys(cfg config.Config) []string {
 			continue
 		}
 		for _, m := range p.Models {
-			if !m.Enabled {
+			if !m.Enabled || !m.AllowsRole(role) {
 				continue
 			}
 			k := "byom/" + byomModelAlias(m)
@@ -382,8 +382,8 @@ func enabledBYOMBaseKeys(cfg config.Config) []string {
 
 // InjectOrchestratorRolesIntoExperiments adds enabled BYOM model base IDs to the
 // `orchestrator-model-roles` Mendel flag returned by `/v1internal:listExperiments`
-// so they pass Antigravity UI's Executor Model allowlist filter alongside native
-// executors without patching app binaries.
+// so they pass Antigravity UI's Orchestrator (Planner) & Executor allowlists
+// alongside native models without patching app binaries.
 func InjectOrchestratorRolesIntoExperiments(doc map[string]any, cfg config.Config) {
 	flags, _ := doc["flags"].([]any)
 	doc["flags"] = injectOrchestratorRolesFlagList(flags, cfg)
@@ -402,9 +402,24 @@ func InjectOrchestratorRolesIntoAICodeConfig(doc map[string]any, cfg config.Conf
 	expCfg["experimentFlags"] = injectOrchestratorRolesFlagList(flags, cfg)
 }
 
+func appendUniqueStrings(dst []string, add []string) []string {
+	seen := make(map[string]bool, len(dst))
+	for _, s := range dst {
+		seen[s] = true
+	}
+	for _, s := range add {
+		if !seen[s] {
+			seen[s] = true
+			dst = append(dst, s)
+		}
+	}
+	return dst
+}
+
 func injectOrchestratorRolesFlagList(flags []any, cfg config.Config) []any {
-	byomKeys := enabledBYOMBaseKeys(cfg)
-	if len(byomKeys) == 0 {
+	orchKeys := enabledBYOMKeysForRole(cfg, "orchestrator")
+	execKeys := enabledBYOMKeysForRole(cfg, "executor")
+	if len(orchKeys) == 0 && len(execKeys) == 0 {
 		return flags
 	}
 
@@ -434,16 +449,8 @@ func injectOrchestratorRolesFlagList(flags []any, cfg config.Config) []any {
 		}
 	}
 
-	seen := map[string]bool{}
-	for _, e := range roles.Executors {
-		seen[e] = true
-	}
-	for _, k := range byomKeys {
-		if !seen[k] {
-			seen[k] = true
-			roles.Executors = append(roles.Executors, k)
-		}
-	}
+	roles.Orchestrators = appendUniqueStrings(roles.Orchestrators, orchKeys)
+	roles.Executors = appendUniqueStrings(roles.Executors, execKeys)
 
 	encoded, err := json.Marshal(roles)
 	if err != nil {
@@ -527,14 +534,18 @@ func buildCatalogModelEntry(slot string, m config.ModelConfig, cfg config.Config
 		mimeTypes["video/mp4"] = true
 	}
 
+	const hostOutputReserve = 40000
 	maxTok := m.ContextWindow
 	if maxTok <= 0 {
-		maxTok = 1000000
+		maxTok = 200000
 	}
 	maxOut := m.MaxTokens
 	if maxOut <= 0 {
 		maxOut = 65536
 	}
+	// Antigravity compacts at maxTokens - max(maxOutputTokens, 40000), so pad
+	// catalog maxTokens by that reserve to avoid premature compaction.
+	catalogMaxTok := maxTok + max(maxOut, hostOutputReserve)
 
 	modelURL := "gemini-api://" + m.ID
 	if m.Reasoning && effortSuffix != "" {
@@ -545,8 +556,9 @@ func buildCatalogModelEntry(slot string, m config.ModelConfig, cfg config.Config
 		"model":                      slot,
 		"displayName":                displayName,
 		"modelUrl":                   modelURL,
-		"maxTokens":                  maxTok,
+		"maxTokens":                  catalogMaxTok,
 		"maxOutputTokens":            maxOut,
+		"recommended":                true,
 		"supportsThinking":           m.Reasoning,
 		"supportsThoughtCirculation": m.Reasoning,
 		"supportsImages":             supportsImg,

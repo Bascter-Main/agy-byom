@@ -98,6 +98,7 @@ WantedBy=default.target
 	}
 	if err := exec.Command("systemctl", "--user", "daemon-reload").Run(); err == nil {
 		_ = exec.Command("systemctl", "--user", "enable", "--now", "agy-byom.service").Run()
+		_ = exec.Command("systemctl", "--user", "restart", "agy-byom.service").Run()
 	}
 	return fmt.Sprintf("Installed and enabled systemd user service at %s", unitPath), nil
 }

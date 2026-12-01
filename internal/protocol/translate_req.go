@@ -5,19 +5,21 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"agy-byom/internal/config"
 )
 
 // TranslateOptions customizes how a Gemini request is mapped to an upstream
-// Anthropic Messages request.
+// Anthropic Messages or OpenAI request.
 type TranslateOptions struct {
 	Model          config.ModelConfig
 	Stream         bool
 	EffortOverride string // Non-empty overrides model/client effort (e.g., background guard -> "minimal")
-	PromptCache    bool   // Inject ephemeral cache_control breakpoints
+	PromptCache    bool   // Inject ephemeral cache_control breakpoints / prompt_cache_key
 	SkipCache      bool   // True for background utility calls so they don't create dead cache entries
+	PromptCacheKey string // Optional cache key for OpenAI Responses / OpenAI endpoints
 }
 
 // GeminiToAnthropic converts a Gemini GenerateContentRequest into an Anthropic
@@ -163,8 +165,8 @@ func GeminiToAnthropic(req *GeminiRequest, opts TranslateOptions) (*AnthropicReq
 					if p.Text != "" {
 						thoughtText.WriteString(p.Text)
 					}
-					if p.ThoughtSignature != "" {
-						thoughtSig = p.ThoughtSignature
+					if sig := DecodeAnthropicThoughtSignature(p.ThoughtSignature); sig != "" {
+						thoughtSig = sig
 					}
 				}
 				continue
@@ -497,7 +499,7 @@ func serializeToolResponse(resp map[string]any) string {
 }
 
 // normalizeJSONSchema converts Gemini uppercase schema types (OBJECT, STRING, ...)
-// recursively to standard JSON Schema lowercase types expected by Anthropic.
+// and string-encoded integer keywords recursively to standard JSON Schema.
 func normalizeJSONSchema(in map[string]any) map[string]any {
 	if in == nil {
 		return nil
@@ -511,6 +513,14 @@ func normalizeJSONSchema(in map[string]any) map[string]any {
 			if s, ok := v.(string); ok {
 				out[k] = strings.ToLower(s)
 				continue
+			}
+		}
+		if isSchemaIntKeyword(k) {
+			if s, ok := v.(string); ok {
+				if n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64); err == nil {
+					out[k] = n
+					continue
+				}
 			}
 		}
 		switch typed := v.(type) {
@@ -536,6 +546,15 @@ func normalizeJSONSchema(in map[string]any) map[string]any {
 		}
 	}
 	return out
+}
+
+func isSchemaIntKeyword(key string) bool {
+	switch key {
+	case "minItems", "maxItems", "minLength", "maxLength", "minProperties", "maxProperties":
+		return true
+	default:
+		return false
+	}
 }
 
 func attachTailCacheControl(messages []AnthropicMessage) {

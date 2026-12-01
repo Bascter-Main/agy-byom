@@ -212,8 +212,9 @@ func TestCloudCodeListExperimentsInjectsBYOMExecutors(t *testing.T) {
 	if err := json.Unmarshal([]byte(rolesRaw), &roles); err != nil {
 		t.Fatalf("unmarshal roles: %v", err)
 	}
-	if len(roles.Orchestrators) != 1 || roles.Orchestrators[0] != "gemini-4-neon" {
-		t.Fatalf("unexpected orchestrators: %+v", roles.Orchestrators)
+	wantOrch := []string{"gemini-4-neon", "byom/qwen4-max"}
+	if strings.Join(roles.Orchestrators, ",") != strings.Join(wantOrch, ",") {
+		t.Fatalf("expected orchestrators %v, got %v", wantOrch, roles.Orchestrators)
 	}
 	wantExec := []string{"gemini-4-hydrogen", "claude-sonnet-5-5", "byom/qwen4-max"}
 	if strings.Join(roles.Executors, ",") != strings.Join(wantExec, ",") {
@@ -289,10 +290,15 @@ func TestAICodeFetchConfigInjectsBYOMExecutors(t *testing.T) {
 		t.Fatalf("expected 1 flag, got %+v", doc.ExperimentConfig.ExperimentFlags)
 	}
 	var roles struct {
-		Executors []string `json:"executors"`
+		Orchestrators []string `json:"orchestrators"`
+		Executors     []string `json:"executors"`
 	}
 	if err := json.Unmarshal([]byte(doc.ExperimentConfig.ExperimentFlags[0].StringValue), &roles); err != nil {
 		t.Fatalf("unmarshal roles: %v", err)
+	}
+	wantOrch := "gemini-4-neon,byom/minimax-m3.1-flash"
+	if strings.Join(roles.Orchestrators, ",") != wantOrch {
+		t.Fatalf("expected orchestrators %s, got %v", wantOrch, roles.Orchestrators)
 	}
 	want := "gemini-4-hydrogen,byom/minimax-m3.1-flash"
 	if strings.Join(roles.Executors, ",") != want {

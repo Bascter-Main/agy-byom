@@ -36,12 +36,13 @@ type ProviderConfig struct {
 	ID            string            `json:"id"`
 	Name          string            `json:"name"`
 	Enabled       bool              `json:"enabled"`
-	API           string            `json:"api"`     // "anthropic-messages" (default)
-	BaseURL       string            `json:"baseUrl"` // e.g., https://api.example.com
-	AuthType      string            `json:"auth"`    // "apiKey" (x-api-key) or "bearer" (Authorization: Bearer)
-	APIKey        SecretString      `json:"apiKey"`  // Redacted on standard MarshalJSON
+	API           string            `json:"api"`                 // "anthropic-messages", "openai-compatible", or "openai-responses"
+	BaseURL       string            `json:"baseUrl"`             // e.g., https://api.example.com
+	AuthType      string            `json:"auth"`                // "apiKey", "bearer", "none", or "chatgpt-oauth"
+	APIKey        SecretString      `json:"apiKey"`              // Redacted on standard MarshalJSON
+	AccountID     string            `json:"accountId,omitempty"` // Linked OAuth account ID (for chatgpt-oauth)
 	CustomHeaders map[string]string `json:"customHeaders,omitempty"`
-	Source        string            `json:"source,omitempty"` // "omp" or "manual"
+	Source        string            `json:"source,omitempty"` // "manual", "local", "chatgpt", or legacy "omp"
 	Models        []ModelConfig     `json:"models"`
 }
 
@@ -65,13 +66,15 @@ func (p ProviderConfig) MarshalJSON() ([]byte, error) {
 }
 
 // NormalizeAPIType maps common provider API dialect aliases to the canonical
-// values accepted by ValidateConfig ("anthropic-messages" or "openai-compatible").
+// values accepted by ValidateConfig ("anthropic-messages", "openai-compatible", or "openai-responses").
 func NormalizeAPIType(api string) string {
 	switch strings.ToLower(strings.TrimSpace(api)) {
 	case "", "anthropic", "anthropic-messages":
 		return "anthropic-messages"
 	case "openai", "openai-compatible", "openai-completions", "chat-completions":
 		return "openai-compatible"
+	case "openai-responses", "responses":
+		return "openai-responses"
 	default:
 		return strings.TrimSpace(api)
 	}
@@ -96,8 +99,23 @@ type ModelConfig struct {
 	MaxTokens     int            `json:"maxTokens"`
 	DefaultMaxOut int            `json:"defaultMaxOut"` // Safe default max_tokens when client omits it
 	SupportsTools bool           `json:"supportsTools"`
+	Roles         []string       `json:"roles,omitempty"`    // Optional: ["orchestrator","executor"]; empty allows both
 	Priority      int            `json:"priority,omitempty"` // Lower = preferred for tie-break
 	Tags          []string       `json:"tags,omitempty"`     // e.g., ["unlimited", "fast"]
+}
+
+// AllowsRole reports whether the model is permitted in the given Orchestrator
+// role ("orchestrator" or "executor"). When Roles is empty, both are allowed.
+func (m ModelConfig) AllowsRole(role string) bool {
+	if len(m.Roles) == 0 {
+		return true
+	}
+	for _, r := range m.Roles {
+		if strings.EqualFold(strings.TrimSpace(r), role) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m ModelConfig) SupportsMedia(kind string) bool {

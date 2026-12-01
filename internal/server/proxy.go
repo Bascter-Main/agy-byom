@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -111,9 +113,12 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 		var ttftMs int64
 		var usage protocol.UsageSnapshot
 		var callErr error
-		if target.Provider.API == "openai-compatible" {
+		switch target.Provider.API {
+		case "openai-compatible":
 			statusCode, ttftMs, usage, callErr = s.executeOpenAITarget(r.Context(), w, cfg, &gReq, target, isStream, wantSSE)
-		} else {
+		case "openai-responses":
+			statusCode, ttftMs, usage, callErr = s.executeResponsesTarget(r.Context(), w, cfg, &gReq, target, isStream, wantSSE)
+		default:
 			statusCode, ttftMs, usage, callErr = s.executeAnthropicTarget(r.Context(), w, cfg, &gReq, target, isStream, wantSSE)
 		}
 		latencyMs := time.Since(start).Milliseconds()
@@ -391,12 +396,25 @@ func parseGeminiActionPath(path string) (model string, action string, ok bool) {
 	//   /v1/models/<model>:<action>
 	//   /models/<model>:<action>
 	//   /models/<prefix>/v1beta/models/<model>:<action>
+	//   including model IDs containing "models/" (e.g. accounts/fireworks/models/deepseek-v3)
 	p := strings.TrimPrefix(path, "/")
-	idx := strings.LastIndex(p, "models/")
-	if idx < 0 {
-		return "", "", false
+	var rest string
+	switch {
+	case strings.Contains(p, "v1beta/models/"):
+		idx := strings.Index(p, "v1beta/models/")
+		rest = p[idx+len("v1beta/models/"):]
+	case strings.Contains(p, "v1/models/"):
+		idx := strings.Index(p, "v1/models/")
+		rest = p[idx+len("v1/models/"):]
+	case strings.HasPrefix(p, "models/"):
+		rest = strings.TrimPrefix(p, "models/")
+	default:
+		idx := strings.Index(p, "models/")
+		if idx < 0 {
+			return "", "", false
+		}
+		rest = p[idx+len("models/"):]
 	}
-	rest := p[idx+len("models/"):]
 	colon := strings.LastIndex(rest, ":")
 	if colon <= 0 || colon == len(rest)-1 {
 		return "", "", false
@@ -409,6 +427,16 @@ func parseGeminiActionPath(path string) (model string, action string, ok bool) {
 	default:
 		return "", "", false
 	}
+}
+
+func hasVersionedOrOpenAISuffix(baseURL string) bool {
+	low := strings.ToLower(strings.TrimRight(strings.TrimSpace(baseURL), "/"))
+	for _, suf := range []string{"/v1", "/v2", "/v3", "/v4", "/v1beta", "/v1beta/openai", "/openai"} {
+		if strings.HasSuffix(low, suf) {
+			return true
+		}
+	}
+	return false
 }
 
 func buildAnthropicMessagesURL(baseURL string) string {
@@ -427,7 +455,7 @@ func buildOpenAIChatURL(baseURL string) string {
 	if strings.HasSuffix(b, "/chat/completions") {
 		return b
 	}
-	if strings.HasSuffix(b, "/v1") {
+	if hasVersionedOrOpenAISuffix(b) {
 		return b + "/chat/completions"
 	}
 	return b + "/v1/chat/completions"
@@ -470,9 +498,10 @@ func (s *Server) executeOpenAITarget(
 		if isStream {
 			httpReq.Header.Set("Accept", "text/event-stream")
 		}
-		// OpenAI-compatible endpoints default to Bearer unless explicitly apiKey/none
+		// OpenAI-compatible endpoints default to Bearer when AuthType is unset,
+		// while preserving explicit apiKey (x-api-key) or none.
 		p := target.Provider
-		if p.AuthType == "" || p.AuthType == "apiKey" {
+		if p.AuthType == "" {
 			p.AuthType = "bearer"
 		}
 		applyProviderAuth(httpReq, p)
@@ -522,6 +551,146 @@ func (s *Server) executeOpenAITarget(
 		return http.StatusOK, ttft, usage, nil
 	}
 
+	return s.writeGeminiStreamResponse(w, reqStart, wantSSE, target, func(emit func(*protocol.GeminiResponse) error) (protocol.UsageSnapshot, error) {
+		return protocol.StreamOpenAIToGemini(resp.Body, target.Ref, emit)
+	})
+}
+
+func buildOpenAIResponsesURL(baseURL string) string {
+	b := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if strings.HasSuffix(b, "/responses") {
+		return b
+	}
+	if hasVersionedOrOpenAISuffix(b) {
+		return b + "/responses"
+	}
+	return b + "/v1/responses"
+}
+
+func isOfficialOpenAIBase(baseURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(u.Host, "api.openai.com")
+}
+
+func derivePromptCacheKey(providerID, modelID string) string {
+	sum := sha256.Sum256([]byte(providerID + ":" + modelID))
+	return "agy-byom-" + hex.EncodeToString(sum[:8])
+}
+
+func (s *Server) executeResponsesTarget(
+	ctx context.Context,
+	w http.ResponseWriter,
+	cfg config.Config,
+	gReq *protocol.GeminiRequest,
+	target router.ResolvedTarget,
+	isStream bool,
+	wantSSE bool,
+) (int, int64, protocol.UsageSnapshot, error) {
+	officialOpenAI := isOfficialOpenAIBase(target.Provider.BaseURL)
+
+	// OpenAI's official /v1/responses endpoint streams reliably and returns
+	// full usage + encrypted reasoning on response.completed.
+	rReq, err := protocol.GeminiToResponses(gReq, protocol.ResponsesOptions{
+		TranslateOptions: protocol.TranslateOptions{
+			Model:          target.Model,
+			Stream:         isStream,
+			EffortOverride: target.EffortOverride,
+			PromptCache:    cfg.Routing.PromptCacheControl,
+			SkipCache:      target.Reason == "background-guard",
+			PromptCacheKey: derivePromptCacheKey(target.Provider.ID, target.Model.ID),
+		},
+		OfficialOpenAI: officialOpenAI,
+	})
+	if err != nil {
+		return http.StatusBadRequest, 0, protocol.UsageSnapshot{}, err
+	}
+	payload, err := json.Marshal(rReq)
+	if err != nil {
+		return http.StatusInternalServerError, 0, protocol.UsageSnapshot{}, err
+	}
+
+	prov := target.Provider
+	endpoint := buildOpenAIResponsesURL(prov.BaseURL)
+	if prov.AuthType == "" {
+		prov.AuthType = "bearer"
+	}
+
+	reqStart := time.Now()
+	retries := max(0, cfg.Guardrails.MaxRetries)
+	var resp *http.Response
+	var reqErr error
+	for try := 0; ; try++ {
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+		if err != nil {
+			return http.StatusBadRequest, 0, protocol.UsageSnapshot{}, err
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		if isStream {
+			httpReq.Header.Set("Accept", "text/event-stream")
+		}
+		applyProviderAuth(httpReq, prov)
+
+		resp, reqErr = s.httpClient.Do(httpReq)
+		if reqErr == nil && (resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests || try >= retries) {
+			break
+		}
+		if resp != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			resp = nil
+		}
+		select {
+		case <-ctx.Done():
+			return http.StatusGatewayTimeout, 0, protocol.UsageSnapshot{}, ctx.Err()
+		case <-time.After(time.Duration(250*(try+1)) * time.Millisecond):
+		}
+	}
+	if reqErr != nil {
+		return http.StatusBadGateway, 0, protocol.UsageSnapshot{}, fmt.Errorf("upstream network error (%s): %w", target.Provider.ID, reqErr)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		msg := strings.TrimSpace(string(errBody))
+		if len(msg) > 400 {
+			msg = msg[:400]
+		}
+		return resp.StatusCode, 0, protocol.UsageSnapshot{}, fmt.Errorf("upstream %s HTTP %d: %s", target.Provider.ID, resp.StatusCode, msg)
+	}
+
+	if !isStream {
+		ttft := time.Since(reqStart).Milliseconds()
+		var rResp protocol.ResponsesObject
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&rResp); err != nil {
+			return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, fmt.Errorf("decode responses unary payload: %w", err)
+		}
+		gResp, usage, cerr := protocol.ResponsesUnaryToGemini(&rResp, target.Ref, officialOpenAI)
+		if cerr != nil {
+			return http.StatusBadGateway, ttft, usage, cerr
+		}
+		w.Header().Set("X-BYOM-Provider", target.Provider.ID)
+		w.Header().Set("X-BYOM-Model", target.Model.ID)
+		w.Header().Set("X-BYOM-Route", target.Reason)
+		writeJSON(w, http.StatusOK, gResp)
+		return http.StatusOK, ttft, usage, nil
+	}
+
+	return s.writeGeminiStreamResponse(w, reqStart, wantSSE, target, func(emit func(*protocol.GeminiResponse) error) (protocol.UsageSnapshot, error) {
+		return protocol.StreamResponsesToGemini(resp.Body, target.Ref, officialOpenAI, emit)
+	})
+}
+
+func (s *Server) writeGeminiStreamResponse(
+	w http.ResponseWriter,
+	reqStart time.Time,
+	wantSSE bool,
+	target router.ResolvedTarget,
+	run func(emit func(*protocol.GeminiResponse) error) (protocol.UsageSnapshot, error),
+) (int, int64, protocol.UsageSnapshot, error) {
 	flusher, _ := w.(http.Flusher)
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -541,7 +710,7 @@ func (s *Server) executeOpenAITarget(
 	if !wantSSE {
 		_, _ = io.WriteString(w, "[")
 	}
-	usage, streamErr := protocol.StreamOpenAIToGemini(resp.Body, target.Ref, func(chunk *protocol.GeminiResponse) error {
+	usage, streamErr := run(func(chunk *protocol.GeminiResponse) error {
 		if !firstChunk {
 			firstChunk = true
 			ttftMs = time.Since(reqStart).Milliseconds()
