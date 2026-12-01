@@ -21,8 +21,8 @@
      - Places sliding `ephemeral` cache breakpoints within Anthropic's 4-breakpoint limit.
    - **OpenAI Chat Completions** (`openai.go`):
      - Translates unary and streaming `/v1/chat/completions`, `reasoning_effort`, enforces tool-call/result pairing (`sanitizeOpenAIMessages`), preserves explicit notices for non-image media/files, reads both `prompt_tokens_details.cached_tokens` and DeepSeek `prompt_cache_hit_tokens`, and emits streamed tool calls sorted by index.
-   - **OpenAI Responses API & ChatGPT Subscription OAuth** (`responses.go`, `internal/auth/siwc.go`):
-     - Translates unary and streaming `/v1/responses` with `instructions`, `input` items, `reasoning.effort`, `prompt_cache_key`, and encrypted reasoning replay (`agy-openai-reasoning-v1:` in `thoughtSignature`).
+   - **OpenAI Responses API & ChatGPT Subscription OAuth** (`responses.go`, `replay_cache.go`, `internal/auth/siwc.go`):
+     - Translates unary and streaming `/v1/responses` with `instructions`, `input` items, `reasoning.effort`, `prompt_cache_key`, and encrypted reasoning replay stored server-side in `ReplayCache` (emitting only `PlaceholderThoughtSignature` on the Gemini wire — see Section 4 below).
      - For `chatgpt-oauth` (`auth.openai.com` PKCE + OIDC/JWKS verification), routes system prompts into a leading `developer` message, omits unsupported `max_output_tokens`, and refreshes tokens automatically with `0600` persistence.
 
 ### B. CloudCode & AICode Interception (`internal/server/cloudcode.go`)
@@ -31,7 +31,7 @@
   - `POST /v1internal:fetchAvailableModels` → `InjectBYOMModelsIntoCatalog` (sets `recommended: true` and pads catalog `maxTokens` with Antigravity's 40K host output reserve)
   - `POST /v1internal:listExperiments` → `InjectOrchestratorRolesIntoExperiments` (injects BYOM models into both `orchestrators` and `executors`, respecting per-model `roles` filters)
   - `GET /v1alpha:fetchConfig` (AICode Mendel) → `InjectOrchestratorRolesIntoAICodeConfig`
-- All other CloudCode/AICode traffic—including every prompt sent to native Google/Claude/GPT models—is forwarded unmodified via `handleUpstreamPassthrough` with the session's own OAuth headers.
+- All other CloudCode/AICode traffic—including every prompt sent to native Google/Claude/GPT models—is forwarded via `handleUpstreamPassthrough` with the session's own OAuth headers. On `POST` `:generateContent`, `:streamGenerateContent`, and `:countTokens`, `sanitizeCloudCodeRequestBody` strips only legacy BYOM-synthetic `thoughtSignature` markers (fail-open; genuine native Google signatures and untouched bodies pass through byte-for-byte).
 
 ### B2. Three Integration Surfaces (`internal/antigravity/`)
 
@@ -60,7 +60,7 @@ There are three distinct "cache" concepts; agy-byom only manages the third:
 ## 2. Antigravity Plugin & BYOM Studio (`plugin/`)
 
 The bundled Antigravity plugin gives you an all-in-one **BYOM Studio** control plane directly inside Antigravity IDE alongside agent observability tools:
-- **BYOM Studio Sidecar (`plugin/sidecars/byom_studio/`)**: full 5-tab UI tailored for the IDE side pane (`Overview`, `Providers & APIs`, `Routing & Safety`, `Feed`, `Antigravity Sync`) — configure any custom provider and API dialect (`anthropic-messages` or `openai-compatible`), manage custom headers & thinking parameters, tune guardrails, sync `settings.json`, and monitor live telemetry without opening an external browser.
+- **BYOM Studio Sidecar (`plugin/sidecars/byom_studio/`)**: host-themed 3-tab UI tailored for the Antigravity side pane (`Models`, `Connect`, `More` → `Usage` / `Activity` / `Routing` / `Integration`) — configure any custom provider and API dialect (`anthropic-messages`, `openai-compatible`, `openai-responses`, or ChatGPT OAuth), toggle models with immediate sync, manage custom headers & thinking parameters behind progressive disclosure, tune guardrails, sync `settings.json`, and monitor live telemetry without opening an external browser.
 - **MCP Server (`plugin/mcp_config.json`)**: exposes read-only tools `byom_status`, `byom_stats`, and `byom_routes` for agents.
 - **No lifecycle hooks**: plugin versions ≤ 1.0.0 shipped a `SessionStart` status-banner hook, but the Antigravity IDE language server (2.5.x) panics (`type mismatch: cannot convert string to message` in its proto scrubber) when a hook returns an `injectSteps` payload — killing the chat session ("Failed to fetch"). The plugin no longer registers any hooks; `install-plugin` removes stale `hooks.json` from older installs, and `agy-byom hook session-start` is a `{}` no-op for backward compatibility. Status lives in the Studio UI and MCP tools.
 
@@ -75,3 +75,24 @@ The bundled Antigravity plugin gives you an all-in-one **BYOM Studio** control p
 | Outbound SSRF | Remote URLs require `https://`; cloud metadata / link-local hosts blocked; `CheckRedirect` re-validates every hop, blocks pivots to loopback/private IPs, and strips credentials cross-host | `internal/config/validate.go`, `server.go` |
 | Secret Hygiene | `SecretString` masks API keys; `ProviderConfig.MarshalJSON` masks all `CustomHeaders`; `0600` vault in `0700` dir with atomic writes and symlink rejection | `internal/config/secret.go`, `types.go`, `store.go` |
 | Telemetry Privacy | Prompts are never persisted; `sanitizeTelemetryError` redacts/strips upstream HTTP 4xx/5xx body echoes before saving `metrics.json` | `internal/server/proxy.go`, `internal/telemetry/store.go` |
+
+---
+
+## 4. Lessons Learned & Protocol Invariants
+
+Hard-won invariants from production debugging in Antigravity Orchestrator/Executor and mixed native + BYOM sessions. Do not regress these when touching `internal/protocol/` or `internal/server/`:
+
+### 1. Never emit BYOM-synthetic `thoughtSignature` blobs on the Gemini wire
+- **Incident:** Embedding provider replay data (`agy-openai-reasoning-v1:`, `agy-anthropic-sig-v1:`, `agy-raw-sig-v1:`) inside Gemini `Part.thoughtSignature` worked while staying on the same BYOM model, but poisoned the conversation transcript as soon as Antigravity switched back to a native Gemini model (e.g., Plan → Execution → Plan review in **Orchestrator (Neon) + GPT-6-Luna Executor** mode, or manual model switch). Google (`generativelanguage.googleapis.com` / Cloud Code) rejects any foreign opaque signature with `HTTP 400 INVALID_THOUGHT_SIGNATURE ("Corrupted thought signature.")`.
+- **Invariant:**
+  - Every `thoughtSignature` emitted on the Gemini wire MUST be valid standard base64 (Antigravity's Go protobuf client unmarshals `Part.thoughtSignature` into `[]byte` and fails with `illegal base64 data` on raw strings like `"skip_thought_signature_validator"`). Use `protocol.PlaceholderThoughtSignature` (`"c2tpcF90aG91Z2h0X3NpZ25hdHVyZV92YWxpZGF0b3I="`).
+  - Never smuggle provider-specific replay blobs through `Part.thoughtSignature` on outgoing Gemini responses. Store replay data server-side in the bounded, TTL-expiring, thread-safe in-memory `ReplayCache` (`internal/protocol/replay_cache.go`; zero disk persistence).
+  - For OpenAI Responses (`internal/protocol/responses.go`), cache replay prefixes only for official OpenAI endpoints when the prefix is non-empty and every `reasoning` item carries non-empty `encrypted_content` (`canReplayResponsesPrefix`).
+  - Keep `sanitizeCloudCodeRequestBody` (`internal/server/cloudcode.go`) as defense-in-depth for legacy transcripts that still carry old BYOM-synthetic markers: match ONLY `protocol.IsBYOMSyntheticThoughtSignature(sig)` (replace with `PlaceholderThoughtSignature` on `functionCall`/`function_call`, delete on thinking/other parts), fail open on parse/gzip errors, and never mutate genuine native Google signatures. Note that this passthrough sanitizer only sees native Gemini traffic when the Desktop Hook (`CLOUD_CODE_URL`) or IDE `jetski.cloudCodeUrl` routes native requests through `agy-byom`, so keeping emitted wire signatures clean at the source is the primary guarantee.
+
+### 2. Avoid identical consecutive tool-call polling loops against strict upstreams
+- **Incident:** Anthropic-compatible upstreams such as Qwen reject repeated consecutive rounds containing the exact same tool call name and arguments with `HTTP 400: Repetitive tool calls detected in the conversation history`.
+- **Invariant:** When building agent workflows or diagnostics on top of `agy-byom`, avoid polling with identical commands in tight loops; consolidate checks or wait reactively for completion notifications.
+
+### 3. Report real sync disk changes (`settingsChanged`) instead of guessing restart requirements
+- **Lesson:** Telling users to restart Antigravity on every config save or showing a permanent green "Ready" banner creates friction and fatigue. `ApplySync` (`internal/antigravity/settings.go`) compares bytes before writing CLI/IDE settings and desktop hook files so `SyncStatus.SettingsChanged` is `true` only when on-disk integration files actually changed — letting BYOM Studio show a quiet header when healthy and surface a dismissible restart hint only when needed.
