@@ -4,6 +4,53 @@ All notable changes to **agy-byom** are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## [1.3.0] - 2026-12-02
+
+### Added
+- **Usage tab with per-provider breakdown and live ChatGPT account quotas**:
+  expandable provider cards (requests, errors, cache hit rate, latency/TTFT,
+  token totals, per-model breakdown), persistent per-account telemetry
+  (`byAccount` with automatic backfill from recent history), and
+  `GET`/`POST /api/v1/chatgpt/usage` querying ChatGPT's
+  `/backend-api/wham/usage` endpoint with 60s caching, 401 refresh retry, and
+  dynamic window labels (5h, 7d, 30d) plus reset countdowns.
+- **ChatGPT multi-account pool & Codex OAuth**: Free/Plus/Pro support via
+  Codex OAuth and `~/.codex/auth.json` import, Fill-First and Round-Robin
+  (sticky window) rotation, automatic cooldowns on HTTP 429, and account
+  reordering/enable controls.
+- **Server-side `ReplayCache`**: bounded, TTL-expiring, thread-safe in-memory
+  cache for Anthropic thinking signatures and official OpenAI Responses
+  encrypted reasoning prefixes (zero disk persistence).
+- **Accurate `settingsChanged` sync status**: `ApplySync` and `RemoveSync`
+  compare on-disk bytes before writing CLI, IDE, and desktop hook files so
+  BYOM Studio only suggests restarting Antigravity when settings actually
+  changed.
+- **Bilingual documentation**: refreshed `README.md` and new Vietnamese
+  `README.vi.md` with updated screenshots (Usage, Models, Orchestrator &
+  Executor, Swarm) and Antigravity Additional Terms Section 6 clarity.
+
+### Changed
+- **BYOM Studio UX overhaul**: host-native Antigravity theme tokens via
+  `/preload.js` (automatic light/dark sync), 4-tab layout
+  (`Models`, `Usage`, `Connect`, `More`), quiet live status header (removed
+  permanent green Ready banner), immediate auto-apply on model toggles,
+  offline recovery guidance, and progressive `<details>` disclosure in
+  `Connect`.
+- **Removed OMP dependency**: removed `sync-omp`, `/api/v1/import/omp`, and
+  OMP UI references; existing configs are migrated automatically from
+  `source: "omp"` to `"manual"` without losing providers, models, or keys.
+
+### Fixed
+- **Cross-model `HTTP 400 INVALID_THOUGHT_SIGNATURE`**: stopped emitting
+  BYOM-synthetic signatures on the Gemini wire (always emitting
+  `PlaceholderThoughtSignature` and keeping replay state server-side), gated
+  Responses prefix caching to official endpoints with non-empty
+  `encrypted_content`, and added a fail-open Cloud Code / AICode passthrough
+  sanitizer for legacy transcripts.
+- **Service installer diagnostics**: `systemctl --user` and `launchctl`
+  failures during `install` now surface actionable errors instead of being
+  silently ignored.
+
 ## [1.2.0] — 2026-12-01
 
 ### Added
@@ -59,5 +106,6 @@ All notable changes to **agy-byom** are documented here. Format follows
   translation, BYOM Studio sidecar, MCP telemetry, CloudCode catalog
   injection, loopback-only security model.
 
+[1.3.0]: https://github.com/minhdevtry/agy-byom/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/minhdevtry/agy-byom/compare/v1.0.1...v1.2.0
 [1.0.1]: https://github.com/minhdevtry/agy-byom/releases/tag/v1.0.1
