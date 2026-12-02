@@ -139,6 +139,23 @@ func TestApplySyncConcurrentNoLostUpdate(t *testing.T) {
 // edits (simulating the Antigravity IDE / user) with ApplySync. Each external
 // edit is a read-modify-write of a distinct key; no gateway sync may drop the
 // user's other keys.
+func TestWriteBytesAtomicReplacesExistingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeBytesAtomic(path, []byte("new")); err != nil {
+		t.Fatalf("replace existing file atomically: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "new" {
+		t.Fatalf("file content = %q, want new", got)
+	}
+}
+
 func TestApplySyncConcurrentWithUserEdits(t *testing.T) {
 	_, cfg := isolateSyncEnv(t)
 	addModel(&cfg, "solo")
@@ -174,7 +191,7 @@ func TestApplySyncConcurrentWithUserEdits(t *testing.T) {
 			// bug, and would make this test flaky.
 			tmp := settingsPath + ".editor-tmp"
 			if os.WriteFile(tmp, b, 0o600) == nil {
-				_ = os.Rename(tmp, settingsPath)
+				_ = replaceFile(tmp, settingsPath)
 			}
 		}
 	}()

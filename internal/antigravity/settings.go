@@ -561,5 +561,5 @@ func writeBytesAtomic(path string, b []byte) error {
 		_ = os.Remove(tmpName)
 		return err
 	}
-	return os.Rename(tmpName, path)
+	return replaceFile(tmpName, path)
 }
