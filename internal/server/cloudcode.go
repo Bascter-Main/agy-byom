@@ -454,38 +454,13 @@ func InjectBYOMModelsIntoCatalog(doc map[string]any, cfg config.Config) {
 		const placeholderKey = "gemini-pro-orchestrator"
 		if _, exists := modelsMap[placeholderKey]; !exists {
 			if slot := allocSlot(); slot != "" {
-				modelURL := "gemini-api://" + orch.ID
-				if orch.Reasoning {
-					modelURL += "@high"
+				defSuffix := strings.ToLower(strings.TrimSpace(orch.Thinking.DefaultLevel))
+				if defSuffix == "" {
+					defSuffix = "high"
 				}
-				maxTok := orch.ContextWindow
-				if maxTok <= 0 {
-					maxTok = 200000
-				}
-				maxOut := orch.MaxTokens
-				if maxOut <= 0 {
-					maxOut = 65536
-				}
-				modelsMap[placeholderKey] = map[string]any{
-					"model":                      slot,
-					"displayName":                "Orchestrator",
-					"modelUrl":                   modelURL,
-					"maxTokens":                  maxTok + max(maxOut, 40000),
-					"maxOutputTokens":            maxOut,
-					"recommended":                false,
-					"supportsThinking":           false,
-					"supportsThoughtCirculation": false,
-					"supportsImages":             true,
-					"supportsVideo":              false,
-					"supportsPdf":                false,
-					"supportedMimeTypes": map[string]bool{
-						"text/plain": true, "image/png": true, "image/jpeg": true, "image/webp": true,
-					},
-					"apiProvider":       "API_PROVIDER_GOOGLE_GEMINI",
-					"modelProvider":     "MODEL_PROVIDER_GOOGLE",
-					"toolFormatterType": "TOOL_FORMATTER_TYPE_NONE",
-					"quotaInfo":         map[string]any{"remainingFraction": 1.0},
-				}
+				entry := buildCatalogModelEntry(slot, *orch, cfg, "Orchestrator", defSuffix, defaultThinkingLevelNum(*orch))
+				entry["recommended"] = false
+				modelsMap[placeholderKey] = entry
 				addedKeys = append(addedKeys, placeholderKey)
 			}
 		}

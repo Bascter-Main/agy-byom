@@ -160,9 +160,9 @@ Các giá trị `--preset` hỗ trợ sẵn: `anthropic`, `openai`, `openai-resp
 | `agy-byom install-plugin` | Cài hoặc cập nhật plugin BYOM Studio cho Antigravity |
 | `agy-byom mcp` | Chạy MCP server stdio chỉ đọc (`byom_status`, `byom_stats`, `byom_routes`) |
 
-## Mở khóa Orchestrator/Executor cho tier bị giới hạn
+## Tùy chọn dùng BYOM làm Orchestrator
 
-Antigravity chỉ hiện row model **Orchestrator** (và mục *Orchestrator Settings*) khi catalog của tài khoản có placeholder `gemini-pro-orchestrator` của Google — tier free / Starter Quota không được trả model này. `agy-byom` có thể inject placeholder đó để chế độ này chạy bằng model của bạn trên mọi tier. **Opt-in, mặc định tắt**; khi tắt, catalog gốc và behavior của tier trả phí giữ nguyên.
+Một số tier tài khoản Antigravity không có model Orchestrator gốc trong catalog. Tùy chọn này thêm một entry Orchestrator chạy bằng BYOM để bạn có thể dùng model đã cấu hình cho Orchestrator và Swarm. **Mặc định tắt**; khi bật, các model BYOM đủ điều kiện được đưa lên đầu danh sách vai trò Orchestrator/Executor. Các model native vốn có trong tài khoản vẫn có thể được chọn thủ công.
 
 Bật bằng một trong các cách:
 
@@ -176,7 +176,7 @@ Khi bật:
 - Model BYOM đứng đầu danh sách `orchestrator-model-roles` → **Orchestrator Model** và **Executor Model** tự default về model BYOM của bạn, không cần chỉnh tay. Vẫn có thể pin model khác cho từng slot trong *Orchestrator Settings*.
 - Request gọi tên placeholder được route tới model BYOM role orchestrator.
 
-Đây chỉ là inject catalog phía client (cùng cơ chế với entry BYOM trong model picker): không đọc OAuth token Google, và inference BYOM không tốn quota Google.
+Khi chọn model BYOM đủ điều kiện, request inference được chuyển tới provider đã cấu hình cho model đó. `agy-byom` không đọc OAuth token Google và inference BYOM không tiêu thụ quota model của Google.
 
 ## Kiến trúc
 
@@ -202,6 +202,10 @@ Hoan nghênh mọi đóng góp về sửa lỗi, preset provider mới, cải th
 3. Giữ mỗi pull request gọn theo một mục tiêu rõ ràng và bổ sung unit test nếu sửa phần giao thức, xác thực hoặc đồng bộ.
 
 Nếu gặp lỗi với một provider hoặc phiên bản Antigravity cụ thể, hãy mở issue kèm kết quả lệnh `agy-byom doctor --json` (lệnh này đã che toàn bộ API key và token).
+
+## Người đóng góp (Contributors)
+
+Cảm ơn [MinhBienK2](https://github.com/MinhBienK2) đã đóng góp tùy chọn hỗ trợ Orchestrator/Executor qua [PR #1](https://github.com/minhdevtry/agy-byom/pull/1).
 
 ## Phân phối, tác giả và giấy phép
 

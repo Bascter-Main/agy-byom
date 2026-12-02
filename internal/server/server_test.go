@@ -16,6 +16,18 @@ import (
 	"agy-byom/internal/telemetry"
 )
 
+func isolateServerTestUserEnv(t *testing.T, home string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("AGY_BYOM_CONFIG_DIR", filepath.Join(home, ".config", "agy-byom"))
+	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("ZDOTDIR", "")
+}
+
 func TestEndToEndGeminiToAnthropicProxyAndUI(t *testing.T) {
 	// 1. Spin up mock Anthropic Messages upstream (both unary and SSE)
 	mockUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -318,11 +330,7 @@ func TestAdminSecurityHardeningAndTelemetryRedaction(t *testing.T) {
 
 func TestDiscoverModelsDraftProbeAndSyncSave(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
-	t.Setenv("AGY_BYOM_CONFIG_DIR", filepath.Join(home, ".config", "agy-byom"))
-	t.Setenv("SHELL", "/bin/sh")
-	t.Setenv("ZDOTDIR", "")
+	isolateServerTestUserEnv(t, home)
 
 	mockAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer sk-draft-123456" {
@@ -562,11 +570,7 @@ func TestURLBuildersAndGeminiPathParsing(t *testing.T) {
 
 func TestSyncEndpointsExposeSettingsChanged(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
-	t.Setenv("AGY_BYOM_CONFIG_DIR", filepath.Join(home, ".config", "agy-byom"))
-	t.Setenv("SHELL", "/bin/sh")
-	t.Setenv("ZDOTDIR", "")
+	isolateServerTestUserEnv(t, home)
 
 	cliSettingsPath := filepath.Join(home, ".gemini", "antigravity-cli", "settings.json")
 	ideSettingsPath := filepath.Join(home, ".config", "Antigravity IDE", "User", "settings.json")

@@ -19,8 +19,12 @@ import (
 func isolateSyncEnv(t *testing.T) (dir string, cfg config.Config) {
 	t.Helper()
 	dir = t.TempDir()
+	home := filepath.Join(dir, "home")
 	t.Setenv("AGY_BYOM_CONFIG_DIR", filepath.Join(dir, "agy-byom-config"))
-	t.Setenv("HOME", filepath.Join(dir, "home"))
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "xdg"))
 	t.Setenv("SHELL", "/bin/sh")
 
@@ -135,6 +139,23 @@ func TestApplySyncConcurrentNoLostUpdate(t *testing.T) {
 // edits (simulating the Antigravity IDE / user) with ApplySync. Each external
 // edit is a read-modify-write of a distinct key; no gateway sync may drop the
 // user's other keys.
+func TestWriteBytesAtomicReplacesExistingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeBytesAtomic(path, []byte("new")); err != nil {
+		t.Fatalf("replace existing file atomically: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "new" {
+		t.Fatalf("file content = %q, want new", got)
+	}
+}
+
 func TestApplySyncConcurrentWithUserEdits(t *testing.T) {
 	_, cfg := isolateSyncEnv(t)
 	addModel(&cfg, "solo")
@@ -170,7 +191,7 @@ func TestApplySyncConcurrentWithUserEdits(t *testing.T) {
 			// bug, and would make this test flaky.
 			tmp := settingsPath + ".editor-tmp"
 			if os.WriteFile(tmp, b, 0o600) == nil {
-				_ = os.Rename(tmp, settingsPath)
+				_ = replaceFile(tmp, settingsPath)
 			}
 		}
 	}()
