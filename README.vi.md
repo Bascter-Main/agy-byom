@@ -166,7 +166,7 @@ Antigravity chỉ hiện row model **Orchestrator** (và mục *Orchestrator Set
 
 Bật bằng một trong các cách:
 
-- **BYOM Studio** → *More* → *Integration* → bật **Unlock Orchestrator mode (free tiers)** → *Save & Apply*, rồi khởi động lại Antigravity.
+- **BYOM Studio** → tab *Advanced* → bật **Unlock Orchestrator mode (free tiers)** → *Save & Apply*, rồi khởi động lại Antigravity.
 - **CLI**: `agy-byom sync-antigravity --unlock-orchestrator` (dùng `--unlock-orchestrator=false` để tắt; cũng có trên `agy-byom install`).
 - **Config**: đặt `antigravity.unlockOrchestrator: true` trong `~/.config/agy-byom/config.json`.
 

@@ -166,7 +166,7 @@ Antigravity only shows the **Orchestrator** model row (and the *Orchestrator Set
 
 Enable it (pick one):
 
-- **BYOM Studio** → *More* → *Integration* → toggle **Unlock Orchestrator mode (free tiers)** → *Save & Apply*, then restart Antigravity.
+- **BYOM Studio** → *Advanced* tab → toggle **Unlock Orchestrator mode (free tiers)** → *Save & Apply*, then restart Antigravity.
 - **CLI**: `agy-byom sync-antigravity --unlock-orchestrator` (use `--unlock-orchestrator=false` to disable; also available on `agy-byom install`).
 - **Config**: set `antigravity.unlockOrchestrator: true` in `~/.config/agy-byom/config.json`.
 
