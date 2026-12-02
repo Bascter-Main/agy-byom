@@ -154,11 +154,29 @@ Supported `--preset` values: `anthropic`, `openai`, `openai-responses`, `openrou
 | `agy-byom test-tools --provider <id>` | Verify function calling against Antigravity's tool format |
 | `agy-byom chatgpt <login\|status\|models\|use\|logout>` | Manage ChatGPT OAuth accounts, pool rotation, and models |
 | `agy-byom agy [--model ...]` | Run an isolated `agy` CLI session routed through `agy-byom` |
-| `agy-byom sync-antigravity [--remove]` | Apply or remove integration across App 2.0, IDE, and CLI |
+| `agy-byom sync-antigravity [--remove] [--unlock-orchestrator]` | Apply or remove integration across App 2.0, IDE, and CLI; optionally unlock Orchestrator mode |
 | `agy-byom status` / `doctor [--json]` | Inspect live status, sync state, and upstream probe results |
 | `agy-byom install` / `uninstall [--purge]` | Install or remove the background service and integrations |
 | `agy-byom install-plugin` | Install or update the BYOM Studio Antigravity plugin |
 | `agy-byom mcp` | Start the read-only stdio MCP server (`byom_status`, `byom_stats`, `byom_routes`) |
+
+## Unlock Orchestrator/Executor on restricted tiers
+
+Antigravity only shows the **Orchestrator** model row (and the *Orchestrator Settings* section) when the account's model catalog contains Google's `gemini-pro-orchestrator` placeholder — which free / Starter Quota tiers don't receive. `agy-byom` can inject that placeholder so the mode works with your own models on any tier. **Opt-in, off by default**; native catalogs and paid-tier behavior are unchanged when it's off.
+
+Enable it (pick one):
+
+- **BYOM Studio** → *Advanced* tab → toggle **Unlock Orchestrator mode (free tiers)** → *Save & Apply*, then restart Antigravity.
+- **CLI**: `agy-byom sync-antigravity --unlock-orchestrator` (use `--unlock-orchestrator=false` to disable; also available on `agy-byom install`).
+- **Config**: set `antigravity.unlockOrchestrator: true` in `~/.config/agy-byom/config.json`.
+
+When enabled:
+
+- An enabled `gemini-pro-orchestrator` entry backed by your first orchestrator-role BYOM model is added to the catalog, so the **Orchestrator** row appears in the model picker and *Orchestrator Settings* becomes visible.
+- BYOM models lead the `orchestrator-model-roles` lists, so **Orchestrator Model** and **Executor Model** silently default to your BYOM models — no manual pinning needed. You can still pin native or other BYOM models per slot in *Orchestrator Settings*.
+- Requests for the placeholder name route to your orchestrator-role BYOM model.
+
+This is client-side catalog injection only (same mechanism as the BYOM model picker entries): no Google OAuth tokens are read, and no Google quota is consumed by BYOM inference.
 
 ## Architecture
 

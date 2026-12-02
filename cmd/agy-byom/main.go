@@ -164,6 +164,7 @@ func cmdSyncAntigravity(args []string) error {
 	fs := flag.NewFlagSet("sync-antigravity", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "Path to config.json vault")
 	remove := fs.Bool("remove", false, "Remove agy-byom entries from settings.json")
+	unlock := fs.Bool("unlock-orchestrator", false, "Unlock Orchestrator/Executor mode for tiers whose catalog lacks it (persists to config; =false to disable)")
 	_ = fs.Parse(args)
 
 	store, err := config.NewStore(*cfgPath)
@@ -171,6 +172,18 @@ func cmdSyncAntigravity(args []string) error {
 		return err
 	}
 	cfg := store.Get()
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name != "unlock-orchestrator" {
+			return
+		}
+		cfg.Antigravity.UnlockOrchestrator = *unlock
+		if serr := store.Save(cfg); serr != nil {
+			fmt.Fprintf(os.Stderr, "! Could not persist unlock-orchestrator: %v\n", serr)
+		} else {
+			pushUnlockToRunningGateway(cfg, *unlock)
+			fmt.Printf("✓ Orchestrator unlock %s (restart Antigravity to apply)\n", map[bool]string{true: "enabled", false: "disabled"}[*unlock])
+		}
+	})
 	var st antigravity.SyncStatus
 	if *remove {
 		st, err = antigravity.RemoveSync(cfg)
@@ -328,6 +341,7 @@ func cmdDoctor(args []string) error {
 func cmdInstall(args []string) error {
 	fs := flag.NewFlagSet("install", flag.ExitOnError)
 	syncAgy := fs.Bool("sync", true, "Also install Antigravity desktop hook & sync customModelsConfig")
+	unlock := fs.Bool("unlock-orchestrator", false, "Unlock Orchestrator/Executor mode for tiers whose catalog lacks it (persists to config)")
 	_ = fs.Parse(args)
 
 	store, err := config.NewStore("")
@@ -345,6 +359,15 @@ func cmdInstall(args []string) error {
 
 	if *syncAgy && store != nil {
 		cfg := store.Get()
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "unlock-orchestrator" {
+				cfg.Antigravity.UnlockOrchestrator = *unlock
+				if serr := store.Save(cfg); serr == nil {
+					pushUnlockToRunningGateway(cfg, *unlock)
+					fmt.Printf("✓ Orchestrator unlock %s\n", map[bool]string{true: "enabled", false: "disabled"}[*unlock])
+				}
+			}
+		})
 		if st, serr := antigravity.ApplySync(cfg); serr == nil {
 			fmt.Printf("✓ Antigravity integration active (%d models synced, %s)\n", len(st.SyncedKeys), st.SettingsPath)
 		} else {
@@ -638,4 +661,42 @@ func cmdHook(args []string) error {
 		fmt.Println("{}")
 	}
 	return nil
+}
+
+// pushUnlockToRunningGateway applies the unlock flag to a running gateway so it
+// takes effect without a service restart (CLI and gateway are separate processes
+// sharing the vault). It round-trips the gateway's own config (masked secrets are
+// preserved by UpdateFromAPI) with only the flag flipped. Best-effort: an offline
+// gateway picks the saved flag up on its next start.
+func pushUnlockToRunningGateway(cfg config.Config, unlock bool) {
+	base := antigravity.EndpointBase(cfg)
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(base + "/api/v1/config")
+	if err != nil {
+		return
+	}
+	var wrap struct {
+		Config config.Config `json:"config"`
+	}
+	err = json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&wrap)
+	resp.Body.Close()
+	if err != nil {
+		return
+	}
+	wrap.Config.Antigravity.UnlockOrchestrator = unlock
+	body, err := json.Marshal(wrap.Config)
+	if err != nil {
+		return
+	}
+	req, err := http.NewRequest(http.MethodPost, base+"/api/v1/config", strings.NewReader(string(body)))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	r2, err := client.Do(req)
+	if err != nil {
+		return
+	}
+	defer r2.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(r2.Body, 1<<20))
 }

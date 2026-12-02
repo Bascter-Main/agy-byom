@@ -143,3 +143,27 @@ func TestTierStrictMatchAndHalfOpenSingleProbe(t *testing.T) {
 		t.Fatalf("expected provider allowed again after RecordSuccess")
 	}
 }
+
+func TestResolveOrchestratorPlaceholder(t *testing.T) {
+	cfg := testConfig()
+	guard := NewGuard(cfg.Guardrails)
+
+	cfg.Antigravity.UnlockOrchestrator = true
+	plan, err := Resolve(cfg, "gemini-pro-orchestrator", protocol.RequestSignals{}, guard)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if plan.Primary.Reason != "orchestrator-placeholder" {
+		t.Fatalf("expected orchestrator-placeholder route, got %q (%s)", plan.Primary.Reason, plan.Primary.Ref)
+	}
+	if plan.Primary.Ref != "minimax/MiniMax-M3.1-Flash" {
+		t.Fatalf("expected first orchestrator-role BYOM model, got %s", plan.Primary.Ref)
+	}
+
+	// Disabled: the placeholder name must not take the placeholder route.
+	cfg.Antigravity.UnlockOrchestrator = false
+	plan, err = Resolve(cfg, "gemini-pro-orchestrator", protocol.RequestSignals{}, guard)
+	if err == nil && plan.Primary.Reason == "orchestrator-placeholder" {
+		t.Fatalf("placeholder route active while unlock disabled")
+	}
+}

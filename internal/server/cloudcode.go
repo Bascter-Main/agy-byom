@@ -445,8 +445,72 @@ func InjectBYOMModelsIntoCatalog(doc map[string]any, cfg config.Config) {
 		return
 	}
 
+	// Opt-in: inject Antigravity's tier-gated "Orchestrator" mode selector so
+	// accounts whose catalog lacks it (e.g., free tiers) can use the feature.
+	// The UI only enables the mode (and its settings section) when the catalog
+	// holds an enabled gemini-pro-orchestrator* entry; planner/executor then
+	// default to the BYOM models injected into orchestrator-model-roles.
+	if orch := firstOrchestratorModel(cfg); cfg.Antigravity.UnlockOrchestrator && orch != nil {
+		const placeholderKey = "gemini-pro-orchestrator"
+		if _, exists := modelsMap[placeholderKey]; !exists {
+			if slot := allocSlot(); slot != "" {
+				modelURL := "gemini-api://" + orch.ID
+				if orch.Reasoning {
+					modelURL += "@high"
+				}
+				maxTok := orch.ContextWindow
+				if maxTok <= 0 {
+					maxTok = 200000
+				}
+				maxOut := orch.MaxTokens
+				if maxOut <= 0 {
+					maxOut = 65536
+				}
+				modelsMap[placeholderKey] = map[string]any{
+					"model":                      slot,
+					"displayName":                "Orchestrator",
+					"modelUrl":                   modelURL,
+					"maxTokens":                  maxTok + max(maxOut, 40000),
+					"maxOutputTokens":            maxOut,
+					"recommended":                false,
+					"supportsThinking":           false,
+					"supportsThoughtCirculation": false,
+					"supportsImages":             true,
+					"supportsVideo":              false,
+					"supportsPdf":                false,
+					"supportedMimeTypes": map[string]bool{
+						"text/plain": true, "image/png": true, "image/jpeg": true, "image/webp": true,
+					},
+					"apiProvider":       "API_PROVIDER_GOOGLE_GEMINI",
+					"modelProvider":     "MODEL_PROVIDER_GOOGLE",
+					"toolFormatterType": "TOOL_FORMATTER_TYPE_NONE",
+					"quotaInfo":         map[string]any{"remainingFraction": 1.0},
+				}
+				addedKeys = append(addedKeys, placeholderKey)
+			}
+		}
+	}
+
 	// Add injected model IDs to Recommended agentModelSorts so they appear in the dropdown
 	appendToAgentModelSorts(doc, addedKeys)
+}
+
+// firstOrchestratorModel returns the first enabled BYOM model allowed in the
+// orchestrator role, used to back the injected Orchestrator mode selector.
+func firstOrchestratorModel(cfg config.Config) *config.ModelConfig {
+	for i := range cfg.Providers {
+		p := &cfg.Providers[i]
+		if !p.Enabled {
+			continue
+		}
+		for j := range p.Models {
+			m := &p.Models[j]
+			if m.Enabled && m.AllowsRole("orchestrator") {
+				return m
+			}
+		}
+	}
+	return nil
 }
 
 func byomModelAlias(m config.ModelConfig) string {
@@ -546,8 +610,16 @@ func injectOrchestratorRolesFlagList(flags []any, cfg config.Config) []any {
 		}
 	}
 
-	roles.Orchestrators = appendUniqueStrings(roles.Orchestrators, orchKeys)
-	roles.Executors = appendUniqueStrings(roles.Executors, execKeys)
+	if cfg.Antigravity.UnlockOrchestrator {
+		// BYOM keys first so they become the silent default planner/executor
+		// (the UI picks the first enabled model in each role list); native
+		// models remain available for explicit pinning in Orchestrator Settings.
+		roles.Orchestrators = appendUniqueStrings(orchKeys, roles.Orchestrators)
+		roles.Executors = appendUniqueStrings(execKeys, roles.Executors)
+	} else {
+		roles.Orchestrators = appendUniqueStrings(roles.Orchestrators, orchKeys)
+		roles.Executors = appendUniqueStrings(roles.Executors, execKeys)
+	}
 
 	encoded, err := json.Marshal(roles)
 	if err != nil {

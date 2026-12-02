@@ -1338,6 +1338,7 @@ const HTML = `<!DOCTYPE html>
       <button type="button" role="tab" id="tabbtn-usage" class="tab" data-tab="usage" aria-controls="panel-usage" aria-selected="false" tabindex="-1">Usage</button>
       <button type="button" role="tab" id="tabbtn-connect" class="tab" data-tab="connect" aria-controls="panel-connect" aria-selected="false" tabindex="-1">Connect <span class="tab-count" id="cnt-prov"></span></button>
       <button type="button" role="tab" id="tabbtn-more" class="tab" data-tab="more" aria-controls="panel-more" aria-selected="false" tabindex="-1">More</button>
+      <button type="button" role="tab" id="tabbtn-advanced" class="tab" data-tab="advanced" aria-controls="panel-advanced" aria-selected="false" tabindex="-1">Advanced</button>
     </nav>
   </header>
 
@@ -1661,6 +1662,15 @@ const HTML = `<!DOCTYPE html>
             <button type="button" class="btn btn-sm" id="btn-copy-snippet">Copy JSON</button>
           </div>
           <pre id="agy-snippet">{}</pre>
+        </div>
+      </div>
+    </section>
+    <section class="panel" id="panel-advanced" role="tabpanel" aria-labelledby="tabbtn-advanced">
+      <div class="card">
+        <div class="ch"><span class="ch-title">Orchestrator mode</span></div>
+        <div class="toggle-row">
+          <div><div class="toggle-label">Unlock Orchestrator mode (free tiers)</div><div class="mut">Injects the tier-gated Orchestrator selector so accounts whose catalog lacks it can run Orchestrator/Executor on BYOM models, defaulting both slots to your BYOM models. Restart Antigravity after applying.</div></div>
+          <label class="switch"><input type="checkbox" id="agy-unlock-orch" aria-label="Unlock Orchestrator mode" /><span class="switch-track" aria-hidden="true"></span></label>
         </div>
       </div>
     </section>
@@ -3271,6 +3281,7 @@ function renderRoutingForm() {
   $('#agy-settings-path').value = agy.settingsPath || '';
   $('#agy-prefix').value = agy.modelPrefix || '';
   $('#agy-ide-settings-path').value = agy.ideSettingsPath || '';
+  $('#agy-unlock-orch').checked = !!agy.unlockOrchestrator;
 }
 
 function collectRoutingAndSync() {
@@ -3304,6 +3315,7 @@ function collectRoutingAndSync() {
   state.config.antigravity.settingsPath = $('#agy-settings-path').value.trim();
   state.config.antigravity.modelPrefix = $('#agy-prefix').value.trim();
   state.config.antigravity.ideSettingsPath = $('#agy-ide-settings-path').value.trim();
+  state.config.antigravity.unlockOrchestrator = $('#agy-unlock-orch').checked;
 }
 
 /* ---------- Activity (Feed) ---------- */
@@ -3948,7 +3960,7 @@ function init() {
     try { await navigator.clipboard.writeText($('#agy-snippet').textContent); toast('Copied JSON.'); }
     catch { toast('Clipboard unavailable.', 'err'); }
   };
-  ['#sub-routing', '#sub-integration'].forEach((s) => {
+  ['#sub-routing', '#sub-integration', '#panel-advanced'].forEach((s) => {
     $(s).addEventListener('change', () => markDirty(true));
     $(s).addEventListener('input', () => markDirty(true));
   });

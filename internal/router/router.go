@@ -57,6 +57,35 @@ func Resolve(cfg config.Config, requestedModel string, sig protocol.RequestSigna
 		}
 	}
 
+	// 2b. Orchestrator placeholder: Antigravity's tier-gated "Orchestrator" picker
+	// row (gemini-pro-orchestrator / gemini-pro-coordinator) is injected into the
+	// catalog by agy-byom so the mode works on any tier. Route it to the first
+	// enabled orchestrator-role BYOM model; planner/executor pins override this.
+	if primary == nil && cfg.Antigravity.UnlockOrchestrator && isOrchestratorPlaceholder(reqClean) {
+		for _, p := range cfg.Providers {
+			if !p.Enabled {
+				continue
+			}
+			for _, m := range p.Models {
+				if !m.Enabled || !m.AllowsRole("orchestrator") {
+					continue
+				}
+				if target, ok := lookupTarget(catalog, p.ID+"/"+m.ID); ok {
+					t := target
+					t.Reason = "orchestrator-placeholder"
+					if m.Reasoning && t.EffortOverride == "" {
+						t.EffortOverride = "high"
+					}
+					primary = &t
+					break
+				}
+			}
+			if primary != nil {
+				break
+			}
+		}
+	}
+
 	// 3. Tier routing (flash / flash_lite / pro / smart aliases)
 	if primary == nil {
 		if tierKey := detectTierKey(reqClean); tierKey != "" {
@@ -245,6 +274,14 @@ func detectTierKey(req string) string {
 	default:
 		return ""
 	}
+}
+
+// isOrchestratorPlaceholder reports whether req is Antigravity's special
+// Orchestrator/coordinator mode selector rather than a real model.
+func isOrchestratorPlaceholder(req string) bool {
+	l := strings.ToLower(strings.TrimSpace(req))
+	return l == "gemini-pro-coordinator" || l == "gemini-pro-orchestrator" ||
+		strings.HasPrefix(l, "gemini-pro-orchestrator-")
 }
 
 // isBackgroundUtilityRequest detects lightweight non-interactive agent utility
