@@ -555,7 +555,13 @@ func appendUniqueStrings(dst []string, add []string) []string {
 func injectOrchestratorRolesFlagList(flags []any, cfg config.Config) []any {
 	orchKeys := enabledBYOMKeysForRole(cfg, "orchestrator")
 	execKeys := enabledBYOMKeysForRole(cfg, "executor")
-	if len(orchKeys) == 0 && len(execKeys) == 0 {
+	var extraOrch []string
+	for _, id := range cfg.Antigravity.ExtraOrchestrators {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			extraOrch = append(extraOrch, trimmed)
+		}
+	}
+	if len(orchKeys) == 0 && len(execKeys) == 0 && len(extraOrch) == 0 {
 		return flags
 	}
 
@@ -585,6 +591,9 @@ func injectOrchestratorRolesFlagList(flags []any, cfg config.Config) []any {
 		}
 	}
 
+	if len(extraOrch) > 0 {
+		roles.Orchestrators = appendUniqueStrings(roles.Orchestrators, extraOrch)
+	}
 	if cfg.Antigravity.UnlockOrchestrator {
 		// BYOM keys first so they become the silent default planner/executor
 		// (the UI picks the first enabled model in each role list); native
