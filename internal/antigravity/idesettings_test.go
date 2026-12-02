@@ -179,8 +179,12 @@ func TestIDESettingsNeverClobbersRealGeminiKey(t *testing.T) {
 
 func TestIDESettingsNotInstalledIsNoop(t *testing.T) {
 	cfg := ideTestConfig(t, "")
-	// Force auto-detection to a non-existent dir via XDG_CONFIG_HOME.
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// Force auto-detection to a non-existent directory on every supported OS.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	applied, err := applyIDESettings(cfg)
 	if err != nil || applied {
 		t.Fatalf("expected noop when IDE absent, got applied=%v err=%v", applied, err)

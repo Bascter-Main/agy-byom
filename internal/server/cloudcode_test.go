@@ -437,7 +437,7 @@ func TestUnlockOrchestratorPlaceholderInjection(t *testing.T) {
 			ContextWindow: 1000000,
 			MaxTokens:     393216,
 			Roles:         []string{"orchestrator", "executor"},
-			Thinking:      config.ThinkingConfig{Mode: "enabled", Efforts: []string{"low", "high"}, DefaultLevel: "high"},
+			Thinking:      config.ThinkingConfig{Mode: "enabled", Efforts: []string{"low", "medium", "high"}, DefaultLevel: "medium"},
 		}},
 	}}
 
@@ -477,16 +477,31 @@ func TestUnlockOrchestratorPlaceholderInjection(t *testing.T) {
 		t.Fatalf("expected native-first roles when disabled, got orch=%s exec=%s", orch, exec)
 	}
 
-	// On: enabled placeholder backed by the BYOM model; BYOM leads both lists.
+	// On: enabled placeholder backed by the BYOM model; its advertised capabilities
+	// must match the backing model, not hard-coded native-model defaults.
 	cfg.Antigravity.UnlockOrchestrator = true
+	cfg.Routing.MultimodalAutoRoute = false
 	doc = newDoc()
 	InjectBYOMModelsIntoCatalog(doc, cfg)
 	ph, ok := doc["models"].(map[string]any)["gemini-pro-orchestrator"].(map[string]any)
 	if !ok {
 		t.Fatalf("placeholder missing while unlock enabled")
 	}
-	if ph["modelUrl"] != "gemini-api://qwen4-max@high" {
+	if ph["modelUrl"] != "gemini-api://qwen4-max@medium" {
 		t.Fatalf("placeholder modelUrl = %v", ph["modelUrl"])
+	}
+	if ph["thinkingLevel"] != 2 {
+		t.Fatalf("placeholder thinkingLevel = %v, want medium (2)", ph["thinkingLevel"])
+	}
+	if ph["supportsThinking"] != true || ph["supportsThoughtCirculation"] != true {
+		t.Fatalf("reasoning model capabilities not reflected in placeholder: %+v", ph)
+	}
+	if ph["supportsImages"] != false || ph["supportsVideo"] != false {
+		t.Fatalf("text-only model should not advertise media support without auto-route: %+v", ph)
+	}
+	mimeTypes, ok := ph["supportedMimeTypes"].(map[string]bool)
+	if !ok || len(mimeTypes) != 1 || !mimeTypes["text/plain"] {
+		t.Fatalf("text-only model MIME types = %#v", ph["supportedMimeTypes"])
 	}
 	if _, disabled := ph["disabled"]; disabled {
 		t.Fatalf("placeholder must be enabled")

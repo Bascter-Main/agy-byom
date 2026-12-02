@@ -19,8 +19,12 @@ import (
 func isolateSyncEnv(t *testing.T) (dir string, cfg config.Config) {
 	t.Helper()
 	dir = t.TempDir()
+	home := filepath.Join(dir, "home")
 	t.Setenv("AGY_BYOM_CONFIG_DIR", filepath.Join(dir, "agy-byom-config"))
-	t.Setenv("HOME", filepath.Join(dir, "home"))
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "xdg"))
 	t.Setenv("SHELL", "/bin/sh")
 

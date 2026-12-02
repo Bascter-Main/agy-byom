@@ -91,10 +91,10 @@ Usage:
   agy-byom test-tools --provider <id> [--model id]   Verify tool-calling compatibility for a provider model
   agy-byom chatgpt <login|import-codex|status|models|pool|enable|disable|reset-cooldown|use|logout>  Manage ChatGPT accounts, pool & models
   agy-byom agy [--model <alias>] [agy args...]       Launch an isolated agy CLI session routed via agy-byom
-  agy-byom sync-antigravity [--remove]               Sync custom models into Antigravity (App 2.0 / IDE / CLI)
-  agy-byom status                                    Show live gateway status & metrics (JSON)
-  agy-byom doctor [--json]                           Verify vault security, Antigravity sync & live upstreams
-  agy-byom install [--sync]                          Install background service (systemd / launchd / Windows)
+  agy-byom sync-antigravity [--remove] [--unlock-orchestrator]  Sync models; optionally enable BYOM Orchestrator mode
+  agy-byom status                                               Show live gateway status & metrics (JSON)
+  agy-byom doctor [--json]                                      Verify vault security, Antigravity sync & live upstreams
+  agy-byom install [--sync] [--unlock-orchestrator]             Install background service and optionally enable Orchestrator mode
   agy-byom install-plugin [--source ./plugin]        Install BYOM Studio plugin (Sidecar UI, MCP, Rules, Skill)
   agy-byom uninstall [--keep-settings] [--purge]     Remove service (--purge also deletes vault, metrics & plugin)
   agy-byom mcp                                       Run stdio MCP telemetry server for Antigravity
@@ -172,28 +172,23 @@ func cmdSyncAntigravity(args []string) error {
 		return err
 	}
 	cfg := store.Get()
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name != "unlock-orchestrator" {
-			return
-		}
-		cfg.Antigravity.UnlockOrchestrator = *unlock
-		if serr := store.Save(cfg); serr != nil {
-			fmt.Fprintf(os.Stderr, "! Could not persist unlock-orchestrator: %v\n", serr)
-		} else {
-			pushUnlockToRunningGateway(cfg, *unlock)
-			fmt.Printf("✓ Orchestrator unlock %s (restart Antigravity to apply)\n", map[bool]string{true: "enabled", false: "disabled"}[*unlock])
-		}
-	})
-	var st antigravity.SyncStatus
 	if *remove {
-		st, err = antigravity.RemoveSync(cfg)
+		if flagWasSet(fs, "unlock-orchestrator") {
+			fmt.Fprintln(os.Stderr, "! Ignoring --unlock-orchestrator because --remove was specified; the setting is unchanged.")
+		}
+		st, err := antigravity.RemoveSync(cfg)
 		if err != nil {
 			return err
 		}
 		fmt.Printf("Removed agy-byom models from %s (Google OAuth untouched).\n", st.SettingsPath)
 		return nil
 	}
-	st, err = antigravity.ApplySync(cfg)
+	if flagWasSet(fs, "unlock-orchestrator") {
+		if err := saveUnlockOrchestratorSetting(store, *unlock); err != nil {
+			return err
+		}
+	}
+	st, err := antigravity.ApplySync(store.Get())
 	if err != nil {
 		return err
 	}
@@ -201,6 +196,39 @@ func cmdSyncAntigravity(args []string) error {
 	for _, k := range st.SyncedKeys {
 		fmt.Printf("  - %s\n", k)
 	}
+	return nil
+}
+
+func flagWasSet(fs *flag.FlagSet, name string) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			set = true
+		}
+	})
+	return set
+}
+
+func persistUnlockOrchestratorSetting(store *config.Store, enabled bool) error {
+	cfg := store.Get()
+	cfg.Antigravity.UnlockOrchestrator = enabled
+	if err := store.Save(cfg); err != nil {
+		return fmt.Errorf("persist unlock-orchestrator setting: %w", err)
+	}
+	return nil
+}
+
+func saveUnlockOrchestratorSetting(store *config.Store, enabled bool) error {
+	if err := persistUnlockOrchestratorSetting(store, enabled); err != nil {
+		return err
+	}
+	cfg := store.Get()
+	if err := pushUnlockToRunningGateway(cfg, enabled); err != nil {
+		fmt.Fprintf(os.Stderr, "! Unlock setting saved locally, but the running gateway could not be updated: %v. It will take effect after the gateway restarts.\n", err)
+		return nil
+	}
+	state := map[bool]string{true: "enabled", false: "disabled"}[enabled]
+	fmt.Printf("✓ Orchestrator unlock %s (saved and applied to the running gateway; restart Antigravity to apply).\n", state)
 	return nil
 }
 
@@ -344,11 +372,26 @@ func cmdInstall(args []string) error {
 	unlock := fs.Bool("unlock-orchestrator", false, "Unlock Orchestrator/Executor mode for tiers whose catalog lacks it (persists to config)")
 	_ = fs.Parse(args)
 
-	store, err := config.NewStore("")
-	if err == nil && !store.Exists() {
-		if serr := store.Save(store.Get()); serr == nil {
+	store, storeErr := config.NewStore("")
+	unlockRequested := flagWasSet(fs, "unlock-orchestrator")
+	if unlockRequested && storeErr != nil {
+		return fmt.Errorf("load config vault for --unlock-orchestrator: %w", storeErr)
+	}
+	if storeErr == nil && !store.Exists() {
+		if serr := store.Save(store.Get()); serr != nil {
+			if unlockRequested {
+				return fmt.Errorf("initialize config vault for --unlock-orchestrator: %w", serr)
+			}
+		} else {
 			fmt.Printf("✓ Initialized 0600 config vault: %s\n", store.Path())
 		}
+	}
+	if unlockRequested {
+		if err := persistUnlockOrchestratorSetting(store, *unlock); err != nil {
+			return err
+		}
+		state := map[bool]string{true: "enabled", false: "disabled"}[*unlock]
+		fmt.Printf("✓ Orchestrator unlock %s saved locally before service installation.\n", state)
 	}
 
 	msg, err := antigravity.InstallService("")
@@ -358,17 +401,7 @@ func cmdInstall(args []string) error {
 	fmt.Println("✓", msg)
 
 	if *syncAgy && store != nil {
-		cfg := store.Get()
-		fs.Visit(func(f *flag.Flag) {
-			if f.Name == "unlock-orchestrator" {
-				cfg.Antigravity.UnlockOrchestrator = *unlock
-				if serr := store.Save(cfg); serr == nil {
-					pushUnlockToRunningGateway(cfg, *unlock)
-					fmt.Printf("✓ Orchestrator unlock %s\n", map[bool]string{true: "enabled", false: "disabled"}[*unlock])
-				}
-			}
-		})
-		if st, serr := antigravity.ApplySync(cfg); serr == nil {
+		if st, serr := antigravity.ApplySync(store.Get()); serr == nil {
 			fmt.Printf("✓ Antigravity integration active (%d models synced, %s)\n", len(st.SyncedKeys), st.SettingsPath)
 		} else {
 			fmt.Fprintf(os.Stderr, "! Antigravity sync note: %v\n", serr)
@@ -666,37 +699,62 @@ func cmdHook(args []string) error {
 // pushUnlockToRunningGateway applies the unlock flag to a running gateway so it
 // takes effect without a service restart (CLI and gateway are separate processes
 // sharing the vault). It round-trips the gateway's own config (masked secrets are
-// preserved by UpdateFromAPI) with only the flag flipped. Best-effort: an offline
-// gateway picks the saved flag up on its next start.
-func pushUnlockToRunningGateway(cfg config.Config, unlock bool) {
+// preserved by UpdateFromAPI) with only the flag flipped. Errors are returned so
+// callers can distinguish a live update from a setting saved only to the local vault.
+func pushUnlockToRunningGateway(cfg config.Config, unlock bool) error {
 	base := antigravity.EndpointBase(cfg)
 	client := &http.Client{Timeout: 3 * time.Second}
 	resp, err := client.Get(base + "/api/v1/config")
 	if err != nil {
-		return
+		return fmt.Errorf("read running gateway config: %w", err)
 	}
+	defer resp.Body.Close()
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return gatewayConfigHTTPError("GET", resp)
+	}
+
 	var wrap struct {
-		Config config.Config `json:"config"`
+		Config *config.Config `json:"config"`
 	}
-	err = json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&wrap)
-	resp.Body.Close()
-	if err != nil {
-		return
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&wrap); err != nil {
+		return fmt.Errorf("decode running gateway config: %w", err)
+	}
+	if wrap.Config == nil || wrap.Config.SchemaVersion == 0 || wrap.Config.Server.Host == "" || wrap.Config.Server.Port == 0 {
+		return fmt.Errorf("GET /api/v1/config returned an incomplete config object")
 	}
 	wrap.Config.Antigravity.UnlockOrchestrator = unlock
 	body, err := json.Marshal(wrap.Config)
 	if err != nil {
-		return
+		return fmt.Errorf("encode updated gateway config: %w", err)
 	}
 	req, err := http.NewRequest(http.MethodPost, base+"/api/v1/config", strings.NewReader(string(body)))
 	if err != nil {
-		return
+		return fmt.Errorf("create gateway config update: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	r2, err := client.Do(req)
 	if err != nil {
-		return
+		return fmt.Errorf("update running gateway config: %w", err)
 	}
 	defer r2.Body.Close()
+	if r2.StatusCode < http.StatusOK || r2.StatusCode >= http.StatusMultipleChoices {
+		return gatewayConfigHTTPError("POST", r2)
+	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(r2.Body, 1<<20))
+	return nil
+}
+
+func gatewayConfigHTTPError(method string, resp *http.Response) error {
+	var payload struct {
+		Error string `json:"error"`
+	}
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&payload)
+	detail := strings.Join(strings.Fields(payload.Error), " ")
+	if runes := []rune(detail); len(runes) > 256 {
+		detail = string(runes[:256])
+	}
+	if detail == "" {
+		return fmt.Errorf("%s /api/v1/config returned HTTP %d", method, resp.StatusCode)
+	}
+	return fmt.Errorf("%s /api/v1/config returned HTTP %d: %s", method, resp.StatusCode, detail)
 }

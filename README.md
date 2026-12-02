@@ -160,9 +160,9 @@ Supported `--preset` values: `anthropic`, `openai`, `openai-responses`, `openrou
 | `agy-byom install-plugin` | Install or update the BYOM Studio Antigravity plugin |
 | `agy-byom mcp` | Start the read-only stdio MCP server (`byom_status`, `byom_stats`, `byom_routes`) |
 
-## Unlock Orchestrator/Executor on restricted tiers
+## Optional BYOM Orchestrator support
 
-Antigravity only shows the **Orchestrator** model row (and the *Orchestrator Settings* section) when the account's model catalog contains Google's `gemini-pro-orchestrator` placeholder — which free / Starter Quota tiers don't receive. `agy-byom` can inject that placeholder so the mode works with your own models on any tier. **Opt-in, off by default**; native catalogs and paid-tier behavior are unchanged when it's off.
+Some Antigravity account tiers do not include a native Orchestrator model entry. This optional setting adds a BYOM-backed Orchestrator entry so configured BYOM models can be used for Orchestrator and Swarm workflows. **It is off by default**; when enabled, eligible BYOM models are placed first in the Orchestrator/Executor role lists. Native models already available in the account remain available for explicit selection.
 
 Enable it (pick one):
 
@@ -176,7 +176,7 @@ When enabled:
 - BYOM models lead the `orchestrator-model-roles` lists, so **Orchestrator Model** and **Executor Model** silently default to your BYOM models — no manual pinning needed. You can still pin native or other BYOM models per slot in *Orchestrator Settings*.
 - Requests for the placeholder name route to your orchestrator-role BYOM model.
 
-This is client-side catalog injection only (same mechanism as the BYOM model picker entries): no Google OAuth tokens are read, and no Google quota is consumed by BYOM inference.
+When an eligible BYOM model is selected, inference is routed to its configured provider. `agy-byom` does not read Google OAuth tokens, and BYOM inference does not consume Google model quota.
 
 ## Architecture
 
@@ -202,6 +202,10 @@ Bug reports, provider presets, protocol fixes, and UI improvements are welcome:
 3. Keep pull requests focused and include tests for protocol, auth, or sync changes.
 
 If you hit an issue with a specific provider or Antigravity version, open an issue with the output of `agy-byom doctor --json` (it masks all API keys and tokens).
+
+## Contributors
+
+Thanks to [MinhBienK2](https://github.com/MinhBienK2) for contributing the opt-in Orchestrator/Executor support in [PR #1](https://github.com/minhdevtry/agy-byom/pull/1).
 
 ## Distribution, author, and license
 
