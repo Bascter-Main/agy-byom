@@ -1649,6 +1649,10 @@ const HTML = `<!DOCTYPE html>
             <div class="field"><label for="agy-ide-settings-path">IDE settings.json path (auto-detected)</label><input type="text" id="agy-ide-settings-path" placeholder="~/.config/Antigravity IDE/User/settings.json" /></div>
             <div class="field"><label for="agy-prefix">Display label prefix (optional)</label><input type="text" id="agy-prefix" placeholder="Leave blank for clean names" /></div>
           </div>
+          <div class="toggle-row" style="margin-top:12px;">
+            <div><div class="toggle-label">Unlock Orchestrator mode (free tiers)</div><div class="mut">Injects the tier-gated Orchestrator selector so accounts whose catalog lacks it can run Orchestrator/Executor on BYOM models, defaulting both slots to your BYOM models. Restart Antigravity after applying.</div></div>
+            <label class="switch"><input type="checkbox" id="agy-unlock-orch" aria-label="Unlock Orchestrator mode" /><span class="switch-track" aria-hidden="true"></span></label>
+          </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
             <button type="button" class="btn btn-primary btn-sm" id="btn-agy-apply">Apply integration</button>
             <button type="button" class="btn btn-danger btn-sm" id="btn-agy-remove">Remove integration</button>
@@ -3271,6 +3275,7 @@ function renderRoutingForm() {
   $('#agy-settings-path').value = agy.settingsPath || '';
   $('#agy-prefix').value = agy.modelPrefix || '';
   $('#agy-ide-settings-path').value = agy.ideSettingsPath || '';
+  $('#agy-unlock-orch').checked = !!agy.unlockOrchestrator;
 }
 
 function collectRoutingAndSync() {
@@ -3304,6 +3309,7 @@ function collectRoutingAndSync() {
   state.config.antigravity.settingsPath = $('#agy-settings-path').value.trim();
   state.config.antigravity.modelPrefix = $('#agy-prefix').value.trim();
   state.config.antigravity.ideSettingsPath = $('#agy-ide-settings-path').value.trim();
+  state.config.antigravity.unlockOrchestrator = $('#agy-unlock-orch').checked;
 }
 
 /* ---------- Activity (Feed) ---------- */

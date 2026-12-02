@@ -154,11 +154,29 @@ Các giá trị `--preset` hỗ trợ sẵn: `anthropic`, `openai`, `openai-resp
 | `agy-byom test-tools --provider <id>` | Kiểm tra gọi tool theo đúng định dạng của Antigravity |
 | `agy-byom chatgpt <login\|status\|models\|use\|logout>` | Quản lý tài khoản ChatGPT OAuth, pool xoay vòng và model |
 | `agy-byom agy [--model ...]` | Chạy phiên `agy` CLI tách biệt đi qua `agy-byom` |
-| `agy-byom sync-antigravity [--remove]` | Áp dụng hoặc gỡ tích hợp khỏi App 2.0, IDE và CLI |
+| `agy-byom sync-antigravity [--remove] [--unlock-orchestrator]` | Áp dụng hoặc gỡ tích hợp khỏi App 2.0, IDE và CLI; tùy chọn mở khóa chế độ Orchestrator |
 | `agy-byom status` / `doctor [--json]` | Xem trạng thái chạy, trạng thái đồng bộ và kết quả probe |
 | `agy-byom install` / `uninstall [--purge]` | Cài đặt hoặc gỡ sạch dịch vụ nền và các tích hợp |
 | `agy-byom install-plugin` | Cài hoặc cập nhật plugin BYOM Studio cho Antigravity |
 | `agy-byom mcp` | Chạy MCP server stdio chỉ đọc (`byom_status`, `byom_stats`, `byom_routes`) |
+
+## Mở khóa Orchestrator/Executor cho tier bị giới hạn
+
+Antigravity chỉ hiện row model **Orchestrator** (và mục *Orchestrator Settings*) khi catalog của tài khoản có placeholder `gemini-pro-orchestrator` của Google — tier free / Starter Quota không được trả model này. `agy-byom` có thể inject placeholder đó để chế độ này chạy bằng model của bạn trên mọi tier. **Opt-in, mặc định tắt**; khi tắt, catalog gốc và behavior của tier trả phí giữ nguyên.
+
+Bật bằng một trong các cách:
+
+- **BYOM Studio** → *More* → *Integration* → bật **Unlock Orchestrator mode (free tiers)** → *Save & Apply*, rồi khởi động lại Antigravity.
+- **CLI**: `agy-byom sync-antigravity --unlock-orchestrator` (dùng `--unlock-orchestrator=false` để tắt; cũng có trên `agy-byom install`).
+- **Config**: đặt `antigravity.unlockOrchestrator: true` trong `~/.config/agy-byom/config.json`.
+
+Khi bật:
+
+- Catalog được thêm entry `gemini-pro-orchestrator` (enabled) trỏ tới model BYOM đầu tiên có role orchestrator → row **Orchestrator** hiện trong model picker và *Orchestrator Settings* hiện ra.
+- Model BYOM đứng đầu danh sách `orchestrator-model-roles` → **Orchestrator Model** và **Executor Model** tự default về model BYOM của bạn, không cần chỉnh tay. Vẫn có thể pin model khác cho từng slot trong *Orchestrator Settings*.
+- Request gọi tên placeholder được route tới model BYOM role orchestrator.
+
+Đây chỉ là inject catalog phía client (cùng cơ chế với entry BYOM trong model picker): không đọc OAuth token Google, và inference BYOM không tốn quota Google.
 
 ## Kiến trúc
 

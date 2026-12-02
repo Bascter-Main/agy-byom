@@ -417,3 +417,82 @@ func TestCloudCodeGzipGenerationRequestSanitizedAndEncodingRemoved(t *testing.T)
 		t.Fatalf("upstream body wasn't sanitized: %s", upstreamBody)
 	}
 }
+
+func TestUnlockOrchestratorPlaceholderInjection(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Providers = []config.ProviderConfig{{
+		ID:      "qwen",
+		Name:    "Qwen",
+		Enabled: true,
+		API:     "openai-compatible",
+		BaseURL: "https://api.qwen.example.com",
+		APIKey:  config.NewSecret("sk-qw"),
+		Models: []config.ModelConfig{{
+			ID:            "qwen4-max",
+			Alias:         "qwen4-max",
+			Name:          "Qwen 4 Max",
+			Enabled:       true,
+			Reasoning:     true,
+			Inputs:        []string{"text"},
+			ContextWindow: 1000000,
+			MaxTokens:     393216,
+			Roles:         []string{"orchestrator", "executor"},
+			Thinking:      config.ThinkingConfig{Mode: "enabled", Efforts: []string{"low", "high"}, DefaultLevel: "high"},
+		}},
+	}}
+
+	newDoc := func() map[string]any {
+		return map[string]any{
+			"models": map[string]any{
+				"gemini-4-hydrogen-high": map[string]any{"model": "MODEL_PLACEHOLDER_M1", "displayName": "Gemini 4 Hydrogen"},
+			},
+			"groupedModels": map[string]any{},
+		}
+	}
+	rolesFlag := func() []any {
+		return []any{map[string]any{"name": "orchestrator-model-roles", "stringValue": `{"orchestrators":["gemini-4-neon"],"executors":["gemini-4-hydrogen"]}`}}
+	}
+	decodeRoles := func(t *testing.T, flags []any) (orch, exec string) {
+		t.Helper()
+		var roles struct {
+			Orchestrators []string `json:"orchestrators"`
+			Executors     []string `json:"executors"`
+		}
+		raw, _ := flags[0].(map[string]any)["stringValue"].(string)
+		if err := json.Unmarshal([]byte(raw), &roles); err != nil {
+			t.Fatalf("unmarshal roles: %v", err)
+		}
+		return strings.Join(roles.Orchestrators, ","), strings.Join(roles.Executors, ",")
+	}
+
+	// Off (default): no placeholder; BYOM appended after native role keys.
+	cfg.Antigravity.UnlockOrchestrator = false
+	doc := newDoc()
+	InjectBYOMModelsIntoCatalog(doc, cfg)
+	if _, ok := doc["models"].(map[string]any)["gemini-pro-orchestrator"]; ok {
+		t.Fatalf("placeholder injected while unlock disabled")
+	}
+	orch, exec := decodeRoles(t, injectOrchestratorRolesFlagList(rolesFlag(), cfg))
+	if orch != "gemini-4-neon,byom/qwen4-max" || exec != "gemini-4-hydrogen,byom/qwen4-max" {
+		t.Fatalf("expected native-first roles when disabled, got orch=%s exec=%s", orch, exec)
+	}
+
+	// On: enabled placeholder backed by the BYOM model; BYOM leads both lists.
+	cfg.Antigravity.UnlockOrchestrator = true
+	doc = newDoc()
+	InjectBYOMModelsIntoCatalog(doc, cfg)
+	ph, ok := doc["models"].(map[string]any)["gemini-pro-orchestrator"].(map[string]any)
+	if !ok {
+		t.Fatalf("placeholder missing while unlock enabled")
+	}
+	if ph["modelUrl"] != "gemini-api://qwen4-max@high" {
+		t.Fatalf("placeholder modelUrl = %v", ph["modelUrl"])
+	}
+	if _, disabled := ph["disabled"]; disabled {
+		t.Fatalf("placeholder must be enabled")
+	}
+	orch, exec = decodeRoles(t, injectOrchestratorRolesFlagList(rolesFlag(), cfg))
+	if orch != "byom/qwen4-max,gemini-4-neon" || exec != "byom/qwen4-max,gemini-4-hydrogen" {
+		t.Fatalf("expected BYOM-first roles when enabled, got orch=%s exec=%s", orch, exec)
+	}
+}
