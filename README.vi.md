@@ -115,11 +115,14 @@ git clone https://github.com/minhdevtry/agy-byom.git; cd agy-byom
 
 1. Mở panel **BYOM Studio** trong Antigravity.
 2. Vào tab **Connect** và chọn nguồn muốn thêm:
-   - **Add API provider:** chọn preset có sẵn (OpenAI, OpenAI Responses, Anthropic, OpenRouter, DeepSeek, Groq, Together, Fireworks, Google AI Studio, Qwen, Z.ai/GLM, Kimi, Ollama, LM Studio), nhập Base URL và API key, rồi bấm **Fetch models** và **Test** / **Test tools**.
+   - **Add API provider:** chọn preset có sẵn (OpenAI, OpenAI Responses, Anthropic, OpenRouter, DeepSeek, Groq, Together, Fireworks, Google AI Studio, Qwen, Z.ai/GLM, Kimi, Kiro, Ollama, LM Studio), nhập Base URL và API key, rồi bấm **Fetch models** và **Test** / **Test tools**.
+   - **Kiro subscription:** chọn preset **Kiro**, rồi bấm **+ Sign in to Kiro** trong thẻ **Kiro Sign-in** (Google, GitHub, AWS Builder ID hoặc IAM Identity Center; trình duyệt quay lại máy này), hoặc dùng lại phiên đăng nhập sẵn có của `kiro-cli` (macOS `~/Library/Application Support/kiro-cli/data.sqlite3`, Linux `~/.local/share/kiro-cli/data.sqlite3`) / Kiro IDE (`~/.aws/sso/cache/kiro-auth-token.json`), hoặc dán API key `ksk_…` vào ô **API key**. Sau đó bấm **Fetch models**.
    - **Detect local:** tự quét Ollama, LM Studio, vLLM hoặc llama.cpp đang chạy trên máy.
    - **ChatGPT Sign-in:** bấm **+ Add account** (hoặc **Import `~/.codex`**) rồi bấm **Fetch & add models**. Có thể thêm nhiều tài khoản để tự xoay vòng.
 3. Bấm **Save & Apply**. Chỉ cần khởi động lại Antigravity khi giao diện báo file cấu hình trên đĩa vừa thay đổi.
 4. Hàng ngày quản lý bật/tắt ở tab **Models** và theo dõi số liệu provider cùng quota từng tài khoản GPT ở tab **Usage**.
+
+Thích dùng trình duyệt? Cùng trang BYOM Studio có tại `http://127.0.0.1:24180/studio` (chỉ loopback).
 
 ### Qua dòng lệnh CLI (hỗ trợ `--json`)
 
@@ -142,7 +145,7 @@ agy-byom chatgpt models --add --sync
 agy-byom doctor --json
 ```
 
-Các giá trị `--preset` hỗ trợ sẵn: `anthropic`, `openai`, `openai-responses`, `openrouter`, `deepseek`, `groq`, `together`, `fireworks`, `gemini`, `qwen`, `zai`, `kimi`, `ollama`, `lmstudio`, `chatgpt`.
+Các giá trị `--preset` hỗ trợ sẵn: `anthropic`, `openai`, `openai-responses`, `openrouter`, `deepseek`, `groq`, `together`, `fireworks`, `gemini`, `qwen`, `zai`, `kimi`, `kiro`, `ollama`, `lmstudio`, `chatgpt`.
 
 ## Các lệnh CLI thường dùng
 

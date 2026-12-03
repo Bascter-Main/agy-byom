@@ -4,6 +4,28 @@ All notable changes to **agy-byom** are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Kiro subscription provider** (`api: "kiro"`): ported from magpie's
+  CodeWhisperer integration. Reuses the sign-in already held by `kiro-cli`
+  (SQLite `auth_kv`, read/written through the system `sqlite3`) or the Kiro
+  IDE (`~/.aws/sso/cache/kiro-auth-token.json`), with social, IAM Identity
+  Center and external-IdP refresh, Builder ID profiles, or a `ksk_…` API key.
+  Models are fetched from Kiro's `List-Available-Models`, requests are sent
+  to `generateAssistantResponse`, and the AWS event stream (text, thinking,
+  tool calls, usage) is translated back to Gemini. Available as the **Kiro**
+  preset in BYOM Studio and `add-provider --preset kiro`.
+- **Browser-served BYOM Studio**: `http://127.0.0.1:24180/studio` serves the
+  same UI outside Antigravity, with `/api/*` mapped onto the gateway's
+  `/api/v1/*` so every panel (providers, Kiro sign-in, usage, routing) works
+  in an ordinary browser. The Antigravity sidecar panel is unchanged.
+- **Kiro browser sign-in** (**Connect → Kiro Sign-in**): Google, GitHub, AWS
+  Builder ID, and IAM Identity Center through Kiro's own sign-in page, with a
+  loopback callback, PKCE, and an AWS client registered per sign-in. The
+  account is stored under the gateway's data directory and used ahead of
+  `kiro-cli`/IDE credentials; Sign out removes it.
+
 ## [1.3.0] - 2026-12-02
 
 ### Added
