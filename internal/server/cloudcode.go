@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"agy-byom/internal/config"
 	"agy-byom/internal/protocol"
@@ -827,7 +828,7 @@ func toAnySlice(in []string) []any {
 func copyForwardHeaders(dst, src http.Header, preserveEncoding bool) {
 	for k, vals := range src {
 		lk := strings.ToLower(k)
-		if lk == "host" || lk == "connection" || lk == "content-length" || lk == "transfer-encoding" {
+		if lk == "host" || lk == "connection" || lk == "keep-alive" || lk == "proxy-connection" || lk == "content-length" || lk == "transfer-encoding" || lk == "upgrade" || lk == "te" {
 			continue
 		}
 		if !preserveEncoding && lk == "accept-encoding" {
@@ -835,6 +836,71 @@ func copyForwardHeaders(dst, src http.Header, preserveEncoding bool) {
 		}
 		for _, v := range vals {
 			dst.Add(k, v)
+		}
+	}
+}
+
+func isGRPCRequest(r *http.Request) bool {
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	return strings.HasPrefix(ct, "application/grpc")
+}
+
+// handleGRPCUpstreamPassthrough proxies bidirectional streaming gRPC calls
+// (e.g. Antigravity's voice-rap StreamVoice channel) over HTTP/2 to Google
+// Cloud Code without buffering request bodies, preserving live flush and
+// HTTP/2 gRPC trailers (Grpc-Status / Grpc-Message).
+func (s *Server) handleGRPCUpstreamPassthrough(w http.ResponseWriter, r *http.Request) {
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Time{})
+	_ = rc.SetWriteDeadline(time.Time{})
+
+	upstreams := s.cloudCode.upstreams()
+	if len(upstreams) == 0 {
+		http.Error(w, "no upstream configured", http.StatusBadGateway)
+		return
+	}
+	targetURL := upstreams[0] + r.URL.RequestURI()
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, r.Body)
+	if err != nil {
+		http.Error(w, "grpc upstream request error: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	req.ContentLength = -1
+	copyForwardHeaders(req.Header, r.Header, true)
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		http.Error(w, "grpc upstream error: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+
+	copyResponseHeaders(w.Header(), resp.Header, false)
+	w.WriteHeader(resp.StatusCode)
+	flusher, canFlush := w.(http.Flusher)
+	if canFlush {
+		flusher.Flush()
+	}
+
+	buf := make([]byte, 16*1024)
+	for {
+		n, rerr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				return
+			}
+			if canFlush {
+				flusher.Flush()
+			}
+		}
+		if rerr != nil {
+			break
+		}
+	}
+
+	for k, vals := range resp.Trailer {
+		for _, v := range vals {
+			w.Header().Add(http.TrailerPrefix+k, v)
 		}
 	}
 }

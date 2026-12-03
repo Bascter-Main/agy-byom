@@ -288,6 +288,14 @@ func applyIDESettings(cfg config.Config) (bool, error) {
 		if cur, _ := env["GOOGLE_GEMINI_BASE_URL"].(string); cur == "" || strings.HasPrefix(cur, "http://127.0.0.1:") || strings.HasPrefix(cur, "http://localhost:") {
 			env["GOOGLE_GEMINI_BASE_URL"] = base
 		}
+		if cfgDir, err := config.DefaultConfigDir(); err == nil {
+			bundlePath := filepath.Join(DefaultCertsDir(cfgDir), "ca-bundle.pem")
+			if _, serr := os.Stat(bundlePath); serr == nil {
+				if cur, _ := env["SSL_CERT_FILE"].(string); cur == "" || isAGYByomCABundle(cur) {
+					env["SSL_CERT_FILE"] = bundlePath
+				}
+			}
+		}
 		doc[ideLSEnvKey] = env
 	} else if env != nil {
 		if k, _ := env["GEMINI_API_KEY"].(string); k == ideLocalAPIKey {
@@ -295,6 +303,12 @@ func applyIDESettings(cfg config.Config) (bool, error) {
 		}
 		if u, _ := env["GOOGLE_GEMINI_BASE_URL"].(string); strings.HasPrefix(u, "http://127.0.0.1:") || strings.HasPrefix(u, "http://localhost:") {
 			delete(env, "GOOGLE_GEMINI_BASE_URL")
+		}
+		if c, _ := env["SSL_CERT_FILE"].(string); isAGYByomCABundle(c) {
+			delete(env, "SSL_CERT_FILE")
+		}
+		if c, _ := env["SSL_CERT_FILE"].(string); strings.HasSuffix(filepath.ToSlash(c), "/agy-byom/certs/ca-bundle.pem") {
+			delete(env, "SSL_CERT_FILE")
 		}
 		if len(env) == 0 {
 			delete(doc, ideLSEnvKey)
@@ -344,6 +358,9 @@ func removeIDESettings(cfg config.Config) error {
 		if u, _ := env["GOOGLE_GEMINI_BASE_URL"].(string); strings.HasPrefix(u, "http://127.0.0.1:") || strings.HasPrefix(u, "http://localhost:") {
 			delete(env, "GOOGLE_GEMINI_BASE_URL")
 		}
+		if c, _ := env["SSL_CERT_FILE"].(string); isAGYByomCABundle(c) {
+			delete(env, "SSL_CERT_FILE")
+		}
 		if len(env) == 0 {
 			delete(doc, ideLSEnvKey)
 		} else {
@@ -351,4 +368,9 @@ func removeIDESettings(cfg config.Config) error {
 		}
 	}
 	return writeJSONAtomic(path, doc)
+}
+
+func isAGYByomCABundle(p string) bool {
+	s := filepath.ToSlash(strings.TrimSpace(p))
+	return strings.HasSuffix(s, "/certs/ca-bundle.pem") && strings.Contains(s, "agy-byom")
 }

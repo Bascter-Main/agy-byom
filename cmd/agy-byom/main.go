@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -128,15 +129,27 @@ func cmdServe(args []string) error {
 	srv := server.New(store, tel)
 
 	addr := srv.ListenAddr()
+	tlsCfg, _, tlsErr := server.LoadDualTLSConfig(filepath.Dir(store.Path()))
+	if tlsErr != nil {
+		fmt.Fprintf(os.Stderr, "! Warning: local TLS setup skipped (%v); HTTP-only mode\n", tlsErr)
+	}
+
 	httpServer := &http.Server{
 		Addr:              addr,
 		Handler:           srv.Handler(),
+		TLSConfig:         tlsCfg,
 		ReadHeaderTimeout: 15 * time.Second,
 		ReadTimeout:       time.Duration(max(30, cfg.Server.ReadTimeoutSec)) * time.Second,
 		// WriteTimeout=0 so long SSE streams (/api/v1/events & :streamGenerateContent) are never cut off.
 		WriteTimeout: 0,
 		IdleTimeout:  120 * time.Second,
 	}
+
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	dualLn := server.WrapDualListener(ln, tlsCfg)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -154,7 +167,7 @@ func cmdServe(args []string) error {
 	fmt.Printf("  Gemini Proxy  : http://%s/v1beta/models\n", addr)
 	fmt.Printf("  Config Vault  : %s\n", store.Path())
 
-	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	if err := httpServer.Serve(dualLn); err != nil && err != http.ErrServerClosed {
 		return err
 	}
 	return nil

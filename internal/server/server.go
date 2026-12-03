@@ -56,6 +56,7 @@ func New(store *config.Store, tel *telemetry.Store) *Server {
 		// ResponseHeaderTimeout guards stalled upstreams before first byte.
 		Timeout: 0,
 		Transport: &http.Transport{
+			ForceAttemptHTTP2:     true,
 			MaxIdleConns:          32,
 			MaxIdleConnsPerHost:   16,
 			IdleConnTimeout:       90 * time.Second,
@@ -201,6 +202,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/models/", s.handleGeminiProxy)
 
 	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if isGRPCRequest(r) {
+			s.handleGRPCUpstreamPassthrough(w, r)
+			return
+		}
 		if isCloudCodePath(r.URL.Path) {
 			s.handleCloudCode(w, r)
 			return
