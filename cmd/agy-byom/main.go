@@ -23,9 +23,8 @@ import (
 	byomplugin "agy-byom/internal/plugin"
 	"agy-byom/internal/server"
 	"agy-byom/internal/telemetry"
+	"agy-byom/internal/version"
 )
-
-const version = "1.3.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -67,7 +66,7 @@ func main() {
 	case "hook":
 		err = cmdHook(args)
 	case "version", "-v", "--version":
-		fmt.Printf("agy-byom v%s\n", version)
+		fmt.Printf("agy-byom v%s\n", version.Version)
 	case "help", "-h", "--help":
 		printUsage()
 	default:
@@ -99,7 +98,7 @@ Usage:
   agy-byom install-plugin [--source ./plugin]        Install BYOM Studio plugin (Sidecar UI, MCP, Rules, Skill)
   agy-byom uninstall [--keep-settings] [--purge]     Remove service (--purge also deletes vault, metrics & plugin)
   agy-byom mcp                                       Run stdio MCP telemetry server for Antigravity
-`, version)
+`, version.Version)
 }
 
 func cmdServe(args []string) error {
@@ -162,7 +161,7 @@ func cmdServe(args []string) error {
 		tel.Flush()
 	}()
 
-	fmt.Printf("agy-byom v%s listening on http://%s\n", version, addr)
+	fmt.Printf("agy-byom v%s listening on http://%s\n", version.Version, addr)
 	fmt.Printf("  BYOM Studio   : Open the BYOM Studio panel in Antigravity\n")
 	fmt.Printf("  Gemini Proxy  : http://%s/v1beta/models\n", addr)
 	fmt.Printf("  Config Vault  : %s\n", store.Path())
@@ -326,7 +325,7 @@ func cmdDoctor(args []string) error {
 
 	if *jsonOut {
 		out := map[string]any{
-			"version":         version,
+			"version":         version.Version,
 			"configPath":      store.Path(),
 			"configExists":    store.Exists(),
 			"providers":       len(cfg.Providers),

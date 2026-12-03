@@ -16,6 +16,7 @@ import (
 	"agy-byom/internal/auth"
 	"agy-byom/internal/config"
 	"agy-byom/internal/protocol"
+	"agy-byom/internal/version"
 )
 
 // protectAdminAPI blocks DNS rebinding (Host check), cross-site browser requests
@@ -127,7 +128,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, _ *http.Request) {
 	chatgptPool, _ := s.siwc.PoolConfig()
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":         "1.3.0",
+		"version":         version.Version,
 		"uptimeSec":       int64(time.Since(s.startedAt).Seconds()),
 		"endpoint":        antigravity.EndpointBase(cfg),
 		"configPath":      s.store.Path(),

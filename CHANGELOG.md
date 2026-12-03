@@ -4,7 +4,7 @@ All notable changes to **agy-byom** are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [1.4.0] - 2026-12-04
 
 ### Added
 - **Kiro subscription provider** (`api: "kiro"`): ported from magpie's
@@ -49,6 +49,16 @@ All notable changes to **agy-byom** are documented here. Format follows
   `/v1beta/models/`, update the `gemini` preset (`gemini-3.8-flash`, reasoning
   and 1M/65K defaults), increase probe timeouts to 45s with `low` reasoning
   effort, and honor `thinking.defaultLevel` in Antigravity's model picker.
+- **Voice gRPC routing** ([Issue #7](https://github.com/minhdevtry/agy-byom/issues/7)):
+  route `google.gca.aicode.*` bidi RPCs to AICode over TLS/HTTP2, preserving
+  Cloud Code routing for its own services.
+- **Native Gemini misrouting guard** ([Issue #5](https://github.com/minhdevtry/agy-byom/issues/5)):
+  reject unmapped `gemini-*` requests carrying the local placeholder instead
+  of silently sending native model IDs to the BYOM default provider; explicit
+  Google credentials still pass through.
+- **Settings sync under concurrent edits**: report bounded retry exhaustion as
+  a retryable conflict, and test that sync converges after the competing writer
+  stops.
 
 ## [1.3.0] - 2026-12-02
 
@@ -152,6 +162,7 @@ All notable changes to **agy-byom** are documented here. Format follows
   translation, BYOM Studio sidecar, MCP telemetry, CloudCode catalog
   injection, loopback-only security model.
 
+[1.4.0]: https://github.com/minhdevtry/agy-byom/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/minhdevtry/agy-byom/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/minhdevtry/agy-byom/compare/v1.0.1...v1.2.0
 [1.0.1]: https://github.com/minhdevtry/agy-byom/releases/tag/v1.0.1
