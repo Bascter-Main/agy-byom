@@ -115,11 +115,14 @@ git clone https://github.com/minhdevtry/agy-byom.git; cd agy-byom
 
 1. Open the **BYOM Studio** panel inside Antigravity.
 2. Go to **Connect** and pick one of:
-   - **Add API provider:** choose a preset (OpenAI, OpenAI Responses, Anthropic, OpenRouter, DeepSeek, Groq, Together, Fireworks, Google AI Studio, Qwen, Z.ai/GLM, Kimi, Ollama, LM Studio), enter your Base URL and API key, then click **Fetch models** and **Test** / **Test tools**.
+   - **Add API provider:** choose a preset (OpenAI, OpenAI Responses, Anthropic, OpenRouter, DeepSeek, Groq, Together, Fireworks, Google AI Studio, Qwen, Z.ai/GLM, Kimi, Kiro, Ollama, LM Studio), enter your Base URL and API key, then click **Fetch models** and **Test** / **Test tools**.
+   - **Kiro subscription:** choose the **Kiro** preset, then either click **+ Sign in to Kiro** in the **Kiro Sign-in** card (Google, GitHub, AWS Builder ID, or IAM Identity Center; the browser comes back to this machine) or reuse the sign-in that `kiro-cli` (macOS `~/Library/Application Support/kiro-cli/data.sqlite3`, Linux `~/.local/share/kiro-cli/data.sqlite3`) or the Kiro IDE (`~/.aws/sso/cache/kiro-auth-token.json`) already holds, or paste a `ksk_…` API key in **API key**. Then click **Fetch models**. Once signed in, the card shows the account's email, plan, and live credit use (`163.47 / 1,000 credits · 16.3% used`) with the next reset and a **Refresh credits** button; the same quota appears in the **Usage** tab under the Kiro provider.
    - **Detect local:** scan localhost for running Ollama, LM Studio, vLLM, or llama.cpp servers.
    - **ChatGPT Sign-in:** click **+ Add account** (or **Import `~/.codex`**) and then **Fetch & add models**. Add multiple accounts if you want automatic rotation.
 3. Click **Save & Apply**. Restart Antigravity only when the panel tells you on-disk settings changed.
 4. Use **Models** for daily on/off toggles and **Usage** to check per-provider stats and live ChatGPT account quotas.
+
+Prefer a browser tab? The same BYOM Studio page is served at `http://127.0.0.1:24180/studio` (loopback only).
 
 ### Using the CLI (`--json` supported)
 
@@ -142,7 +145,7 @@ agy-byom chatgpt models --add --sync
 agy-byom doctor --json
 ```
 
-Supported `--preset` values: `anthropic`, `openai`, `openai-responses`, `openrouter`, `deepseek`, `groq`, `together`, `fireworks`, `gemini`, `qwen`, `zai`, `kimi`, `ollama`, `lmstudio`, `chatgpt`.
+Supported `--preset` values: `anthropic`, `openai`, `openai-responses`, `openrouter`, `deepseek`, `groq`, `together`, `fireworks`, `gemini`, `qwen`, `zai`, `kimi`, `kiro`, `ollama`, `lmstudio`, `chatgpt`.
 
 ## CLI commands
 

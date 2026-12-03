@@ -47,15 +47,16 @@ var cliPresets = map[string]providerPreset{
 	"ollama":           {ID: "ollama", Name: "Ollama (Local)", API: "openai-compatible", Auth: "none", BaseURL: "http://127.0.0.1:11434/v1", DefaultModel: "llama3.3", Reasoning: false, ContextWindow: 128000, MaxTokens: 16384},
 	"lmstudio":         {ID: "lmstudio", Name: "LM Studio (Local)", API: "openai-compatible", Auth: "none", BaseURL: "http://127.0.0.1:1234/v1", DefaultModel: "local-model", Reasoning: false, ContextWindow: 128000, MaxTokens: 16384},
 	"chatgpt":          {ID: "chatgpt", Name: "ChatGPT Subscription", API: "openai-responses", Auth: "chatgpt-oauth", BaseURL: auth.DefaultSIWCResourceURL, DefaultModel: "gpt-5.4", Reasoning: true, ContextWindow: 400000, MaxTokens: 128000},
+	"kiro":             {ID: "kiro", Name: "Kiro", API: "kiro", Auth: "none", BaseURL: "https://kiro.dev", DefaultModel: "auto", Reasoning: true, ContextWindow: 200000, MaxTokens: 64000},
 }
 
 func cmdAddProvider(args []string) error {
 	fs := flag.NewFlagSet("add-provider", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "Path to config.json vault")
-	presetFlag := fs.String("preset", "", "Preset name (anthropic, openai, openai-responses, openrouter, deepseek, groq, together, fireworks, gemini, qwen, zai, kimi, ollama, lmstudio, chatgpt)")
+	presetFlag := fs.String("preset", "", "Preset name (anthropic, openai, openai-responses, openrouter, deepseek, groq, together, fireworks, gemini, qwen, zai, kimi, kiro, ollama, lmstudio, chatgpt)")
 	idFlag := fs.String("id", "", "Provider ID")
 	nameFlag := fs.String("name", "", "Display name")
-	apiFlag := fs.String("api", "", "API dialect: anthropic-messages | openai-compatible | openai-responses")
+	apiFlag := fs.String("api", "", "API dialect: anthropic-messages | openai-compatible | openai-responses | kiro")
 	authFlag := fs.String("auth", "", "Auth type: apiKey | bearer | none | chatgpt-oauth")
 	baseURLFlag := fs.String("base-url", "", "Provider base URL")
 	apiKeyFlag := fs.String("api-key", "", "API key literal (prefer --api-key-env when scripting)")
@@ -72,7 +73,7 @@ func cmdAddProvider(args []string) error {
 	presetKey := strings.ToLower(strings.TrimSpace(*presetFlag))
 	p, hasPreset := cliPresets[presetKey]
 	if presetKey != "" && !hasPreset {
-		return fmt.Errorf("unknown preset %q (try: anthropic, openai, openai-responses, openrouter, deepseek, groq, ollama, lmstudio, chatgpt)", *presetFlag)
+		return fmt.Errorf("unknown preset %q (try: anthropic, openai, openai-responses, openrouter, deepseek, groq, kiro, ollama, lmstudio, chatgpt)", *presetFlag)
 	}
 
 	id := strings.TrimSpace(*idFlag)

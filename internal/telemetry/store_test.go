@@ -188,3 +188,16 @@ func TestTelemetryByProviderAndByAccountWithLegacyBackfill(t *testing.T) {
 		t.Fatalf("expected legacy recent backfill for byAccount, got %+v", sumLegacy.ByAccount)
 	}
 }
+
+func TestCacheUnknownSurvivesAggregation(t *testing.T) {
+	s := NewStore(t.TempDir())
+	s.Record(RequestEvent{ProviderID: "kiro", ModelID: "auto", ModelRef: "kiro/auto", StatusCode: 200,
+		InputTokens: 1200, OutputTokens: 10, CacheUnknown: true})
+	sum := s.Summary(10)
+	if len(sum.ByModel) != 1 || !sum.ByModel[0].CacheUnknown {
+		t.Fatalf("model = %+v", sum.ByModel)
+	}
+	if len(sum.ByProvider) != 1 || !sum.ByProvider[0].CacheUnknown {
+		t.Fatalf("provider = %+v", sum.ByProvider)
+	}
+}

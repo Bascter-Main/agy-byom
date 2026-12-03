@@ -21,6 +21,7 @@ func AnthropicUnaryToGemini(resp *AnthropicResponse, modelLabel string, caches .
 		OutputTokens:       resp.Usage.OutputTokens,
 		CacheCreationToken: resp.Usage.CacheCreationInputTokens,
 		CacheReadTokens:    resp.Usage.CacheReadInputTokens,
+		CacheUnknown:       resp.Usage.CacheUnknown,
 		StopReason:         resp.StopReason,
 		ResponseID:         resp.ID,
 	}
@@ -180,6 +181,7 @@ func StreamAnthropicToGemini(
 				usage.InputTokens = ev.Message.Usage.InputTokens
 				usage.CacheCreationToken = ev.Message.Usage.CacheCreationInputTokens
 				usage.CacheReadTokens = ev.Message.Usage.CacheReadInputTokens
+				usage.CacheUnknown = ev.Message.Usage.CacheUnknown
 				if ev.Message.Usage.OutputTokens > 0 {
 					usage.OutputTokens = ev.Message.Usage.OutputTokens
 				}
@@ -302,6 +304,9 @@ func StreamAnthropicToGemini(
 				}
 				if ev.Usage.CacheCreationInputTokens > 0 {
 					usage.CacheCreationToken = ev.Usage.CacheCreationInputTokens
+				}
+				if ev.Usage.CacheUnknown {
+					usage.CacheUnknown = true
 				}
 			}
 

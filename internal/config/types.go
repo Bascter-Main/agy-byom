@@ -75,6 +75,8 @@ func NormalizeAPIType(api string) string {
 		return "openai-compatible"
 	case "openai-responses", "responses":
 		return "openai-responses"
+	case "kiro", "kiro-subscription", "codewhisperer":
+		return "kiro"
 	default:
 		return strings.TrimSpace(api)
 	}
@@ -149,16 +151,16 @@ type GuardrailConfig struct {
 }
 
 type AntigravityConfig struct {
-	SettingsPath      string   `json:"settingsPath"`              // Default: ~/.gemini/antigravity-cli/settings.json
-	IDESettingsPath   string   `json:"ideSettingsPath,omitempty"` // Antigravity IDE user settings.json (auto-detected when empty)
-	ExposeTierAliases bool     `json:"exposeTierAliases"`         // Also register byom-fast / byom-pro smart aliases
-	ModelPrefix       string   `json:"modelPrefix"`               // Prefix in Antigravity model picker, e.g., "byom/"
+	SettingsPath      string `json:"settingsPath"`              // Default: ~/.gemini/antigravity-cli/settings.json
+	IDESettingsPath   string `json:"ideSettingsPath,omitempty"` // Antigravity IDE user settings.json (auto-detected when empty)
+	ExposeTierAliases bool   `json:"exposeTierAliases"`         // Also register byom-fast / byom-pro smart aliases
+	ModelPrefix       string `json:"modelPrefix"`               // Prefix in Antigravity model picker, e.g., "byom/"
 	// UnlockOrchestrator injects Antigravity's tier-gated "Orchestrator" mode
 	// selector (gemini-pro-orchestrator) into the model catalog so accounts
 	// whose catalog lacks it (e.g., free tiers) can use Orchestrator/Executor
 	// with BYOM models. Opt-in; off by default. When on, BYOM models also lead
 	// the orchestrator/executor role lists so they become the silent defaults.
-	UnlockOrchestrator bool     `json:"unlockOrchestrator"`
+	UnlockOrchestrator bool `json:"unlockOrchestrator"`
 	// ExtraOrchestrators appends native model IDs (e.g. "gemini-4-hydrogen")
 	// to Antigravity's orchestrator-model-roles orchestrators allowlist.
 	ExtraOrchestrators []string `json:"extraOrchestrators,omitempty"`

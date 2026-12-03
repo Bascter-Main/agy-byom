@@ -4,6 +4,39 @@ All notable changes to **agy-byom** are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Kiro subscription provider** (`api: "kiro"`): ported from magpie's
+  CodeWhisperer integration. Reuses the sign-in already held by `kiro-cli`
+  (SQLite `auth_kv`, read/written through the system `sqlite3`) or the Kiro
+  IDE (`~/.aws/sso/cache/kiro-auth-token.json`), with social, IAM Identity
+  Center and external-IdP refresh, Builder ID profiles, or a `ksk_…` API key.
+  Models are fetched from Kiro's `List-Available-Models`, requests are sent
+  to `generateAssistantResponse`, and the AWS event stream (text, thinking,
+  tool calls, usage) is translated back to Gemini. Available as the **Kiro**
+  preset in BYOM Studio and `add-provider --preset kiro`.
+- **Browser-served BYOM Studio**: `http://127.0.0.1:24180/studio` serves the
+  same UI outside Antigravity, with `/api/*` mapped onto the gateway's
+  `/api/v1/*` so every panel (providers, Kiro sign-in, usage, routing) works
+  in an ordinary browser. The Antigravity sidecar panel is unchanged.
+- **Kiro browser sign-in** (**Connect → Kiro Sign-in**): Google, GitHub, AWS
+  Builder ID, and IAM Identity Center through Kiro's own sign-in page, with a
+  loopback callback, PKCE, and an AWS client registered per sign-in. The
+  account is stored under the gateway's data directory and used ahead of
+  `kiro-cli`/IDE credentials; Sign out removes it.
+- **Kiro account credits**: once signed in, the **Kiro Sign-in** card shows the
+  account's email, plan, sign-in method (IAM Identity Center, AWS Builder ID,
+  Google, GitHub…), live credit use with a progress bar, and the next reset,
+  with a **Refresh credits** button. The same quota appears in the **Usage**
+  tab under the Kiro provider (and as a summary pill), backed by
+  `GET/POST /api/v1/kiro/usage` (`Get-Usage-Limits`, cached for a minute).
+
+### Fixed
+- **Kiro cache is shown as unknown, not 0%**: Kiro caches repeated prompts but
+  sends no token counts; Usage now shows `n/a` for Kiro instead of a misleading
+  `0%`.
+
 ## [1.3.0] - 2026-12-02
 
 ### Added
