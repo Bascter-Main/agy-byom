@@ -92,10 +92,11 @@ type AnthropicResponse struct {
 }
 
 type AnthropicUsage struct {
-	InputTokens              int `json:"input_tokens"`
-	OutputTokens             int `json:"output_tokens"`
-	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
-	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+	InputTokens              int  `json:"input_tokens"`
+	OutputTokens             int  `json:"output_tokens"`
+	CacheCreationInputTokens int  `json:"cache_creation_input_tokens"`
+	CacheReadInputTokens     int  `json:"cache_read_input_tokens"`
+	CacheUnknown             bool `json:"cache_unknown,omitempty"` // upstream caches but reports no token counts (Kiro)
 }
 
 // AnthropicStreamEvent parses SSE event payloads from Anthropic /v1/messages.
@@ -129,6 +130,7 @@ type UsageSnapshot struct {
 	OutputTokens       int
 	CacheCreationToken int
 	CacheReadTokens    int
+	CacheUnknown       bool // upstream caches but reports no token counts (Kiro)
 	ThoughtTokens      int
 	StopReason         string
 	ResponseID         string

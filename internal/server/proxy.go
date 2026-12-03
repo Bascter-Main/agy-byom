@@ -149,6 +149,7 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 				OutputTokens:      usage.OutputTokens,
 				CacheReadTokens:   usage.CacheReadTokens,
 				CacheCreateTokens: usage.CacheCreationToken,
+				CacheUnknown:      usage.CacheUnknown,
 				ContextWindow:     target.Model.ContextWindow,
 			})
 			return

@@ -585,6 +585,7 @@ type kiroDecoder struct {
 	tool       string // the id of the call being streamed
 	tools      int
 	stop       string
+	reported   bool // Kiro sent a tokenUsage for this reply
 	usage      UsageSnapshot
 	contextPct float64
 	said       int
@@ -663,6 +664,7 @@ func (d *kiroDecoder) frame(f kiroFrame) ([]kiroEvent, string) {
 			Pct        float64 `json:"contextUsagePercentage"`
 		}
 		if json.Unmarshal(m["tokenUsage"], &tu) == nil {
+			d.reported = true
 			in := tu.Uncached
 			if in == 0 {
 				in = tu.Input
@@ -837,6 +839,9 @@ func kiroEventStream(ctx context.Context, body io.Reader, thinking bool, names m
 	if u.OutputTokens == 0 {
 		u.OutputTokens = (d.said + 3) / 4
 	}
+	// Kiro caches prompts (a repeated one is billed about half) but sends no
+	// tokenUsage, so its cache is unknown, never zero.
+	u.CacheUnknown = !d.reported
 	stop := "end_turn"
 	switch {
 	case d.tools > 0:
@@ -971,11 +976,12 @@ func KiroStreamToAnthropicSSE(ctx context.Context, body io.Reader, w io.Writer, 
 	if err := writeAnthropicSSE(w, "message_delta", map[string]any{
 		"type":  "message_delta",
 		"delta": map[string]any{"stop_reason": stop},
-		"usage": map[string]int{
+		"usage": map[string]any{
 			"input_tokens":                usage.InputTokens,
 			"output_tokens":               usage.OutputTokens,
 			"cache_read_input_tokens":     usage.CacheReadTokens,
 			"cache_creation_input_tokens": usage.CacheCreationToken,
+			"cache_unknown":               usage.CacheUnknown,
 		},
 	}); err != nil {
 		return err
@@ -1037,6 +1043,7 @@ func KiroStreamToAnthropic(ctx context.Context, body io.Reader, model string, th
 				OutputTokens:             ev.usage.OutputTokens,
 				CacheReadInputTokens:     ev.usage.CacheReadTokens,
 				CacheCreationInputTokens: ev.usage.CacheCreationToken,
+				CacheUnknown:             ev.usage.CacheUnknown,
 			}
 		case kiroEvStop:
 			resp.StopReason = ev.stop

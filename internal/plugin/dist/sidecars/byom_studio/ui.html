@@ -2530,6 +2530,9 @@ function renderProviderUsageCards() {
 
     const totalTok = Number(ps.inputTokens || 0) + Number(ps.cacheReadTokens || 0) + Number(ps.outputTokens || 0);
     const cachePct = Number(ps.cacheHitRatePct || 0);
+    // Kiro caches prompts but reports no token counts, so its cache is
+    // unknown, not a 0% hit rate.
+    const cacheUnknown = !!ps.cacheUnknown && !Number(ps.cacheReadTokens);
 
     // Compact live quota pill on ChatGPT summary row if loaded
     let quotaPill = '';
@@ -2572,12 +2575,13 @@ function renderProviderUsageCards() {
       '<tbody>' +
         (modelRows.map((row) => {
           const m = row.st;
+          const mUnknown = !!m.cacheUnknown && !Number(m.cacheReadTokens);
           return '<tr>' +
             '<td><strong>' + esc(row.label) + '</strong>' + (row.label !== row.id ? '<div class="mut mono">' + esc(row.id) + '</div>' : '') + '</td>' +
             '<td class="num">' + fmt(m.requests) + (Number(m.errors) > 0 ? ' / <span style="color:var(--by-error)">' + Number(m.errors) + '</span>' : '') + '</td>' +
-            '<td class="num"><span class="badge ' + (Number(m.cacheHitRatePct) >= 50 ? 'b-ok' : 'b-gray') + '">' + Number(m.cacheHitRatePct || 0).toFixed(1) + '%</span></td>' +
+            '<td class="num"><span class="badge ' + (!mUnknown && Number(m.cacheHitRatePct) >= 50 ? 'b-ok' : 'b-gray') + '"' + (mUnknown ? ' title="Kiro caches but reports no token counts"' : '') + '>' + (mUnknown ? 'n/a' : Number(m.cacheHitRatePct || 0).toFixed(1) + '%') + '</span></td>' +
             '<td class="num">' + (Number(m.avgLatencyMs) ? Number(m.avgLatencyMs) + 'ms' : '—') + '</td>' +
-            '<td class="num">' + fmt(m.inputTokens) + ' / ' + fmt(m.cacheReadTokens) + ' / ' + fmt(m.outputTokens) + '</td>' +
+            '<td class="num">' + fmt(m.inputTokens) + ' / ' + (mUnknown ? '—' : fmt(m.cacheReadTokens)) + ' / ' + fmt(m.outputTokens) + '</td>' +
           '</tr>';
         }).join('') || '<tr><td colspan="5" class="mut" style="text-align:center;padding:12px;">No models recorded for this provider yet.</td></tr>') +
       '</tbody></table></div>';
@@ -2602,7 +2606,7 @@ function renderProviderUsageCards() {
         '<span class="usage-prov-metrics">' +
           '<span><strong>' + fmt(ps.requests) + '</strong> req</span>' +
           '<span><strong>' + fmt(totalTok) + '</strong> tok</span>' +
-          '<span>' + cachePct.toFixed(0) + '% cache</span>' +
+          '<span>' + (cacheUnknown ? 'n/a cache' : cachePct.toFixed(0) + '% cache') + '</span>' +
           (Number(ps.avgLatencyMs) > 0 ? '<span>' + Number(ps.avgLatencyMs) + 'ms</span>' : '') +
         '</span>' +
       '</summary>' +
@@ -2610,7 +2614,7 @@ function renderProviderUsageCards() {
         '<div class="usage-mini-grid">' +
           '<div class="usage-mini"><div class="usage-mini-k">Requests</div><div class="usage-mini-v">' + fmt(ps.requests) + '</div><div class="usage-mini-s">' + Number(ps.errors || 0) + ' err (' + errRate + '%)</div></div>' +
           '<div class="usage-mini"><div class="usage-mini-k">Tokens</div><div class="usage-mini-v">' + fmt(totalTok) + '</div><div class="usage-mini-s">In ' + fmt(ps.inputTokens) + ' · Out ' + fmt(ps.outputTokens) + '</div></div>' +
-          '<div class="usage-mini"><div class="usage-mini-k">Prompt cache</div><div class="usage-mini-v">' + cachePct.toFixed(1) + '%</div><div class="usage-mini-s">' + fmt(ps.cacheReadTokens) + ' cached</div></div>' +
+          '<div class="usage-mini"><div class="usage-mini-k">Prompt cache</div><div class="usage-mini-v">' + (cacheUnknown ? 'n/a' : cachePct.toFixed(1) + '%') + '</div><div class="usage-mini-s">' + (cacheUnknown ? 'not reported by provider' : fmt(ps.cacheReadTokens) + ' cached') + '</div></div>' +
           '<div class="usage-mini"><div class="usage-mini-k">Latency / Value</div><div class="usage-mini-v">' + (Number(ps.avgLatencyMs) ? Number(ps.avgLatencyMs) + 'ms' : '—') + '</div><div class="usage-mini-s">~$' + Number(ps.equivUsd || 0).toFixed(2) + (Number(ps.avgTtftMs) ? ' · TTFT ' + Number(ps.avgTtftMs) + 'ms' : '') + '</div></div>' +
         '</div>' +
         (isOAuth ? renderChatGPTQuotaSection(id) : '') +
@@ -2651,8 +2655,10 @@ function renderUsage() {
   const pctErr = tot > 0 ? ((errs * 100) / tot).toFixed(1) : '0.0';
   $('#k-req').textContent = fmt(tot);
   $('#k-err').textContent = errs + ' errors (' + pctErr + '%)';
-  $('#k-cache').textContent = Number(sum.overallCacheHitPct || 0).toFixed(1) + '%';
-  $('#k-ctok').textContent = fmt(sum.totalCacheReadTokens) + ' tokens cached';
+  const usageProvs = (sum.byProvider || []).filter((p) => Number(p.requests) > 0);
+  const cacheAllUnknown = usageProvs.length > 0 && usageProvs.every((p) => p.cacheUnknown && !Number(p.cacheReadTokens));
+  $('#k-cache').textContent = cacheAllUnknown ? 'n/a' : Number(sum.overallCacheHitPct || 0).toFixed(1) + '%';
+  $('#k-ctok').textContent = cacheAllUnknown ? 'not reported by provider' : fmt(sum.totalCacheReadTokens) + ' tokens cached';
   $('#k-lat').textContent = (sum.avgLatencyMs || 0) + ' ms';
 
   const models = sum.byModel || [];
@@ -3339,7 +3345,7 @@ function renderActivity() {
       '</div>' +
       '<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;" class="mut mono">' +
         '<span>' + esc(t) + (r.stream ? ' · SSE' : '') + ' · ' + (Number(r.latencyMs) || 0) + 'ms' + (r.ttftMs ? ' (TTFT ' + (Number(r.ttftMs) || 0) + 'ms)' : '') + '</span>' +
-        '<span>In ' + fmt(r.inputTokens) + ' · Cache ' + fmt(r.cacheReadTokens) + ' · Out ' + fmt(r.outputTokens) + '</span>' +
+        '<span>In ' + fmt(r.inputTokens) + ' · Cache ' + (r.cacheUnknown ? '—' : fmt(r.cacheReadTokens)) + ' · Out ' + fmt(r.outputTokens) + '</span>' +
       '</div>' +
       (r.error ? '<div class="mut" style="color:var(--by-error);">' + esc(r.error) + '</div>' : '') +
     '</div>';

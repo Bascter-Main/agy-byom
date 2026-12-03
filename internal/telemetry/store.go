@@ -32,6 +32,7 @@ type RequestEvent struct {
 	OutputTokens      int       `json:"outputTokens"`
 	CacheReadTokens   int       `json:"cacheReadTokens"`
 	CacheCreateTokens int       `json:"cacheCreateTokens"`
+	CacheUnknown      bool      `json:"cacheUnknown,omitempty"` // upstream caches but reports no counts
 	ContextWindow     int       `json:"contextWindow,omitempty"`
 	Error             string    `json:"error,omitempty"`
 }
@@ -61,6 +62,7 @@ type ModelStats struct {
 	OutputTokens      int64   `json:"outputTokens"`
 	CacheReadTokens   int64   `json:"cacheReadTokens"`
 	CacheCreateTokens int64   `json:"cacheCreateTokens"`
+	CacheUnknown      bool    `json:"cacheUnknown,omitempty"`
 	CacheHitRatePct   float64 `json:"cacheHitRatePct"`
 	AvgLatencyMs      int64   `json:"avgLatencyMs"`
 	AvgTTFTMs         int64   `json:"avgTtftMs"`
@@ -77,6 +79,7 @@ type ProviderStats struct {
 	OutputTokens      int64   `json:"outputTokens"`
 	CacheReadTokens   int64   `json:"cacheReadTokens"`
 	CacheCreateTokens int64   `json:"cacheCreateTokens"`
+	CacheUnknown      bool    `json:"cacheUnknown,omitempty"`
 	CacheHitRatePct   float64 `json:"cacheHitRatePct"`
 	AvgLatencyMs      int64   `json:"avgLatencyMs"`
 	AvgTTFTMs         int64   `json:"avgTtftMs"`
@@ -94,6 +97,7 @@ type AccountStats struct {
 	OutputTokens      int64     `json:"outputTokens"`
 	CacheReadTokens   int64     `json:"cacheReadTokens"`
 	CacheCreateTokens int64     `json:"cacheCreateTokens"`
+	CacheUnknown      bool      `json:"cacheUnknown,omitempty"`
 	CacheHitRatePct   float64   `json:"cacheHitRatePct"`
 	AvgLatencyMs      int64     `json:"avgLatencyMs"`
 	AvgTTFTMs         int64     `json:"avgTtftMs"`
@@ -215,6 +219,7 @@ func (s *Store) Record(ev RequestEvent) {
 	ms.OutputTokens += int64(ev.OutputTokens)
 	ms.CacheReadTokens += int64(ev.CacheReadTokens)
 	ms.CacheCreateTokens += int64(ev.CacheCreateTokens)
+	ms.CacheUnknown = ms.CacheUnknown || ev.CacheUnknown
 	ms.TotalLatencyMs += ev.LatencyMs
 	if ev.TTFTMs > 0 {
 		ms.TotalTTFTMs += ev.TTFTMs
@@ -463,6 +468,7 @@ func (s *Store) Summary(recentLimit int) Summary {
 		pa.stats.OutputTokens += cp.OutputTokens
 		pa.stats.CacheReadTokens += cp.CacheReadTokens
 		pa.stats.CacheCreateTokens += cp.CacheCreateTokens
+		pa.stats.CacheUnknown = pa.stats.CacheUnknown || cp.CacheUnknown
 		pa.stats.ModelCount++
 		pa.totalLatMs += cp.TotalLatencyMs
 		pa.totalTTFT += cp.TotalTTFTMs
@@ -548,6 +554,7 @@ func addAccountEvent(m map[string]*AccountStats, ev RequestEvent) {
 	as.OutputTokens += int64(ev.OutputTokens)
 	as.CacheReadTokens += int64(ev.CacheReadTokens)
 	as.CacheCreateTokens += int64(ev.CacheCreateTokens)
+	as.CacheUnknown = as.CacheUnknown || ev.CacheUnknown
 	as.TotalLatencyMs += ev.LatencyMs
 	if ev.TTFTMs > 0 {
 		as.TotalTTFTMs += ev.TTFTMs

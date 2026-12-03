@@ -170,6 +170,9 @@ func TestKiroStreamTextAndUsage(t *testing.T) {
 	if resp.StopReason != "end_turn" {
 		t.Fatalf("stop = %q", resp.StopReason)
 	}
+	if resp.Usage.CacheUnknown {
+		t.Fatal("a reported tokenUsage means the cache counts are known")
+	}
 }
 
 func TestKiroStreamThinkingTags(t *testing.T) {
@@ -189,6 +192,9 @@ func TestKiroStreamThinkingTags(t *testing.T) {
 	}
 	if resp.Content[1].Type != "text" || resp.Content[1].Text != "answer" {
 		t.Fatalf("text = %+v", resp.Content[1])
+	}
+	if !resp.Usage.CacheUnknown {
+		t.Fatal("without a tokenUsage Kiro's cache is unknown, not zero")
 	}
 }
 

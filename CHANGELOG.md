@@ -26,6 +26,11 @@ All notable changes to **agy-byom** are documented here. Format follows
   account is stored under the gateway's data directory and used ahead of
   `kiro-cli`/IDE credentials; Sign out removes it.
 
+### Fixed
+- **Kiro cache is shown as unknown, not 0%**: Kiro caches repeated prompts but
+  sends no token counts; Usage now shows `n/a` for Kiro instead of a misleading
+  `0%`.
+
 ## [1.3.0] - 2026-12-02
 
 ### Added
