@@ -606,6 +606,28 @@ func TestCloudCodeAlwaysPrefersDailyUpstream(t *testing.T) {
 	}
 }
 
+func TestGRPCUpstreamsRouteAICodeServicesToAICode(t *testing.T) {
+	client := newCloudCodeClient()
+	client.dailyURL = "https://daily-cloudcode.example"
+	client.prodURL = "https://cloudcode.example"
+	client.aiCodeOverride = "https://aicode.example"
+
+	for _, path := range []string{
+		"/google.gca.aicode.v1alpha.JetskiRemoteAgentProxyService/StreamVoice",
+		"/google.gca.aicode.v1alpha.PredictionService/BidiGenerateContent",
+	} {
+		got := client.grpcUpstreams(path)
+		if len(got) != 1 || got[0] != "https://aicode.example" {
+			t.Errorf("grpcUpstreams(%q) = %v, want AICode upstream", path, got)
+		}
+	}
+
+	got := client.grpcUpstreams("/google.internal.cloud.code.v1internal.VoiceService/StreamVoice")
+	if len(got) != 2 || got[0] != "https://daily-cloudcode.example" || got[1] != "https://cloudcode.example" {
+		t.Errorf("Cloud Code grpcUpstreams = %v, want daily then prod", got)
+	}
+}
+
 func TestInjectBYOMModelsRespectsDefaultEffort(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Providers = []config.ProviderConfig{{

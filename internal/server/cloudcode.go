@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -67,6 +69,13 @@ func (c *cloudCodeClient) upstreams() []string {
 func (c *cloudCodeClient) setPreferred(_ string) {
 	// Keep daily Cloud Code primary so a single per-request fallback to prod
 	// never pins the catalog to legacy models for the process lifetime.
+}
+
+func (c *cloudCodeClient) grpcUpstreams(path string) []string {
+	if strings.HasPrefix(path, "/google.gca.aicode.") {
+		return c.aiCodeUpstreams()
+	}
+	return c.upstreams()
 }
 
 func isCloudCodePath(path string) bool {
@@ -854,12 +863,17 @@ func (s *Server) handleGRPCUpstreamPassthrough(w http.ResponseWriter, r *http.Re
 	_ = rc.SetReadDeadline(time.Time{})
 	_ = rc.SetWriteDeadline(time.Time{})
 
-	upstreams := s.cloudCode.upstreams()
+	upstreams := s.cloudCode.grpcUpstreams(r.URL.Path)
 	if len(upstreams) == 0 {
 		http.Error(w, "no upstream configured", http.StatusBadGateway)
 		return
 	}
 	targetURL := upstreams[0] + r.URL.RequestURI()
+	upstreamHost := upstreams[0]
+	if parsed, err := url.Parse(upstreams[0]); err == nil {
+		upstreamHost = parsed.Host
+	}
+	log.Printf("[grpc-proxy] start method=%s path=%s upstream=%s inbound_proto=%s", r.Method, r.URL.Path, upstreamHost, r.Proto)
 	req, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, r.Body)
 	if err != nil {
 		http.Error(w, "grpc upstream request error: "+err.Error(), http.StatusBadGateway)
@@ -874,6 +888,7 @@ func (s *Server) handleGRPCUpstreamPassthrough(w http.ResponseWriter, r *http.Re
 		return
 	}
 	defer resp.Body.Close()
+	log.Printf("[grpc-proxy] response path=%s upstream=%s status=%d proto=%s", r.URL.Path, upstreamHost, resp.StatusCode, resp.Proto)
 
 	copyResponseHeaders(w.Header(), resp.Header, false)
 	w.WriteHeader(resp.StatusCode)
@@ -903,6 +918,7 @@ func (s *Server) handleGRPCUpstreamPassthrough(w http.ResponseWriter, r *http.Re
 			w.Header().Add(http.TrailerPrefix+k, v)
 		}
 	}
+	log.Printf("[grpc-proxy] complete path=%s upstream=%s grpc_status=%s", r.URL.Path, upstreamHost, resp.Trailer.Get("Grpc-Status"))
 }
 
 func copyResponseHeaders(dst, src http.Header, stripEncoding bool) {
