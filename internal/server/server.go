@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"agy-byom/internal/auth"
@@ -23,6 +24,12 @@ type Server struct {
 	cloudCode  *cloudCodeClient
 	siwc       *auth.SIWCManager
 	kiroSignIn *auth.KiroSignIn
+	kiroUsage  struct {
+		sync.Mutex
+		at   time.Time
+		acct auth.KiroAccount
+		ok   bool
+	}
 	httpClient *http.Client
 	startedAt  time.Time
 	mux        *http.ServeMux
@@ -166,6 +173,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/kiro/signin", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleKiroSignInStart)))
 	s.mux.HandleFunc("/api/v1/kiro/signin/status", s.protectAdminAPI(requireMethod(http.MethodGet, s.handleKiroSignInStatus)))
 	s.mux.HandleFunc("/api/v1/kiro/signin/cancel", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleKiroSignInCancel)))
+	s.mux.HandleFunc("/api/v1/kiro/usage", s.protectAdminAPI(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodPost:
+			s.handleKiroUsage(w, r)
+		default:
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		}
+	}))
 	s.mux.HandleFunc("/api/v1/kiro/signout", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleKiroSignOut)))
 	s.mux.HandleFunc("/api/v1/antigravity/sync", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleAntigravitySync)))
 	s.mux.HandleFunc("/api/v1/events", s.protectAdminAPI(requireMethod(http.MethodGet, s.handleLiveEvents)))

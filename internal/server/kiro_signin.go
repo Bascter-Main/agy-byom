@@ -1,8 +1,10 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"agy-byom/internal/auth"
 )
@@ -34,5 +36,32 @@ func (s *Server) handleKiroSignOut(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	s.kiroUsage.Lock()
+	s.kiroUsage.ok = false
+	s.kiroUsage.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": s.kiroSignIn.Status()})
+}
+
+// handleKiroUsage reports the signed-in Kiro account's plan and live credit
+// use. It is cached for a minute; POST asks Kiro again.
+func (s *Server) handleKiroUsage(w http.ResponseWriter, r *http.Request) {
+	if !auth.KiroSignedIn() {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "signedIn": false})
+		return
+	}
+	s.kiroUsage.Lock()
+	defer s.kiroUsage.Unlock()
+	if r.Method != http.MethodPost && s.kiroUsage.ok && time.Since(s.kiroUsage.at) < time.Minute {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "signedIn": true, "account": s.kiroUsage.acct})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	acct, err := auth.KiroUsage(ctx, "")
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "signedIn": true, "error": err.Error()})
+		return
+	}
+	s.kiroUsage.at, s.kiroUsage.acct, s.kiroUsage.ok = time.Now(), acct, true
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "signedIn": true, "account": acct})
 }

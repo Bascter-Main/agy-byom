@@ -104,7 +104,8 @@ func readKiroSaved() (kiroCred, bool) {
 		return kiroCred{}, false
 	}
 	c := kiroCred{access: t.AccessToken, refresh: t.RefreshToken, region: t.Region, profile: t.ProfileArn,
-		clientID: t.ClientID, clientSecret: t.ClientSecret, idePath: kiroAccountPath, builderID: strings.EqualFold(t.Provider, "BuilderId")}
+		provider: t.Provider, clientID: t.ClientID, clientSecret: t.ClientSecret, idePath: kiroAccountPath,
+		builderID: strings.EqualFold(t.Provider, "BuilderId")}
 	c.expires, _ = time.Parse(time.RFC3339Nano, t.ExpiresAt)
 	if c.region == "" {
 		c.region = "us-east-1"

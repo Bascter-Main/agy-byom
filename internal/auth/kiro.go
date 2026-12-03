@@ -42,6 +42,7 @@ type KiroAuth struct {
 	TokenType string // the tokentype header: API_KEY, EXTERNAL_IDP, or none
 	Profile   string // the profile ARN
 	Region    string // where the account's API is
+	Method    string // how it signed in: API key, IAM Identity Center, AWS Builder ID, Google, GitHub, Company IdP
 }
 
 // Header sets the headers that say who is calling.
@@ -59,6 +60,7 @@ type kiroCred struct {
 	region          string    // where it signed in, for refreshing
 	profile         string    // the profile ARN, when the sign-in names it
 	method          string    // social | idc | external-idp | apikey
+	provider        string    // Google, Github, BuilderId, Enterprise
 	clientID        string    // idc, external-idp
 	clientSecret    string    // idc
 	tokenURL        string    // external-idp
@@ -165,7 +167,7 @@ func readKiroCLI() (kiroCred, bool) {
 			continue
 		}
 		c := kiroCred{access: str(m, "access_token"), refresh: str(m, "refresh_token"), region: str(m, "region"),
-			profile: str(m, "profile_arn"), dbKey: key}
+			profile: str(m, "profile_arn"), provider: str(m, "provider"), dbKey: key}
 		c.expires, _ = time.Parse(time.RFC3339Nano, str(m, "expires_at"))
 		switch kind {
 		case "social":
@@ -212,7 +214,7 @@ func readKiroIDE() (kiroCred, bool) {
 		return kiroCred{}, false
 	}
 	c := kiroCred{access: t.AccessToken, refresh: t.RefreshToken, region: t.Region, profile: t.ProfileArn, method: "idc", idePath: path,
-		builderID: strings.EqualFold(t.Provider, "BuilderId")}
+		provider: t.Provider, builderID: strings.EqualFold(t.Provider, "BuilderId")}
 	c.expires, _ = time.Parse(time.RFC3339Nano, t.ExpiresAt)
 	if c.region == "" {
 		c.region = "us-east-1"
@@ -309,8 +311,18 @@ func KiroAuthFor(ctx context.Context, key string, stale bool) (KiroAuth, error) 
 	switch {
 	case c.method == "apikey":
 		a.TokenType = "API_KEY"
+		a.Method = "API key"
 	case c.method == "external-idp":
 		a.TokenType = "EXTERNAL_IDP"
+		a.Method = "Company IdP"
+	case c.method == "idc" && c.builderID:
+		a.Method = "AWS Builder ID"
+	case c.method == "idc":
+		a.Method = "IAM Identity Center"
+	case c.provider != "":
+		a.Method = c.provider
+	default:
+		a.Method = "Social sign-in"
 	}
 	return a, nil
 }
@@ -607,6 +619,81 @@ func kiroProfile(ctx context.Context, c kiroCred) (string, error) {
 		last = errors.New("Kiro has no profile for this sign-in")
 	}
 	return "", last
+}
+
+// KiroAccount is what a signed-in Kiro subscription shows: who it is, its
+// plan, and the credit allowance the plan renews.
+type KiroAccount struct {
+	Email        string     `json:"email"`
+	Plan         string     `json:"plan"`
+	Method       string     `json:"method"`
+	CreditsUsed  float64    `json:"creditsUsed"`
+	CreditsLimit float64    `json:"creditsLimit"`
+	Unit         string     `json:"unit"`
+	ResetsAt     *time.Time `json:"resetsAt,omitempty"`
+}
+
+// KiroUsage asks Kiro for the account's live credit usage. key is the
+// provider's Kiro API key, or "" for agy-byom's own sign-in.
+func KiroUsage(ctx context.Context, key string) (KiroAccount, error) {
+	a, err := KiroAuthFor(ctx, key, false)
+	if err != nil {
+		return KiroAccount{}, err
+	}
+	var out struct {
+		SubscriptionInfo struct {
+			Title string `json:"subscriptionTitle"`
+		} `json:"subscriptionInfo"`
+		UserInfo struct {
+			Email string `json:"email"`
+		} `json:"userInfo"`
+		Usage []struct {
+			DisplayName  string  `json:"displayName"`
+			DisplayNameP string  `json:"displayNamePlural"`
+			ResourceType string  `json:"resourceType"`
+			Used         float64 `json:"currentUsageWithPrecision"`
+			Limit        float64 `json:"usageLimitWithPrecision"`
+			NextReset    float64 `json:"nextDateReset"`
+		} `json:"usageBreakdownList"`
+		NextReset float64 `json:"nextDateReset"`
+	}
+	q := url.Values{"origin": {"KIRO_CLI"}, "profileArn": {a.Profile}, "resourceType": {"CREDIT"}, "isEmailRequired": {"true"}}
+	if err := kiroManagement(ctx, a.Region, a, "Get-Usage-Limits", q, nil, &out); err != nil {
+		return KiroAccount{}, err
+	}
+	acct := KiroAccount{Email: out.UserInfo.Email, Plan: kiroPlanName(out.SubscriptionInfo.Title), Method: a.Method,
+		Unit: "credits", ResetsAt: kiroResetTime(out.NextReset)}
+	best := -1
+	for i, u := range out.Usage {
+		if u.Limit <= 0 {
+			continue
+		}
+		if best < 0 || strings.EqualFold(u.ResourceType, "CREDIT") {
+			best = i
+		}
+		if strings.EqualFold(u.ResourceType, "CREDIT") {
+			break
+		}
+	}
+	if best >= 0 {
+		u := out.Usage[best]
+		acct.CreditsUsed, acct.CreditsLimit = u.Used, u.Limit
+		if u.NextReset > 0 {
+			acct.ResetsAt = kiroResetTime(u.NextReset)
+		}
+		if unit := strings.TrimSpace(u.DisplayNameP); unit != "" {
+			acct.Unit = strings.ToLower(unit)
+		}
+	}
+	return acct, nil
+}
+
+func kiroResetTime(sec float64) *time.Time {
+	if sec <= 0 {
+		return nil
+	}
+	t := time.Unix(int64(sec), 0).UTC()
+	return &t
 }
 
 // KiroModel is one of the models Kiro lists for the account.

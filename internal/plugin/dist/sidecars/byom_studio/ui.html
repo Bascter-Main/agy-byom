@@ -1695,6 +1695,12 @@ const state = {
   chatgptUsageLoading: false,
   chatgptUsageError: '',
   chatgptUsageFetchedAt: 0,
+  kiroStatus: null,      // last /api/kiro/signin/status
+  kiroUsage: null,       // { email, plan, method, creditsUsed, creditsLimit, unit, resetsAt }
+  kiroUsageLoading: false,
+  kiroUsageError: '',
+  kiroUsageFetchedAt: 0,
+  kiroUsageQueued: false,
   discovered: {},        // provider ID -> { models: [], filter: '' }
   modelTest: {},         // provider ID::model ID -> { ok, ms, err }
   feedQF: '',
@@ -2369,6 +2375,140 @@ function fmtWindowShort(win) {
   return Math.max(1, Math.round(sec / 60)) + 'm';
 }
 
+function fmtKiroNum(n) {
+  return Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
+}
+
+function kiroCreditsHTML() {
+  const a = state.kiroUsage;
+  if (!a) return '';
+  const used = Math.max(0, Number(a.creditsUsed || 0));
+  const limit = Math.max(0, Number(a.creditsLimit || 0));
+  const pct = limit > 0 ? Math.max(0, Math.min(100, (used / limit) * 100)) : 0;
+  const fillCls = pct >= 95 ? ' err' : pct >= 85 ? ' warn' : '';
+  const resetTxt = fmtResetIn(a.resetsAt);
+  return '<div class="quota-item">' +
+    '<div class="quota-row">' +
+      '<span class="quota-label">Credits</span>' +
+      '<span class="quota-val">' + fmtKiroNum(used) + ' / ' + fmtKiroNum(limit) + ' ' + esc(a.unit || 'credits') + ' · ' + pct.toFixed(1) + '% used</span>' +
+    '</div>' +
+    '<div class="quota-track" role="progressbar" aria-label="Kiro credits used" aria-valuenow="' + Math.round(pct) + '" aria-valuemin="0" aria-valuemax="100">' +
+      '<div class="quota-fill' + fillCls + '" style="width:' + pct.toFixed(1) + '%"></div>' +
+    '</div>' +
+    (resetTxt ? '<div class="quota-meta">' + esc(resetTxt) + '</div>' : '') +
+  '</div>';
+}
+
+function renderKiroAccount() {
+  const host = $('#kiro-status');
+  if (!host) return;
+  const st = state.kiroStatus || {};
+  if (!st.signedIn) return;
+  const a = state.kiroUsage || {};
+  const email = a.email || st.user || '';
+  const plan = a.plan || st.plan || '';
+  const method = a.method || '';
+  const refreshing = state.kiroUsageLoading;
+  const head = '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+    '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+      (email ? '<strong>' + esc(email) + '</strong>' : '<strong>Signed in</strong>') +
+      (plan ? '<span class="badge b-primary">' + esc(plan) + '</span>' : '') +
+      (method ? '<span class="badge b-gray">' + esc(method) + '</span>' : '') +
+    '</div>' +
+    '<button type="button" class="btn btn-sm" id="btn-kiro-usage-refresh"' + (refreshing ? ' disabled' : '') + '>' +
+      (refreshing ? 'Refreshing…' : 'Refresh credits') +
+    '</button>' +
+  '</div>';
+  let body;
+  if (Number(a.creditsLimit || 0) > 0) body = kiroCreditsHTML();
+  else if (state.kiroUsageError) body = '<div class="mut" style="color:var(--by-error);">' + esc(state.kiroUsageError) + '</div>';
+  else body = '<div class="mut">' + (refreshing ? 'Loading credits…' : 'Credits unavailable.') + '</div>';
+  if (st.warning) body += '<div class="mut" style="margin-top:4px;">' + esc(st.warning) + '</div>';
+  host.innerHTML = head + body;
+  const btn = host.querySelector('#btn-kiro-usage-refresh');
+  if (btn) btn.onclick = () => loadKiroUsage(true);
+}
+
+async function loadKiroUsage(force = false) {
+  if (state.kiroUsageLoading) {
+    if (force) state.kiroUsageQueued = true;
+    return;
+  }
+  state.kiroUsageLoading = true;
+  state.kiroUsageError = '';
+  renderKiroAccount();
+  renderProviderUsageCards();
+  try {
+    const res = force
+      ? await api('/api/kiro/usage', 'POST', { force: true })
+      : await api('/api/kiro/usage', 'GET');
+    if (!res.signedIn) {
+      state.kiroUsage = null;
+      state.kiroUsageFetchedAt = 0;
+    } else if (res.ok) {
+      state.kiroUsage = res.account || null;
+      state.kiroUsageFetchedAt = Date.now();
+    } else {
+      state.kiroUsageError = res.error || 'Could not read Kiro usage';
+    }
+    if (force) toast(state.kiroUsageError ? 'Kiro credits failed: ' + state.kiroUsageError : 'Kiro credits refreshed.', state.kiroUsageError ? 'err' : '');
+  } catch (err) {
+    state.kiroUsageError = err.message || 'Could not read Kiro usage';
+    if (force) toast('Kiro credits failed: ' + state.kiroUsageError, 'err');
+  } finally {
+    state.kiroUsageLoading = false;
+    renderKiroAccount();
+    renderProviderUsageCards();
+    if (state.kiroUsageQueued) {
+      state.kiroUsageQueued = false;
+      loadKiroUsage(true);
+    }
+  }
+}
+
+function maybeLoadKiroUsage(force = false) {
+  if (!state.kiroStatus?.signedIn || state.offline || state.kiroUsageLoading) {
+    if (force && state.kiroStatus?.signedIn && !state.offline) state.kiroUsageQueued = true;
+    return;
+  }
+  const stale = !state.kiroUsageFetchedAt || (Date.now() - state.kiroUsageFetchedAt) > 60000;
+  if (force || stale) loadKiroUsage(force);
+}
+
+function renderKiroQuotaSection() {
+  const a = state.kiroUsage;
+  const note = state.kiroUsageLoading
+    ? 'Checking live credits…'
+    : state.kiroUsageFetchedAt
+      ? 'Updated ' + fmtRelativeTime(new Date(state.kiroUsageFetchedAt).toISOString())
+      : 'Refresh for live Kiro credits';
+  let inner;
+  if (a && Number(a.creditsLimit || 0) > 0) {
+    inner = '<div class="usage-acct-card">' +
+      '<div class="usage-acct-head">' +
+        '<span class="acct-name">' + esc(a.email || 'Kiro account') + '</span>' +
+        (a.plan ? '<span class="badge b-primary">' + esc(a.plan) + '</span>' : '') +
+        (a.method ? '<span class="badge b-gray">' + esc(a.method) + '</span>' : '') +
+      '</div>' +
+      kiroCreditsHTML() +
+    '</div>';
+  } else if (state.kiroUsageLoading) {
+    inner = '<div class="mut">Loading Kiro credits…</div>';
+  } else if (state.kiroUsageError) {
+    inner = '<div class="mut" style="color:var(--by-error);">' + esc(state.kiroUsageError) + '</div>';
+  } else {
+    inner = '<div class="mut">No live Kiro credit data yet.</div>';
+  }
+  return '<div>' +
+    '<div class="usage-subhead" style="margin-bottom:8px;">' +
+      '<span>Kiro Credits · <span class="mut" style="font-weight:400;">' + esc(note) + '</span></span>' +
+      '<button type="button" class="btn btn-sm btn-kiro-refresh-inline"' + (state.kiroUsageLoading ? ' disabled' : '') + '>' +
+        (state.kiroUsageLoading ? 'Refreshing…' : 'Refresh credits') +
+      '</button>' +
+    '</div>' + inner +
+  '</div>';
+}
+
 function renderQuotaWindow(label, win) {
   if (!win) return '';
   const rem = Math.max(0, Math.min(100, Number(win.remainingPct ?? (100 - Number(win.usedPct || 0)))));
@@ -2546,6 +2686,11 @@ function renderProviderUsageCards() {
         quotaPill = '<span class="badge ' + cls + '" title="Best ' + esc(winTag) + ' quota remaining across connected ChatGPT accounts">' + esc(winTag) + ' ' + Math.round(best) + '%</span>';
       }
     }
+    if (cfg?.api === 'kiro' && Number(state.kiroUsage?.creditsLimit || 0) > 0) {
+      const pct = Math.max(0, Math.min(100, Number(state.kiroUsage.creditsUsed || 0) / Number(state.kiroUsage.creditsLimit) * 100));
+      const cls = pct >= 95 ? 'b-err' : pct >= 85 ? 'b-warn' : 'b-ok';
+      quotaPill += '<span class="badge ' + cls + '" title="Kiro credits used">Credits ' + pct.toFixed(0) + '% used</span>';
+    }
 
     // Per-model rows for this provider (combine configured models + telemetry)
     const modelStatsForProv = byModel.filter((m) => m.providerId === id);
@@ -2618,6 +2763,7 @@ function renderProviderUsageCards() {
           '<div class="usage-mini"><div class="usage-mini-k">Latency / Value</div><div class="usage-mini-v">' + (Number(ps.avgLatencyMs) ? Number(ps.avgLatencyMs) + 'ms' : '—') + '</div><div class="usage-mini-s">~$' + Number(ps.equivUsd || 0).toFixed(2) + (Number(ps.avgTtftMs) ? ' · TTFT ' + Number(ps.avgTtftMs) + 'ms' : '') + '</div></div>' +
         '</div>' +
         (isOAuth ? renderChatGPTQuotaSection(id) : '') +
+        (cfg?.api === 'kiro' ? renderKiroQuotaSection() : '') +
         '<div>' +
           '<div class="usage-subhead" style="margin-bottom:6px;"><span>Models</span>' + healthBadge + '</div>' +
           modelsTable +
@@ -2638,6 +2784,9 @@ function renderProviderUsageCards() {
       if (d.open && (p?.auth === 'chatgpt-oauth' || pid === 'chatgpt-sub')) {
         maybeLoadChatGPTUsage(false);
       }
+      if (d.open && p?.api === 'kiro') {
+        maybeLoadKiroUsage(false);
+      }
     });
   });
   host.querySelectorAll('.usage-probe').forEach((b) => {
@@ -2645,6 +2794,9 @@ function renderProviderUsageCards() {
   });
   host.querySelectorAll('.btn-refresh-quota-inline').forEach((b) => {
     b.onclick = () => loadChatGPTUsage(true);
+  });
+  host.querySelectorAll('.btn-kiro-refresh-inline').forEach((b) => {
+    b.onclick = () => loadKiroUsage(true);
   });
 }
 
@@ -3755,18 +3907,22 @@ async function refreshKiroStatus() {
   try {
     const res = await api('/api/kiro/signin/status', 'GET');
     const st = res.status || {};
+    state.kiroStatus = st;
     badge.textContent = st.signedIn ? 'signed in' : 'not signed in';
     const out = $('#btn-kiro-signout');
     if (out) out.classList.toggle('hidden', !st.signedIn);
     const txt = $('#kiro-status');
     if (txt) {
       if (st.signedIn) {
-        txt.textContent = 'Signed in' + (st.user ? ' as ' + st.user : '') + (st.plan ? ' · ' + st.plan : '') +
-          (st.warning ? ' — ' + st.warning : '');
-      } else if (st.state === 'waiting' || st.state === 'finishing') {
-        txt.textContent = 'Waiting for browser sign-in…';
+        renderKiroAccount();
+        maybeLoadKiroUsage(false);
       } else {
-        txt.textContent = 'Not signed in — sign in above, or use kiro-cli / the Kiro IDE.';
+        state.kiroUsage = null;
+        state.kiroUsageFetchedAt = 0;
+        state.kiroUsageError = '';
+        txt.textContent = st.state === 'waiting' || st.state === 'finishing'
+          ? 'Waiting for browser sign-in…'
+          : 'Not signed in — sign in above, or use kiro-cli / the Kiro IDE.';
       }
     }
   } catch (err) {
@@ -3917,6 +4073,7 @@ function init() {
         if (st.state === 'done') {
           toast('Kiro signed in' + (st.user ? ': ' + st.user : '') + (st.plan ? ' · ' + st.plan : ''));
           await refreshKiroStatus();
+          loadKiroUsage(true);
           loadAll(true);
           break;
         }
@@ -3952,6 +4109,9 @@ function init() {
   $('#btn-kiro-signout').onclick = async () => {
     try {
       await api('/api/kiro/signout', 'POST', {});
+      state.kiroUsage = null;
+      state.kiroUsageFetchedAt = 0;
+      state.kiroUsageError = '';
       toast('Kiro sign-in removed.');
       await refreshKiroStatus();
       loadAll(true);

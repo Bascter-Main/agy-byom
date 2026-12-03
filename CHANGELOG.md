@@ -25,6 +25,12 @@ All notable changes to **agy-byom** are documented here. Format follows
   loopback callback, PKCE, and an AWS client registered per sign-in. The
   account is stored under the gateway's data directory and used ahead of
   `kiro-cli`/IDE credentials; Sign out removes it.
+- **Kiro account credits**: once signed in, the **Kiro Sign-in** card shows the
+  account's email, plan, sign-in method (IAM Identity Center, AWS Builder ID,
+  Google, GitHub…), live credit use with a progress bar, and the next reset,
+  with a **Refresh credits** button. The same quota appears in the **Usage**
+  tab under the Kiro provider (and as a summary pill), backed by
+  `GET/POST /api/v1/kiro/usage` (`Get-Usage-Limits`, cached for a minute).
 
 ### Fixed
 - **Kiro cache is shown as unknown, not 0%**: Kiro caches repeated prompts but

@@ -60,6 +60,11 @@ app.api('/api/kiro/signin/cancel', (data) => proxyGateway('/api/v1/kiro/signin/c
   method: 'POST',
   body: JSON.stringify(data || {}),
 }), 'POST');
+app.api('/api/kiro/usage', () => proxyGateway('/api/v1/kiro/usage'), 'GET');
+app.api('/api/kiro/usage', (data) => proxyGateway('/api/v1/kiro/usage', {
+  method: 'POST',
+  body: JSON.stringify(data || {}),
+}, 30000), 'POST');
 app.api('/api/kiro/signout', (data) => proxyGateway('/api/v1/kiro/signout', {
   method: 'POST',
   body: JSON.stringify(data || {}),
