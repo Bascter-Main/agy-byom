@@ -63,6 +63,10 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 		s.handleGeminiUpstreamPassthrough(w, r, rawBody)
 		return
 	}
+	if shouldRejectUnmappedNativeGemini(r, cfg, requestedModel) {
+		writeGeminiError(w, http.StatusNotFound, fmt.Sprintf("unmapped Gemini model %q cannot be routed with the local BYOM credential; choose a configured BYOM model or provide a real Google credential", requestedModel))
+		return
+	}
 
 	var gReq protocol.GeminiRequest
 	if err := json.Unmarshal(rawBody, &gReq); err != nil {
@@ -986,6 +990,20 @@ func sanitizeTelemetryError(statusCode int, safeErr string) string {
 		return safeErr[:120]
 	}
 	return safeErr
+}
+
+func shouldRejectUnmappedNativeGemini(r *http.Request, cfg config.Config, requestedModel string) bool {
+	model := strings.ToLower(strings.TrimSpace(requestedModel))
+	if !strings.HasPrefix(model, "gemini-") || router.IsConfiguredModel(cfg, requestedModel) {
+		return false
+	}
+	if strings.TrimSpace(r.Header.Get("x-goog-api-key")) == "agy-byom-local" ||
+		strings.TrimSpace(r.URL.Query().Get("key")) == "agy-byom-local" {
+		return true
+	}
+	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+	return len(authHdr) > len("bearer ") && strings.EqualFold(authHdr[:len("bearer ")], "bearer ") &&
+		strings.TrimSpace(authHdr[len("bearer "):]) == "agy-byom-local"
 }
 
 func shouldPassthroughGemini(r *http.Request, cfg config.Config, requestedModel string) bool {

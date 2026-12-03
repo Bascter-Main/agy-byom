@@ -806,6 +806,67 @@ func TestHandleTestProviderUsesLowEffortForReasoningModel(t *testing.T) {
 	}
 }
 
+func TestHandleGeminiProxyDoesNotFallbackNativeModelWithLocalKey(t *testing.T) {
+	var providerCalls int
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		providerCalls++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"wrong provider"}}]}`))
+	}))
+	defer upstream.Close()
+
+	dir := t.TempDir()
+	store, err := config.NewStore(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	cfg := store.Get()
+	cfg.Providers = []config.ProviderConfig{{
+		ID:      "gemini-api",
+		Name:    "Google AI Studio",
+		Enabled: true,
+		API:     "openai-compatible",
+		BaseURL: upstream.URL,
+		APIKey:  config.NewSecret("sk-byom-test"),
+		Models: []config.ModelConfig{{
+			ID:      "gemini-3.8-flash",
+			Alias:   "gemini-3.8-flash",
+			Enabled: true,
+		}},
+	}}
+	cfg.Routing.DefaultModel = "gemini-api/gemini-3.8-flash"
+	if err := store.Save(cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	srv := New(store, telemetry.NewStore(filepath.Join(dir, "data")))
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-4-hydrogen:generateContent", strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-key", "agy-byom-local")
+	resp := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(resp, req)
+
+	if resp.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unmapped native Gemini model, got %d: %s", resp.Code, resp.Body.String())
+	}
+	if providerCalls != 0 {
+		t.Fatalf("unmapped native model was sent to BYOM default provider %d times", providerCalls)
+	}
+
+	// Configured BYOM models remain routable with the same local credential.
+	req = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-3.8-flash:generateContent", strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-key", "agy-byom-local")
+	resp = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected configured BYOM model to route, got %d: %s", resp.Code, resp.Body.String())
+	}
+	if providerCalls != 1 {
+		t.Fatalf("expected configured BYOM model to reach provider once, got %d calls", providerCalls)
+	}
+}
+
 func TestHandleGeminiProxyPassthroughRealGoogleKey(t *testing.T) {
 	var upstreamAuthHeader string
 	var upstreamKeyHeader string
