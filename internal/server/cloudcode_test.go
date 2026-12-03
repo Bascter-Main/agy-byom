@@ -511,3 +511,25 @@ func TestUnlockOrchestratorPlaceholderInjection(t *testing.T) {
 		t.Fatalf("expected BYOM-first roles when enabled, got orch=%s exec=%s", orch, exec)
 	}
 }
+
+func TestExtraOrchestratorsInjectsNativeModel(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Antigravity.ExtraOrchestrators = []string{"gemini-4-hydrogen", " "}
+	flags := []any{map[string]any{
+		"name":        "orchestrator-model-roles",
+		"stringValue": `{"orchestrators":["gemini-4-neon"],"executors":["gemini-4-hydrogen"]}`,
+	}}
+
+	out := injectOrchestratorRolesFlagList(flags, cfg)
+	var roles struct {
+		Orchestrators []string `json:"orchestrators"`
+		Executors     []string `json:"executors"`
+	}
+	raw, _ := out[0].(map[string]any)["stringValue"].(string)
+	if err := json.Unmarshal([]byte(raw), &roles); err != nil {
+		t.Fatalf("unmarshal roles: %v", err)
+	}
+	if got := strings.Join(roles.Orchestrators, ","); got != "gemini-4-neon,gemini-4-hydrogen" {
+		t.Fatalf("expected extra orchestrator appended even without BYOM providers, got %s", got)
+	}
+}
