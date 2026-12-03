@@ -22,6 +22,7 @@ type Server struct {
 	telemetry  *telemetry.Store
 	cloudCode  *cloudCodeClient
 	siwc       *auth.SIWCManager
+	kiroSignIn *auth.KiroSignIn
 	httpClient *http.Client
 	startedAt  time.Time
 	mux        *http.ServeMux
@@ -89,6 +90,8 @@ func New(store *config.Store, tel *telemetry.Store) *Server {
 
 	accountsPath := auth.DefaultChatGPTAccountsPath(filepath.Dir(store.Path()))
 	s.siwc = auth.NewSIWCManager(accountsPath, s.httpClient)
+	auth.SetKiroAccountPath(filepath.Join(filepath.Dir(store.Path()), "kiro", "kiro-auth-token.json"))
+	s.kiroSignIn = auth.NewKiroSignIn()
 
 	s.registerRoutes()
 	return s
@@ -160,12 +163,21 @@ func (s *Server) registerRoutes() {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		}
 	}))
+	s.mux.HandleFunc("/api/v1/kiro/signin", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleKiroSignInStart)))
+	s.mux.HandleFunc("/api/v1/kiro/signin/status", s.protectAdminAPI(requireMethod(http.MethodGet, s.handleKiroSignInStatus)))
+	s.mux.HandleFunc("/api/v1/kiro/signin/cancel", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleKiroSignInCancel)))
+	s.mux.HandleFunc("/api/v1/kiro/signout", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleKiroSignOut)))
 	s.mux.HandleFunc("/api/v1/antigravity/sync", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleAntigravitySync)))
 	s.mux.HandleFunc("/api/v1/events", s.protectAdminAPI(requireMethod(http.MethodGet, s.handleLiveEvents)))
 	s.mux.HandleFunc("/api/v1/metrics/reset", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleResetMetrics)))
 	s.mux.HandleFunc("/api/v1/breaker/reset", s.protectAdminAPI(requireMethod(http.MethodPost, s.handleResetBreaker)))
 
 	// Gemini wire proxy endpoints
+	s.mux.HandleFunc("/studio", s.protectAdminAPI(s.handleStudioUI))
+	s.mux.HandleFunc("/studio/", s.protectAdminAPI(s.handleStudioUI))
+	s.mux.HandleFunc("/favicon.ico", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
 	s.mux.HandleFunc("/v1beta/", s.handleGeminiProxy)
 	s.mux.HandleFunc("/v1/", s.handleGeminiProxy)
 	s.mux.HandleFunc("/models", s.handleGeminiProxy)
@@ -184,7 +196,8 @@ func (s *Server) registerRoutes() {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok":      true,
 				"service": "agy-byom",
-				"ui":      "Use the BYOM Studio plugin inside Antigravity (or CLI agy-byom)",
+				"ui":      "Use the BYOM Studio plugin inside Antigravity, or open /studio in a browser",
+				"studio":  "/studio",
 				"health":  "/healthz",
 			})
 			return

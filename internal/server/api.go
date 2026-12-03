@@ -258,6 +258,9 @@ func resolveActionProvider(cfg config.Config, req providerActionReq) (config.Pro
 			baseURL = auth.DefaultSIWCResourceURL
 		}
 	}
+	if api == "kiro" && baseURL == "" {
+		baseURL = "https://kiro.dev"
+	}
 	key := req.APIKey
 	if isMaskedInput(key) && saved != nil {
 		key = saved.APIKey.Expose()
@@ -340,6 +343,39 @@ func (s *Server) handleDiscoverModels(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
+
+	if prov.API == "kiro" {
+		a, aerr := auth.KiroAuthFor(ctx, prov.APIKey.Expose(), false)
+		if aerr != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": aerr.Error()})
+			return
+		}
+		models, merr := auth.KiroModels(ctx, a)
+		if merr != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": merr.Error()})
+			return
+		}
+		out := make([]map[string]any, 0, len(models))
+		for _, m := range models {
+			inputs := []string{"text"}
+			for _, in := range m.Inputs {
+				if strings.EqualFold(in, "IMAGE") {
+					inputs = append(inputs, "image")
+				}
+			}
+			reasoning := strings.Contains(strings.ToLower(m.ID), "claude") || m.ID == "auto"
+			maxOut := m.Output
+			if maxOut <= 0 {
+				maxOut = 64000
+			}
+			out = append(out, map[string]any{
+				"id": m.ID, "name": m.Name, "inputs": inputs, "reasoning": reasoning,
+				"contextWindow": m.Context, "maxTokens": maxOut,
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "endpoint": "Kiro (" + a.Region + ")", "models": out})
+		return
+	}
 
 	if prov.AuthType == "chatgpt-oauth" {
 		// ChatGPT accounts: mode-aware listing (Codex backend vs SIWC /models)
@@ -534,6 +570,34 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
+
+	if prov.API == "kiro" {
+		gReq := &protocol.GeminiRequest{Contents: []protocol.GeminiContent{{
+			Role:  "user",
+			Parts: []protocol.GeminiPart{{Text: "Reply with exactly: OK"}},
+		}}}
+		aReq, aerr := protocol.GeminiToAnthropic(gReq, protocol.TranslateOptions{
+			Model: config.ModelConfig{ID: modelID, SupportsTools: true, MaxTokens: 512, DefaultMaxOut: 64},
+		})
+		if aerr != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "providerId": prov.ID, "modelId": modelID, "error": aerr.Error()})
+			return
+		}
+		gResp, statusCode, latencyMs, usage, perr := s.kiroProbe(ctx, prov, modelID, aReq)
+		if perr != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "providerId": prov.ID, "modelId": modelID, "statusCode": statusCode, "latencyMs": latencyMs, "error": perr.Error()})
+			return
+		}
+		var responseID string
+		if gResp != nil {
+			responseID = gResp.ResponseID
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "providerId": prov.ID, "modelId": modelID, "statusCode": statusCode, "latencyMs": latencyMs,
+			"responseId": responseID, "inputTokens": usage.InputTokens, "outputTokens": usage.OutputTokens,
+		})
+		return
+	}
 
 	isSIWC := prov.AuthType == "chatgpt-oauth"
 	provCopy := prov
@@ -745,6 +809,40 @@ func (s *Server) handleTestTools(w http.ResponseWriter, r *http.Request) {
 			DefaultMaxOut: 1024,
 		},
 		Stream: false,
+	}
+
+	if prov.API == "kiro" {
+		aReq, aerr := protocol.GeminiToAnthropic(gReq, tOpts)
+		if aerr != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "providerId": prov.ID, "modelId": modelID, "error": aerr.Error()})
+			return
+		}
+		gResp, statusCode, latencyMs, _, perr := s.kiroProbe(ctx, prov, modelID, aReq)
+		toolCalled, toolName := false, ""
+		if gResp != nil {
+			for _, c := range gResp.Candidates {
+				if c.Content == nil {
+					continue
+				}
+				for _, p := range c.Content.Parts {
+					if p.FunctionCall != nil {
+						toolCalled, toolName = true, p.FunctionCall.Name
+						break
+					}
+				}
+			}
+		}
+		errMsg := ""
+		if perr != nil {
+			errMsg = perr.Error()
+		} else if !toolCalled {
+			errMsg = "upstream accepted request but did not emit a tool call"
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": toolCalled, "toolCalled": toolCalled, "toolName": toolName,
+			"providerId": prov.ID, "modelId": modelID, "statusCode": statusCode, "latencyMs": latencyMs, "error": errMsg,
+		})
+		return
 	}
 
 	var endpoint string
