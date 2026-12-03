@@ -196,11 +196,14 @@ func TestApplySyncConcurrentWithUserEdits(t *testing.T) {
 		}
 	}()
 
+	// Under continuous external writes a sync can legitimately exhaust its bounded
+	// retries. That is a retryable conflict, not data corruption; require the final
+	// sync after the editor stops to converge successfully.
 	for i := 0; i < 10; i++ {
-		if _, err := ApplySync(cfg); err != nil {
+		if _, err := ApplySync(cfg); err != nil && !errors.Is(err, errSettingsRewrittenConcurrently) {
 			close(stop)
 			editor.Wait()
-			t.Fatalf("ApplySync #%d: %v", i, err)
+			t.Fatalf("ApplySync #%d: unexpected error: %v", i, err)
 		}
 	}
 	close(stop)

@@ -808,6 +808,13 @@ func TestHandleTestProviderUsesLowEffortForReasoningModel(t *testing.T) {
 
 func TestHandleGeminiProxyDoesNotFallbackNativeModelWithLocalKey(t *testing.T) {
 	var providerCalls int
+	var nativeCalls int
+	nativeUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		nativeCalls++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"native passthrough"}]}}]}`))
+	}))
+	defer nativeUpstream.Close()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		providerCalls++
 		w.Header().Set("Content-Type", "application/json")
@@ -835,35 +842,49 @@ func TestHandleGeminiProxyDoesNotFallbackNativeModelWithLocalKey(t *testing.T) {
 		}},
 	}}
 	cfg.Routing.DefaultModel = "gemini-api/gemini-3.8-flash"
+	cfg.Routing.TierMap["pro"] = "gemini-api/gemini-3.8-flash"
 	if err := store.Save(cfg); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 
 	srv := New(store, telemetry.NewStore(filepath.Join(dir, "data")))
-	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-4-hydrogen:generateContent", strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-goog-api-key", "agy-byom-local")
-	resp := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(resp, req)
+	srv.geminiUpstreamURL = nativeUpstream.URL
+	for _, model := range []string{"gemini-4-hydrogen", "gemini-4-neon"} {
+		req := httptest.NewRequest(http.MethodPost, "/v1beta/models/"+model+":generateContent", strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("x-goog-api-key", "agy-byom-local")
+		resp := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(resp, req)
 
-	if resp.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 for unmapped native Gemini model, got %d: %s", resp.Code, resp.Body.String())
+		if resp.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 for unmapped native model %q, got %d: %s", model, resp.Code, resp.Body.String())
+		}
 	}
 	if providerCalls != 0 {
-		t.Fatalf("unmapped native model was sent to BYOM default provider %d times", providerCalls)
+		t.Fatalf("unmapped native models were sent to BYOM default provider %d times", providerCalls)
 	}
 
 	// Configured BYOM models remain routable with the same local credential.
-	req = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-3.8-flash:generateContent", strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`))
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-3.8-flash:generateContent", strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-goog-api-key", "agy-byom-local")
-	resp = httptest.NewRecorder()
+	resp := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(resp, req)
 	if resp.Code != http.StatusOK {
 		t.Fatalf("expected configured BYOM model to route, got %d: %s", resp.Code, resp.Body.String())
 	}
 	if providerCalls != 1 {
 		t.Fatalf("expected configured BYOM model to reach provider once, got %d calls", providerCalls)
+	}
+
+	// An explicit Google credential must still pass an unmapped native tier name upstream.
+	req = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-4-neon:generateContent", strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-key", "AIzaSyRealGoogleKey123")
+	resp = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK || nativeCalls != 1 || providerCalls != 1 {
+		t.Fatalf("native Neon should pass through without a BYOM call: status=%d nativeCalls=%d providerCalls=%d body=%s", resp.Code, nativeCalls, providerCalls, resp.Body.String())
 	}
 }
 

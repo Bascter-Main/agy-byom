@@ -46,6 +46,24 @@ func testConfig() config.Config {
 	return cfg
 }
 
+func TestIsExplicitlyConfiguredModelDoesNotTreatTierMatchesAsModelAliases(t *testing.T) {
+	cfg := testConfig()
+	cfg.Routing.TierMap["pro"] = "qwen/qwen4-max"
+
+	if !IsConfiguredModel(cfg, "gemini-4-neon") {
+		t.Fatal("expected legacy configured-model predicate to include pro tier matches")
+	}
+	if IsExplicitlyConfiguredModel(cfg, "gemini-4-neon") {
+		t.Fatal("native Gemini tier name must not count as an explicit BYOM model")
+	}
+	if !IsExplicitlyConfiguredModel(cfg, "qwen4-max") {
+		t.Fatal("configured model ID should be explicit")
+	}
+	if !IsExplicitlyConfiguredModel(cfg, "minimax-m3.1-flash") {
+		t.Fatal("configured model alias should be explicit")
+	}
+}
+
 func TestTierAndMultimodalAndBackgroundRouting(t *testing.T) {
 	cfg := testConfig()
 	guard := NewGuard(cfg.Guardrails)

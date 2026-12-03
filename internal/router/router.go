@@ -265,22 +265,33 @@ func buildCatalog(cfg config.Config) map[string]ResolvedTarget {
 	return out
 }
 
-// IsConfiguredModel reports whether requestedModel explicitly resolves to a
-// configured BYOM model, alias, orchestrator placeholder, or tier key.
-func IsConfiguredModel(cfg config.Config, requestedModel string) bool {
+// IsExplicitlyConfiguredModel reports whether requestedModel directly matches a
+// configured model ref, ID, alias, prefixed models/ ID, or enabled orchestrator
+// placeholder. Unlike IsConfiguredModel, it never treats a tier-map match as an
+// explicit model, so callers can distinguish native model IDs from tier aliases.
+func IsExplicitlyConfiguredModel(cfg config.Config, requestedModel string) bool {
 	reqClean := cleanRequestedModel(requestedModel, cfg.Antigravity.ModelPrefix)
 	if reqClean == "" {
 		return false
 	}
-	catalog := buildCatalog(cfg)
-	if _, ok := lookupTarget(catalog, reqClean); ok {
+	if _, ok := lookupTarget(buildCatalog(cfg), reqClean); ok {
 		return true
 	}
-	if cfg.Antigravity.UnlockOrchestrator && isOrchestratorPlaceholder(reqClean) {
+	return cfg.Antigravity.UnlockOrchestrator && isOrchestratorPlaceholder(reqClean)
+}
+
+// IsConfiguredModel reports whether requestedModel resolves to a configured
+// BYOM model, alias, orchestrator placeholder, or tier key.
+func IsConfiguredModel(cfg config.Config, requestedModel string) bool {
+	if IsExplicitlyConfiguredModel(cfg, requestedModel) {
 		return true
+	}
+	reqClean := cleanRequestedModel(requestedModel, cfg.Antigravity.ModelPrefix)
+	if reqClean == "" {
+		return false
 	}
 	if tierKey := detectTierKey(reqClean); tierKey != "" && cfg.Routing.TierMap[tierKey] != "" {
-		if _, ok := lookupTarget(catalog, cfg.Routing.TierMap[tierKey]); ok {
+		if _, ok := lookupTarget(buildCatalog(cfg), cfg.Routing.TierMap[tierKey]); ok {
 			return true
 		}
 	}

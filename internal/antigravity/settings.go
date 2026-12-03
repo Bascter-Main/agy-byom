@@ -21,6 +21,8 @@ type CustomModelEntry struct {
 	Label     string `json:"label"`
 }
 
+var errSettingsRewrittenConcurrently = errors.New("settings.json kept being rewritten by another process; gateway models not applied")
+
 type SyncStatus struct {
 	SettingsPath    string             `json:"settingsPath"`
 	SettingsExists  bool               `json:"settingsExists"`
@@ -323,7 +325,7 @@ func applyCLISettingsWithChange(cfg config.Config) (bool, error) {
 			return changed, nil
 		}
 		if attempt >= maxAttempts-1 {
-			return changed, fmt.Errorf("settings.json kept being rewritten by another process; gateway models not applied")
+			return changed, errSettingsRewrittenConcurrently
 		}
 	}
 }

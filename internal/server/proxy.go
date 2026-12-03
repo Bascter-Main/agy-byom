@@ -994,7 +994,7 @@ func sanitizeTelemetryError(statusCode int, safeErr string) string {
 
 func shouldRejectUnmappedNativeGemini(r *http.Request, cfg config.Config, requestedModel string) bool {
 	model := strings.ToLower(strings.TrimSpace(requestedModel))
-	if !strings.HasPrefix(model, "gemini-") || router.IsConfiguredModel(cfg, requestedModel) {
+	if !strings.HasPrefix(model, "gemini-") || router.IsExplicitlyConfiguredModel(cfg, requestedModel) {
 		return false
 	}
 	if strings.TrimSpace(r.Header.Get("x-goog-api-key")) == "agy-byom-local" ||
@@ -1007,7 +1007,7 @@ func shouldRejectUnmappedNativeGemini(r *http.Request, cfg config.Config, reques
 }
 
 func shouldPassthroughGemini(r *http.Request, cfg config.Config, requestedModel string) bool {
-	if router.IsConfiguredModel(cfg, requestedModel) {
+	if router.IsExplicitlyConfiguredModel(cfg, requestedModel) {
 		return false
 	}
 	if key := strings.TrimSpace(r.Header.Get("x-goog-api-key")); key != "" && key != "agy-byom-local" {
