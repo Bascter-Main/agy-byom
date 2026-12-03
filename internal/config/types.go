@@ -158,8 +158,11 @@ type AntigravityConfig struct {
 	// whose catalog lacks it (e.g., free tiers) can use Orchestrator/Executor
 	// with BYOM models. Opt-in; off by default. When on, BYOM models also lead
 	// the orchestrator/executor role lists so they become the silent defaults.
-	UnlockOrchestrator bool    `json:"unlockOrchestrator"`
-	SyncedModels      []string `json:"syncedModels,omitempty"`
+	UnlockOrchestrator bool     `json:"unlockOrchestrator"`
+	// ExtraOrchestrators appends native model IDs (e.g. "gemini-4-hydrogen")
+	// to Antigravity's orchestrator-model-roles orchestrators allowlist.
+	ExtraOrchestrators []string `json:"extraOrchestrators,omitempty"`
+	SyncedModels       []string `json:"syncedModels,omitempty"`
 }
 
 func DefaultConfig() Config {
