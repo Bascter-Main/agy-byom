@@ -427,8 +427,27 @@ func (s *Server) handleDiscoverModels(w http.ResponseWriter, r *http.Request) {
 	}
 
 	type discoveredModel struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
+		ID            string `json:"id"`
+		Name          string `json:"name"`
+		Reasoning     *bool  `json:"reasoning,omitempty"`
+		ContextWindow int    `json:"contextWindow,omitempty"`
+		MaxTokens     int    `json:"maxTokens,omitempty"`
+	}
+	isGoogleAI := strings.Contains(strings.ToLower(prov.BaseURL), "generativelanguage.googleapis.com")
+	enrichDiscovered := func(id, name string) discoveredModel {
+		dm := discoveredModel{ID: id, Name: name}
+		if isGoogleAI {
+			low := strings.ToLower(id)
+			isNonChat := strings.Contains(low, "embedding") || strings.Contains(low, "imagen") ||
+				strings.Contains(low, "veo") || strings.Contains(low, "tts") || strings.Contains(low, "aqa")
+			if strings.Contains(low, "gemini") && !isNonChat {
+				r := true
+				dm.Reasoning = &r
+				dm.ContextWindow = 1000000
+				dm.MaxTokens = 65536
+			}
+		}
+		return dm
 	}
 	var parsed struct {
 		Data []struct {
@@ -461,7 +480,7 @@ func (s *Server) handleDiscoverModels(w http.ResponseWriter, r *http.Request) {
 		if name == "" {
 			name = id
 		}
-		out = append(out, discoveredModel{ID: id, Name: name})
+		out = append(out, enrichDiscovered(id, name))
 	}
 	for _, m := range parsed.Models {
 		id := strings.TrimSpace(m.ID)
@@ -476,7 +495,7 @@ func (s *Server) handleDiscoverModels(w http.ResponseWriter, r *http.Request) {
 		if name == "" {
 			name = id
 		}
-		out = append(out, discoveredModel{ID: id, Name: name})
+		out = append(out, enrichDiscovered(id, name))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
@@ -568,7 +587,7 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 
 	if prov.API == "kiro" {
@@ -608,6 +627,14 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	isCodex := ti != nil && ti.AuthMode == auth.AuthModeCodex
 
+	probeReasoning := false
+	for _, m := range prov.Models {
+		if strings.EqualFold(m.ID, modelID) && m.Reasoning && !strings.EqualFold(m.Thinking.Mode, "off") {
+			probeReasoning = true
+			break
+		}
+	}
+
 	var testPayload map[string]any
 	var endpoint string
 	switch prov.API {
@@ -621,6 +648,9 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 				"content": "Reply with exactly: OK",
 			}},
 		}
+		if probeReasoning {
+			testPayload["reasoning_effort"] = "low"
+		}
 	case "openai-responses":
 		endpoint = buildOpenAIResponsesURL(provCopy.BaseURL)
 		testPayload = map[string]any{
@@ -631,6 +661,9 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 				"role":    "user",
 				"content": "Reply with exactly: OK",
 			}},
+		}
+		if probeReasoning {
+			testPayload["reasoning"] = map[string]string{"effort": "low"}
 		}
 		if !isSIWC {
 			testPayload["max_output_tokens"] = 32
@@ -1217,7 +1250,7 @@ func (s *Server) handleChatGPTModels(w http.ResponseWriter, r *http.Request) {
 		AccountID string `json:"accountId"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body)
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 
 	models, acc, err := s.siwc.FetchModels(ctx, strings.TrimSpace(body.AccountID))

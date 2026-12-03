@@ -238,7 +238,53 @@ func buildCatalog(cfg config.Config) map[string]ResolvedTarget {
 			}
 		}
 	}
+	// Secondary lookup for Google AI Studio models stored with a "models/" prefix
+	// (cleanRequestedModel strips "models/" from incoming paths).
+	for _, p := range cfg.Providers {
+		if !p.Enabled {
+			continue
+		}
+		for _, m := range p.Models {
+			if !m.Enabled {
+				continue
+			}
+			lowID := strings.ToLower(m.ID)
+			trimmed := strings.TrimPrefix(lowID, "models/")
+			if trimmed == "" || trimmed == lowID {
+				continue
+			}
+			if _, exists := out[trimmed]; !exists {
+				out[trimmed] = ResolvedTarget{
+					Provider: p,
+					Model:    m,
+					Ref:      p.ID + "/" + m.ID,
+				}
+			}
+		}
+	}
 	return out
+}
+
+// IsConfiguredModel reports whether requestedModel explicitly resolves to a
+// configured BYOM model, alias, orchestrator placeholder, or tier key.
+func IsConfiguredModel(cfg config.Config, requestedModel string) bool {
+	reqClean := cleanRequestedModel(requestedModel, cfg.Antigravity.ModelPrefix)
+	if reqClean == "" {
+		return false
+	}
+	catalog := buildCatalog(cfg)
+	if _, ok := lookupTarget(catalog, reqClean); ok {
+		return true
+	}
+	if cfg.Antigravity.UnlockOrchestrator && isOrchestratorPlaceholder(reqClean) {
+		return true
+	}
+	if tierKey := detectTierKey(reqClean); tierKey != "" && cfg.Routing.TierMap[tierKey] != "" {
+		if _, ok := lookupTarget(catalog, cfg.Routing.TierMap[tierKey]); ok {
+			return true
+		}
+	}
+	return false
 }
 
 func lookupTarget(catalog map[string]ResolvedTarget, key string) (ResolvedTarget, bool) {

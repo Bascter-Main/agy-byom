@@ -41,7 +41,7 @@ app.api('/api/config', (data) => proxyGateway('/api/v1/config?sync=1', { method:
 app.api('/api/test', (data) => proxyGateway('/api/v1/providers/test', {
   method: 'POST',
   body: JSON.stringify(data || {}),
-}, 25000), 'POST');
+}, 50000), 'POST');
 app.api('/api/test-tools', (data) => proxyGateway('/api/v1/providers/test-tools', {
   method: 'POST',
   body: JSON.stringify(data || {}),

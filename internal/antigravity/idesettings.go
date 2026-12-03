@@ -272,22 +272,36 @@ func applyIDESettings(cfg config.Config) (bool, error) {
 	}
 
 	doc[ideCloudCodeURLKey] = base
-	// One LS (main-process spawn) drops languageServerEnv; force extension-host
-	// spawn so GEMINI_API_KEY / GOOGLE_GEMINI_BASE_URL actually reach the LS.
-	doc[ideDisableOneLSKey] = true
 
 	env, _ := doc[ideLSEnvKey].(map[string]any)
-	if env == nil {
-		env = map[string]any{}
+	if hasEnabledBYOMModels(cfg) {
+		// One LS (main-process spawn) drops languageServerEnv; force extension-host
+		// spawn so GEMINI_API_KEY / GOOGLE_GEMINI_BASE_URL actually reach the LS.
+		doc[ideDisableOneLSKey] = true
+		if env == nil {
+			env = map[string]any{}
+		}
+		// Never clobber a real user-provided Gemini key or a non-local base URL.
+		if cur, _ := env["GEMINI_API_KEY"].(string); cur == "" || cur == ideLocalAPIKey {
+			env["GEMINI_API_KEY"] = ideLocalAPIKey
+		}
+		if cur, _ := env["GOOGLE_GEMINI_BASE_URL"].(string); cur == "" || strings.HasPrefix(cur, "http://127.0.0.1:") || strings.HasPrefix(cur, "http://localhost:") {
+			env["GOOGLE_GEMINI_BASE_URL"] = base
+		}
+		doc[ideLSEnvKey] = env
+	} else if env != nil {
+		if k, _ := env["GEMINI_API_KEY"].(string); k == ideLocalAPIKey {
+			delete(env, "GEMINI_API_KEY")
+		}
+		if u, _ := env["GOOGLE_GEMINI_BASE_URL"].(string); strings.HasPrefix(u, "http://127.0.0.1:") || strings.HasPrefix(u, "http://localhost:") {
+			delete(env, "GOOGLE_GEMINI_BASE_URL")
+		}
+		if len(env) == 0 {
+			delete(doc, ideLSEnvKey)
+		} else {
+			doc[ideLSEnvKey] = env
+		}
 	}
-	// Never clobber a real user-provided Gemini key or a non-local base URL.
-	if cur, _ := env["GEMINI_API_KEY"].(string); cur == "" || cur == ideLocalAPIKey {
-		env["GEMINI_API_KEY"] = ideLocalAPIKey
-	}
-	if cur, _ := env["GOOGLE_GEMINI_BASE_URL"].(string); cur == "" || strings.HasPrefix(cur, "http://127.0.0.1:") || strings.HasPrefix(cur, "http://localhost:") {
-		env["GOOGLE_GEMINI_BASE_URL"] = base
-	}
-	doc[ideLSEnvKey] = env
 
 	if err := writeJSONAtomic(path, doc); err != nil {
 		return false, err

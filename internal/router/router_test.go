@@ -167,3 +167,43 @@ func TestResolveOrchestratorPlaceholder(t *testing.T) {
 		t.Fatalf("placeholder route active while unlock disabled")
 	}
 }
+
+func TestBuildCatalogMatchesModelsPrefixID(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Providers = []config.ProviderConfig{{
+		ID:      "gemini-api-1",
+		Name:    "Google AI Studio 1",
+		Enabled: true,
+		API:     "openai-compatible",
+		BaseURL: "https://generativelanguage.googleapis.com/v1beta/openai",
+		APIKey:  config.NewSecret("sk-gem"),
+		Models: []config.ModelConfig{{
+			ID:      "models/gemini-3.8-flash",
+			Alias:   "models-gemini-3.8-flash",
+			Name:    "Gemini 3.8 Flash",
+			Enabled: true,
+		}},
+	}, {
+		ID:      "backup",
+		Name:    "Backup",
+		Enabled: true,
+		API:     "openai-compatible",
+		BaseURL: "https://api.backup.example.com/v1",
+		APIKey:  config.NewSecret("sk-bk"),
+		Models: []config.ModelConfig{{
+			ID:      "backup-model",
+			Alias:   "backup-model",
+			Enabled: true,
+		}},
+	}}
+	cfg.Routing.DefaultModel = "backup/backup-model"
+	guard := NewGuard(cfg.Guardrails)
+
+	plan, err := Resolve(cfg, "models/gemini-3.8-flash", protocol.RequestSignals{}, guard)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if plan.Primary.Ref != "gemini-api-1/models/gemini-3.8-flash" || plan.Primary.Reason != "direct" {
+		t.Fatalf("expected direct route to models/gemini-3.8-flash, got %s (%s)", plan.Primary.Ref, plan.Primary.Reason)
+	}
+}

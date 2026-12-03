@@ -58,6 +58,12 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	cfg := s.store.Get()
+	if shouldPassthroughGemini(r, cfg, requestedModel) {
+		s.handleGeminiUpstreamPassthrough(w, r, rawBody)
+		return
+	}
+
 	var gReq protocol.GeminiRequest
 	if err := json.Unmarshal(rawBody, &gReq); err != nil {
 		writeGeminiError(w, http.StatusBadRequest, "invalid Gemini JSON request: "+err.Error())
@@ -80,7 +86,6 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 
-	cfg := s.store.Get()
 	sig := protocol.ExtractRequestSignals(&gReq)
 	plan, err := router.Resolve(cfg, requestedModel, sig, s.guard)
 	if err != nil {
@@ -981,6 +986,65 @@ func sanitizeTelemetryError(statusCode int, safeErr string) string {
 		return safeErr[:120]
 	}
 	return safeErr
+}
+
+func shouldPassthroughGemini(r *http.Request, cfg config.Config, requestedModel string) bool {
+	if router.IsConfiguredModel(cfg, requestedModel) {
+		return false
+	}
+	if key := strings.TrimSpace(r.Header.Get("x-goog-api-key")); key != "" && key != "agy-byom-local" {
+		return true
+	}
+	if qk := strings.TrimSpace(r.URL.Query().Get("key")); qk != "" && qk != "agy-byom-local" {
+		return true
+	}
+	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(authHdr) > len("bearer ") && strings.EqualFold(authHdr[:len("bearer ")], "bearer ") {
+		tok := strings.TrimSpace(authHdr[len("bearer "):])
+		if tok != "" && tok != "agy-byom-local" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) handleGeminiUpstreamPassthrough(w http.ResponseWriter, r *http.Request, rawBody []byte) {
+	base := strings.TrimRight(s.geminiUpstreamURL, "/")
+	if base == "" {
+		base = "https://generativelanguage.googleapis.com"
+	}
+	targetURL := base + r.URL.RequestURI()
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, bytes.NewReader(rawBody))
+	if err != nil {
+		writeGeminiError(w, http.StatusBadGateway, "upstream request error: "+err.Error())
+		return
+	}
+	copyForwardHeaders(req.Header, r.Header, true)
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		writeGeminiError(w, http.StatusBadGateway, "upstream error: "+err.Error())
+		return
+	}
+	defer resp.Body.Close()
+
+	copyResponseHeaders(w.Header(), resp.Header, false)
+	w.WriteHeader(resp.StatusCode)
+	flusher, canFlush := w.(http.Flusher)
+	buf := make([]byte, 16*1024)
+	for {
+		n, rerr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				return
+			}
+			if canFlush {
+				flusher.Flush()
+			}
+		}
+		if rerr != nil {
+			return
+		}
+	}
 }
 
 func writeGeminiError(w http.ResponseWriter, code int, msg string) {

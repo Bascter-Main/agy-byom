@@ -3313,14 +3313,16 @@ function bindProviderEvents() {
       const addDiscovered = (dm) => {
         p.models = p.models || [];
         if (p.models.some((m) => m.id === dm.id)) return false;
-        const isReasoning = p.api === 'anthropic-messages' || p.api === 'openai-responses' || p.api === 'kiro';
+        const isGeminiModel = (p.baseUrl || '').toLowerCase().includes('generativelanguage.googleapis.com') && String(dm.id || '').toLowerCase().includes('gemini');
+        const isReasoning = p.api === 'anthropic-messages' || p.api === 'openai-responses' || p.api === 'kiro' || isGeminiModel;
+        const modelReasoning = dm.reasoning !== undefined ? dm.reasoning !== false : isReasoning;
         const efforts = (dm.reasoningEfforts && dm.reasoningEfforts.length) ? dm.reasoningEfforts : ['low', 'medium', 'high'];
         p.models.push({
           id: dm.id, alias: uniqueAlias(dm.id), name: dm.name || dm.id, enabled: true,
           inputs: (dm.inputs && dm.inputs.length) ? dm.inputs : ['text'],
-          reasoning: dm.reasoning !== undefined ? dm.reasoning !== false : isReasoning,
-          thinking: { mode: isReasoning ? 'anthropic-adaptive' : 'off', efforts, defaultLevel: dm.defaultEffort || 'high' },
-          contextWindow: dm.contextWindow || 128000, maxTokens: dm.maxTokens || 16384, defaultMaxOut: Math.min(dm.maxTokens || 8192, 8192), supportsTools: true,
+          reasoning: modelReasoning,
+          thinking: { mode: modelReasoning ? 'anthropic-adaptive' : 'off', efforts, defaultLevel: dm.defaultEffort || 'high' },
+          contextWindow: dm.contextWindow || (isGeminiModel ? 1000000 : 128000), maxTokens: dm.maxTokens || (isGeminiModel ? 65536 : 16384), defaultMaxOut: Math.min(dm.maxTokens || (isGeminiModel ? 16384 : 8192), 16384), supportsTools: true,
         });
         return true;
       };
@@ -3877,7 +3879,7 @@ function addProviderPreset(kind) {
     groq: { id: 'groq-' + n, name: 'Groq ' + n, api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile' },
     together: { id: 'together-' + n, name: 'Together AI ' + n, api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://api.together.xyz/v1', model: 'meta-llama/Llama-3.3-70B-Instruct-Turbo' },
     fireworks: { id: 'fireworks-' + n, name: 'Fireworks AI ' + n, api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://api.fireworks.ai/inference/v1', model: 'accounts/fireworks/models/deepseek-v3' },
-    gemini: { id: 'gemini-api-' + n, name: 'Google AI Studio ' + n, api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-pro' },
+    gemini: { id: 'gemini-api-' + n, name: 'Google AI Studio ' + n, api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-3.8-flash', reasoning: true, contextWindow: 1000000, maxTokens: 65536 },
     qwen: { id: 'qwen-' + n, name: 'Qwen / DashScope ' + n, api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1', model: 'qwen-max' },
     zai: { id: 'zai-' + n, name: 'Z.ai / GLM ' + n, api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://api.z.ai/api/paas/v4', model: 'glm-5.3' },
     kimi: { id: 'kimi-' + n, name: 'Moonshot / Kimi ' + n, api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://api.moonshot.ai/v1', model: 'kimi-k2.5' },
@@ -3886,13 +3888,13 @@ function addProviderPreset(kind) {
     lmstudio: { id: 'lmstudio-' + n, name: 'LM Studio (Local) ' + n, api: 'openai-compatible', auth: 'none', baseUrl: 'http://127.0.0.1:1234/v1', model: 'local-model' },
   };
   const p = presets[kind] || presets.openai;
-  const isReasoning = p.api === 'anthropic-messages' || p.api === 'openai-responses' || p.api === 'kiro';
+  const isReasoning = p.api === 'anthropic-messages' || p.api === 'openai-responses' || p.api === 'kiro' || !!p.reasoning;
   state.config.providers.push({
     id: p.id, name: p.name, enabled: true, api: p.api, baseUrl: p.baseUrl, auth: p.auth, apiKey: '', source: p.auth === 'none' ? 'local' : 'manual',
     models: [{
       id: p.model, alias: uniqueAlias(p.model), name: p.model, enabled: true, inputs: ['text'],
       reasoning: isReasoning, thinking: { mode: isReasoning ? 'anthropic-adaptive' : 'off', efforts: ['low', 'medium', 'high'], defaultLevel: 'high' },
-      contextWindow: 200000, maxTokens: p.maxTokens || 32768, defaultMaxOut: 16384, supportsTools: true,
+      contextWindow: p.contextWindow || 200000, maxTokens: p.maxTokens || 32768, defaultMaxOut: 16384, supportsTools: true,
     }],
   });
   state.openSettings[p.id] = true;

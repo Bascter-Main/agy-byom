@@ -30,9 +30,10 @@ type Server struct {
 		acct auth.KiroAccount
 		ok   bool
 	}
-	httpClient *http.Client
-	startedAt  time.Time
-	mux        *http.ServeMux
+	geminiUpstreamURL string // defaults to https://generativelanguage.googleapis.com; overridable in tests
+	httpClient        *http.Client
+	startedAt         time.Time
+	mux               *http.ServeMux
 }
 
 func New(store *config.Store, tel *telemetry.Store) *Server {
@@ -42,12 +43,13 @@ func New(store *config.Store, tel *telemetry.Store) *Server {
 		headerTimeout = 120 * time.Second
 	}
 	s := &Server{
-		store:     store,
-		guard:     router.NewGuard(cfg.Guardrails),
-		telemetry: tel,
-		cloudCode: newCloudCodeClient(),
-		startedAt: time.Now().UTC(),
-		mux:       http.NewServeMux(),
+		store:             store,
+		guard:             router.NewGuard(cfg.Guardrails),
+		telemetry:         tel,
+		cloudCode:         newCloudCodeClient(),
+		geminiUpstreamURL: "https://generativelanguage.googleapis.com",
+		startedAt:         time.Now().UTC(),
+		mux:               http.NewServeMux(),
 	}
 	s.httpClient = &http.Client{
 		// Timeout=0 so long streaming responses are never killed mid-stream;

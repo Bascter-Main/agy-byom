@@ -533,3 +533,122 @@ func TestExtraOrchestratorsInjectsNativeModel(t *testing.T) {
 		t.Fatalf("expected extra orchestrator appended even without BYOM providers, got %s", got)
 	}
 }
+
+func TestCloudCodeAlwaysPrefersDailyUpstream(t *testing.T) {
+	dailyCalls := 0
+	mockDaily := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dailyCalls++
+		if r.URL.Path == "/v1internal:someEndpoint" {
+			http.Error(w, "not on daily", http.StatusNotFound)
+			return
+		}
+		if r.URL.Path == "/v1internal:fetchAvailableModels" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"models":{"gemini-4-hydrogen-high":{"model":"MODEL_PLACEHOLDER_M1","displayName":"Gemini 4 Hydrogen (High)"}}}`))
+			return
+		}
+		http.Error(w, "not found", http.StatusNotFound)
+	}))
+	defer mockDaily.Close()
+
+	prodCalls := 0
+	mockProd := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		prodCalls++
+		if r.URL.Path == "/v1internal:someEndpoint" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
+		if r.URL.Path == "/v1internal:fetchAvailableModels" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"models":{"gemini-3.8-flash":{"model":"MODEL_PLACEHOLDER_M1","displayName":"Gemini 3.8 Flash"}}}`))
+			return
+		}
+		http.Error(w, "not found", http.StatusNotFound)
+	}))
+	defer mockProd.Close()
+
+	dir := t.TempDir()
+	store, err := config.NewStore(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	srv := New(store, telemetry.NewStore(filepath.Join(dir, "data")))
+	srv.cloudCode.dailyURL = mockDaily.URL
+	srv.cloudCode.prodURL = mockProd.URL
+	srv.cloudCode.preferredURL = mockDaily.URL
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Trigger a 404 fallback from daily -> prod on another endpoint.
+	resp1, err := http.Post(ts.URL+"/v1internal:someEndpoint", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("someEndpoint: %v", err)
+	}
+	resp1.Body.Close()
+	if resp1.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 from prod fallback, got %d", resp1.StatusCode)
+	}
+
+	// 2. Subsequent fetchAvailableModels MUST still prefer daily (modern catalog), not stick to prod.
+	resp2, err := http.Post(ts.URL+"/v1internal:fetchAvailableModels", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("fetchAvailableModels: %v", err)
+	}
+	defer resp2.Body.Close()
+	var doc map[string]any
+	if err := json.NewDecoder(resp2.Body).Decode(&doc); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	models := doc["models"].(map[string]any)
+	if _, ok := models["gemini-4-hydrogen-high"]; !ok {
+		t.Fatalf("expected modern daily catalog (gemini-4-hydrogen-high), got prod/legacy: %+v (dailyCalls=%d prodCalls=%d)", models, dailyCalls, prodCalls)
+	}
+}
+
+func TestInjectBYOMModelsRespectsDefaultEffort(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Providers = []config.ProviderConfig{{
+		ID:      "gemini-api",
+		Name:    "Google AI Studio",
+		Enabled: true,
+		API:     "openai-compatible",
+		BaseURL: "https://generativelanguage.googleapis.com/v1beta/openai",
+		APIKey:  config.NewSecret("sk-gem"),
+		Models: []config.ModelConfig{{
+			ID:        "gemini-3.8-flash",
+			Alias:     "gemini-3.8-flash",
+			Name:      "Gemini 3.8 Flash",
+			Enabled:   true,
+			Reasoning: true,
+			Thinking: config.ThinkingConfig{
+				Mode:         "anthropic-adaptive",
+				Efforts:      []string{"low", "medium", "high"},
+				DefaultLevel: "medium",
+			},
+		}},
+	}}
+
+	doc := map[string]any{
+		"models": map[string]any{
+			"gemini-4-neon-high": map[string]any{"model": "MODEL_PLACEHOLDER_M1", "displayName": "Gemini 4 Neon (High)"},
+		},
+		"groupedModels": map[string]any{
+			"gemini-4-neon": map[string]any{"displayName": "Gemini 4 Neon"},
+		},
+		"agentModelSorts": []any{},
+	}
+	InjectBYOMModelsIntoCatalog(doc, cfg)
+
+	grouped := doc["groupedModels"].(map[string]any)
+	entry := grouped["byom/gemini-3.8-flash"].(map[string]any)
+	if entry["defaultThinkingSuffix"] != "medium" {
+		t.Fatalf("expected defaultThinkingSuffix=medium, got %v", entry["defaultThinkingSuffix"])
+	}
+	sorts := doc["agentModelSorts"].([]any)
+	groups := sorts[0].(map[string]any)["groups"].([]any)
+	ids := groups[0].(map[string]any)["modelIds"].([]any)
+	if len(ids) == 0 || ids[0] != "byom/gemini-3.8-flash-medium" {
+		t.Fatalf("expected medium variant first in agentModelSorts, got %+v", ids)
+	}
+}

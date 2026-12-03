@@ -140,10 +140,27 @@ func GetSyncStatus(cfg config.Config) SyncStatus {
 	return st
 }
 
-// ApplySync enables ALL THREE surfaces:
-//  1. Antigravity Desktop App 2.0 native model dropdown integration (via fail-safe env.sh hook)
-//  2. Antigravity CLI settings.json customModelsConfig.customModels array (with backup, OAuth untouched)
-//  3. Antigravity IDE user settings.json (jetski.cloudCodeUrl + language server env), when the IDE is installed
+func hasEnabledBYOMModels(cfg config.Config) bool {
+	for _, p := range cfg.Providers {
+		if !p.Enabled {
+			continue
+		}
+		for _, m := range p.Models {
+			if m.Enabled {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func needsCloudCodeHook(cfg config.Config) bool {
+	return hasEnabledBYOMModels(cfg) || cfg.Antigravity.UnlockOrchestrator || len(cfg.Antigravity.ExtraOrchestrators) > 0
+}
+
+// ApplySync enables ALL THREE surfaces when BYOM models or CloudCode overrides
+// are active, and cleans up gateway overrides when everything is disabled so
+// native Antigravity models are never hijacked into an empty proxy.
 //
 // SyncStatus.SettingsChanged is set to true iff at least one of those three
 // surfaces actually changed bytes on disk.
@@ -162,8 +179,14 @@ func ApplySync(cfg config.Config) (SyncStatus, error) {
 	defer unlock()
 
 	hookBefore := snapshotPaths(desktopHookApplyPaths())
-	if _, err := InstallDesktopHook(cfg); err != nil {
-		return SyncStatus{}, fmt.Errorf("install desktop env hook: %w", err)
+	if !needsCloudCodeHook(cfg) {
+		if _, err := RemoveDesktopHook(); err != nil {
+			return SyncStatus{}, fmt.Errorf("remove desktop env hook: %w", err)
+		}
+	} else {
+		if _, err := InstallDesktopHook(cfg); err != nil {
+			return SyncStatus{}, fmt.Errorf("install desktop env hook: %w", err)
+		}
 	}
 	desktopChanged := pathsChanged(hookBefore, desktopHookApplyPaths())
 
@@ -177,7 +200,11 @@ func ApplySync(cfg config.Config) (SyncStatus, error) {
 	if idePath != "" {
 		ideBefore = snapshotFile(idePath)
 	}
-	if _, err := applyIDESettings(cfg); err != nil {
+	if !needsCloudCodeHook(cfg) {
+		if err := removeIDESettings(cfg); err != nil {
+			return SyncStatus{}, fmt.Errorf("clean IDE settings: %w", err)
+		}
+	} else if _, err := applyIDESettings(cfg); err != nil {
 		return SyncStatus{}, fmt.Errorf("apply IDE settings: %w", err)
 	}
 	ideChanged := idePath != "" && fileSnapshotChanged(ideBefore, snapshotFile(idePath))

@@ -23,6 +23,8 @@ const (
 type cloudCodeClient struct {
 	mu             sync.RWMutex
 	preferredURL   string
+	dailyURL       string // defaults to cloudCodeDailyUpstream; overridable in tests
+	prodURL        string // defaults to cloudCodeProdUpstream; overridable in tests
 	overrideURL    string // for unit tests
 	aiCodeOverride string // for unit tests
 }
@@ -30,6 +32,8 @@ type cloudCodeClient struct {
 func newCloudCodeClient() *cloudCodeClient {
 	return &cloudCodeClient{
 		preferredURL: cloudCodeDailyUpstream,
+		dailyURL:     cloudCodeDailyUpstream,
+		prodURL:      cloudCodeProdUpstream,
 	}
 }
 
@@ -48,18 +52,20 @@ func (c *cloudCodeClient) upstreams() []string {
 	if c.overrideURL != "" {
 		return []string{strings.TrimRight(c.overrideURL, "/")}
 	}
-	if c.preferredURL == cloudCodeProdUpstream {
-		return []string{cloudCodeProdUpstream, cloudCodeDailyUpstream}
+	daily := c.dailyURL
+	if daily == "" {
+		daily = cloudCodeDailyUpstream
 	}
-	return []string{cloudCodeDailyUpstream, cloudCodeProdUpstream}
+	prod := c.prodURL
+	if prod == "" {
+		prod = cloudCodeProdUpstream
+	}
+	return []string{daily, prod}
 }
 
-func (c *cloudCodeClient) setPreferred(u string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.overrideURL == "" {
-		c.preferredURL = u
-	}
+func (c *cloudCodeClient) setPreferred(_ string) {
+	// Keep daily Cloud Code primary so a single per-request fallback to prod
+	// never pins the catalog to legacy models for the process lifetime.
 }
 
 func isCloudCodePath(path string) bool {
@@ -389,10 +395,15 @@ func InjectBYOMModelsIntoCatalog(doc map[string]any, cfg config.Config) {
 
 			levels := pickDisplayThinkingLevels(m)
 			if useGrouped && m.Reasoning && len(levels) > 1 {
+				wantDefault := strings.ToLower(strings.TrimSpace(m.Thinking.DefaultLevel))
+				if wantDefault == "" {
+					wantDefault = "high"
+				}
 				var groupLevels []map[string]any
-				var highKey string
-				var defaultSuffix string
-				var otherKeys []string
+				var variantKeys []string
+				var variantSuffixes []string
+				defaultIdx := -1
+				highIdx := -1
 				for _, lvl := range levels {
 					slot := allocSlot()
 					if slot == "" {
@@ -400,25 +411,38 @@ func InjectBYOMModelsIntoCatalog(doc map[string]any, cfg config.Config) {
 					}
 					variantKey := baseKey + "-" + lvl.suffix
 					modelsMap[variantKey] = buildCatalogModelEntry(slot, m, cfg, fmt.Sprintf("%s (%s)", displayName, lvl.display), lvl.suffix, lvl.levelNum)
-					if defaultSuffix == "" {
-						defaultSuffix = lvl.suffix
+					idx := len(variantKeys)
+					variantKeys = append(variantKeys, variantKey)
+					variantSuffixes = append(variantSuffixes, lvl.suffix)
+					if lvl.suffix == wantDefault {
+						defaultIdx = idx
 					}
 					if lvl.suffix == "high" {
-						highKey = variantKey
-						defaultSuffix = "high"
-					} else {
-						otherKeys = append(otherKeys, variantKey)
+						highIdx = idx
 					}
 					groupLevels = append(groupLevels, map[string]any{
 						"thinkingSuffix":      lvl.suffix,
 						"thinkingDisplayName": lvl.display,
 					})
 				}
-				// Place High first in agentModelSorts so High is selected by default
-				if highKey != "" {
-					addedKeys = append(addedKeys, highKey)
+				if defaultIdx < 0 {
+					if highIdx >= 0 {
+						defaultIdx = highIdx
+					} else if len(variantKeys) > 0 {
+						defaultIdx = 0
+					}
 				}
-				addedKeys = append(addedKeys, otherKeys...)
+				defaultSuffix := ""
+				if defaultIdx >= 0 {
+					defaultSuffix = variantSuffixes[defaultIdx]
+					// Place the configured default effort first in agentModelSorts so it is selected by default
+					addedKeys = append(addedKeys, variantKeys[defaultIdx])
+					for i, k := range variantKeys {
+						if i != defaultIdx {
+							addedKeys = append(addedKeys, k)
+						}
+					}
+				}
 				if len(groupLevels) > 0 {
 					groupedMap[baseKey] = map[string]any{
 						"displayName":             displayName,

@@ -253,11 +253,11 @@ func TestChatGPTModelsAPICodex(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	var out struct {
-		OK       bool                   `json:"ok"`
-		AuthMode string                 `json:"authMode"`
-		BaseURL  string                 `json:"baseUrl"`
+		OK       bool                    `json:"ok"`
+		AuthMode string                  `json:"authMode"`
+		BaseURL  string                  `json:"baseUrl"`
 		Models   []auth.ChatGPTModelInfo `json:"models"`
-		Error    string                 `json:"error"`
+		Error    string                  `json:"error"`
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&out)
 	if !out.OK || out.AuthMode != "codex" || out.BaseURL != auth.DefaultCodexBaseURL {

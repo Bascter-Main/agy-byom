@@ -365,7 +365,7 @@ func (m *SIWCManager) ImportCodexAuthFile(path string) (AccountSummary, error) {
 	// Hash the best stable identity we have for the row ID only.
 	hashKey := firstNonEmpty(subject, accountID, email, accessToken)
 	nowMs := m.now().UnixMilli()
-	expiresAt := nowMs + int64((55*time.Minute).Milliseconds())
+	expiresAt := nowMs + int64((55 * time.Minute).Milliseconds())
 	if exp := claims.ExpUnix; exp > 0 {
 		expiresAt = exp * 1000
 	} else if idClaims.ExpUnix > 0 {

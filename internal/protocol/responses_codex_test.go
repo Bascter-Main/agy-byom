@@ -42,7 +42,7 @@ func TestGeminiToResponsesCodexBackend(t *testing.T) {
 						"query": map[string]any{"type": "string", "pattern": `^[\p{L}\P{C}]+$`},
 						"plain": map[string]any{"type": "string", "pattern": "^[a-z]+$"},
 						"nested": map[string]any{
-							"type": "array",
+							"type":  "array",
 							"items": map[string]any{"type": "string", "pattern": `\p{Greek}+`},
 						},
 					},

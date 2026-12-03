@@ -269,3 +269,49 @@ func TestApplyAndRemoveSyncSettingsChanged(t *testing.T) {
 		t.Fatalf("expected second RemoveSync settingsChanged=false, got %+v", stRemAgain)
 	}
 }
+
+func TestApplySyncCleansUpWhenNoEnabledModels(t *testing.T) {
+	_, cfg := isolateSyncEnv(t)
+	t.Setenv("ZDOTDIR", "")
+
+	if err := os.WriteFile(cfg.Antigravity.SettingsPath, []byte(`{"model":"Gemini 4 Neon (High)"}`), 0o600); err != nil {
+		t.Fatalf("write CLI settings: %v", err)
+	}
+	if err := os.WriteFile(cfg.Antigravity.IDESettingsPath, []byte(`{"editor.fontSize":14}`), 0o600); err != nil {
+		t.Fatalf("write IDE settings: %v", err)
+	}
+
+	addModel(&cfg, "alpha")
+	stOn, err := ApplySync(cfg)
+	if err != nil || !stOn.InSync {
+		t.Fatalf("ApplySync with enabled model: st=%+v err=%v", stOn, err)
+	}
+
+	// Disabling all models/providers and re-syncing must strip Gemini proxy env overrides
+	// so native Antigravity models are not routed into a disabled BYOM gateway.
+	cfg.Providers[0].Models[0].Enabled = false
+	stOff, err := ApplySync(cfg)
+	if err != nil {
+		t.Fatalf("ApplySync after disabling all models: %v", err)
+	}
+	if !stOff.SettingsChanged {
+		t.Fatalf("expected SettingsChanged=true when cleaning up overrides after disabling all models")
+	}
+	rawIDE, err := os.ReadFile(cfg.Antigravity.IDESettingsPath)
+	if err != nil {
+		t.Fatalf("read IDE settings: %v", err)
+	}
+	var ideDoc map[string]any
+	if err := json.Unmarshal(rawIDE, &ideDoc); err != nil {
+		t.Fatalf("unmarshal IDE settings: %v", err)
+	}
+	if _, hasURL := ideDoc[ideCloudCodeURLKey]; hasURL {
+		t.Fatalf("expected %s removed when no BYOM models are enabled", ideCloudCodeURLKey)
+	}
+	if _, hasEnv := ideDoc[ideLSEnvKey]; hasEnv {
+		t.Fatalf("expected %s removed when no BYOM models are enabled, got %+v", ideLSEnvKey, ideDoc[ideLSEnvKey])
+	}
+	if stOff.DesktopHook.Installed {
+		t.Fatalf("expected desktop hook uninstalled when no BYOM models or orchestrator overrides are active")
+	}
+}

@@ -757,3 +757,90 @@ func TestSyncEndpointsExposeSettingsChanged(t *testing.T) {
 		t.Fatalf("expected non-empty syncError, got %v", rErr)
 	}
 }
+
+func TestHandleTestProviderUsesLowEffortForReasoningModel(t *testing.T) {
+	var seenBody map[string]any
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&seenBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"chatcmpl-1","model":"gemini-3.8-flash","choices":[{"message":{"role":"assistant","content":"OK"}}],"usage":{"prompt_tokens":5,"completion_tokens":2}}`))
+	}))
+	defer upstream.Close()
+
+	dir := t.TempDir()
+	store, err := config.NewStore(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	cfg := store.Get()
+	cfg.Server.AllowInsecureLAN = true
+	cfg.Providers = []config.ProviderConfig{{
+		ID:      "gemini-api",
+		Name:    "Google AI Studio",
+		Enabled: true,
+		API:     "openai-compatible",
+		BaseURL: upstream.URL,
+		APIKey:  config.NewSecret("sk-gem"),
+		Models: []config.ModelConfig{{
+			ID:        "gemini-3.8-flash",
+			Alias:     "gemini-3.8-flash",
+			Enabled:   true,
+			Reasoning: true,
+		}},
+	}}
+	if err := store.Save(cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	srv := New(store, telemetry.NewStore(filepath.Join(dir, "data")))
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	resp, err := http.Post(ts.URL+"/api/v1/providers/test", "application/json", strings.NewReader(`{"providerId":"gemini-api","modelId":"gemini-3.8-flash"}`))
+	if err != nil {
+		t.Fatalf("POST test: %v", err)
+	}
+	defer resp.Body.Close()
+	if seenBody["reasoning_effort"] != "low" {
+		t.Fatalf("expected reasoning_effort=low on reasoning model probe, got %#v", seenBody["reasoning_effort"])
+	}
+}
+
+func TestHandleGeminiProxyPassthroughRealGoogleKey(t *testing.T) {
+	var upstreamAuthHeader string
+	var upstreamKeyHeader string
+	googleUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamAuthHeader = r.Header.Get("Authorization")
+		upstreamKeyHeader = r.Header.Get("x-goog-api-key")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"native-ok"}]}}]}`))
+	}))
+	defer googleUpstream.Close()
+
+	dir := t.TempDir()
+	store, err := config.NewStore(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	// Even with NO enabled BYOM providers, a real Google API key / OAuth request must pass through.
+	srv := New(store, telemetry.NewStore(filepath.Join(dir, "data")))
+	srv.geminiUpstreamURL = googleUpstream.URL
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1beta/models/gemini-4-hydrogen:generateContent", strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-key", "AIzaSyRealUserGoogleKey123")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST generateContent: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(resp.Body)
+		t.Fatalf("expected 200 passthrough, got %d: %s", resp.StatusCode, raw)
+	}
+	if upstreamKeyHeader != "AIzaSyRealUserGoogleKey123" || upstreamAuthHeader != "" {
+		t.Fatalf("unexpected upstream headers key=%q auth=%q", upstreamKeyHeader, upstreamAuthHeader)
+	}
+}
