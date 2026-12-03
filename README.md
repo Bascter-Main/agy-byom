@@ -208,7 +208,14 @@ If you hit an issue with a specific provider or Antigravity version, open an iss
 
 ## Contributors
 
-Thanks to [MinhBienK2](https://github.com/MinhBienK2) for contributing the opt-in Orchestrator/Executor support in [PR #1](https://github.com/minhdevtry/agy-byom/pull/1).
+Thanks to everyone who contributed code, diagnostics, and bug reports:
+
+- [MinhBienK2](https://github.com/MinhBienK2) — opt-in Orchestrator/Executor support ([PR #1](https://github.com/minhdevtry/agy-byom/pull/1))
+- [Talya1412](https://github.com/Talya1412) — `antigravity.extraOrchestrators` config option ([PR #3](https://github.com/minhdevtry/agy-byom/pull/3))
+- [monkira99](https://github.com/monkira99) — Kiro subscription provider, sign-in, credits, and browser `/studio` ([PR #6](https://github.com/minhdevtry/agy-byom/pull/6))
+- [HuyVibeCode](https://github.com/HuyVibeCode) — CloudCode upstream catalog pinning diagnosis ([Issue #4](https://github.com/minhdevtry/agy-byom/issues/4))
+- [DoNguyenHoangNhan](https://github.com/DoNguyenHoangNhan) — native Gemini routing, Google AI Studio preset, and picker diagnostics ([Issue #5](https://github.com/minhdevtry/agy-byom/issues/5))
+- [Svarkovsky](https://github.com/Svarkovsky) — `voice-rap` gRPC TLS diagnostics and test matrix ([Issue #7](https://github.com/minhdevtry/agy-byom/issues/7))
 
 ## Distribution, author, and license
 

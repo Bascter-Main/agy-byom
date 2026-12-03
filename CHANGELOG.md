@@ -31,11 +31,24 @@ All notable changes to **agy-byom** are documented here. Format follows
   with a **Refresh credits** button. The same quota appears in the **Usage**
   tab under the Kiro provider (and as a summary pill), backed by
   `GET/POST /api/v1/kiro/usage` (`Get-Usage-Limits`, cached for a minute).
+- **`antigravity.extraOrchestrators` config option** ([PR #3](https://github.com/minhdevtry/agy-byom/pull/3)):
+  opt-in list to append native model IDs into Antigravity's
+  `orchestrator-model-roles` orchestrators allowlist.
 
 ### Fixed
 - **Kiro cache is shown as unknown, not 0%**: Kiro caches repeated prompts but
   sends no token counts; Usage now shows `n/a` for Kiro instead of a misleading
   `0%`.
+- **CloudCode daily upstream pinning** ([Issue #4](https://github.com/minhdevtry/agy-byom/issues/4)):
+  keep `daily-cloudcode-pa.googleapis.com` primary across requests so a single
+  fallback to `cloudcode-pa.googleapis.com` never pins the model catalog to
+  legacy models.
+- **Sync cleanup, Google AI Studio presets, and picker default effort** ([Issue #5](https://github.com/minhdevtry/agy-byom/issues/5)):
+  clean up Gemini proxy env overrides when all BYOM models are disabled, match
+  `models/`-prefixed catalog IDs, pass through real Google credentials on
+  `/v1beta/models/`, update the `gemini` preset (`gemini-3.8-flash`, reasoning
+  and 1M/65K defaults), increase probe timeouts to 45s with `low` reasoning
+  effort, and honor `thinking.defaultLevel` in Antigravity's model picker.
 
 ## [1.3.0] - 2026-12-02
 

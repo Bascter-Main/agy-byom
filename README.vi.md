@@ -208,7 +208,14 @@ Nếu gặp lỗi với một provider hoặc phiên bản Antigravity cụ th�
 
 ## Người đóng góp (Contributors)
 
-Cảm ơn [MinhBienK2](https://github.com/MinhBienK2) đã đóng góp tùy chọn hỗ trợ Orchestrator/Executor qua [PR #1](https://github.com/minhdevtry/agy-byom/pull/1).
+Cảm ơn các bạn đã đóng góp code, chẩn đoán kỹ thuật và báo lỗi:
+
+- [MinhBienK2](https://github.com/MinhBienK2) — tùy chọn hỗ trợ Orchestrator/Executor ([PR #1](https://github.com/minhdevtry/agy-byom/pull/1))
+- [Talya1412](https://github.com/Talya1412) — tùy chọn cấu hình `antigravity.extraOrchestrators` ([PR #3](https://github.com/minhdevtry/agy-byom/pull/3))
+- [monkira99](https://github.com/monkira99) — provider Kiro subscription, đăng nhập, quota credit và `/studio` trên trình duyệt ([PR #6](https://github.com/minhdevtry/agy-byom/pull/6))
+- [HuyVibeCode](https://github.com/HuyVibeCode) — chẩn đoán lỗi kẹt catalog cũ trên CloudCode ([Issue #4](https://github.com/minhdevtry/agy-byom/issues/4))
+- [DoNguyenHoangNhan](https://github.com/DoNguyenHoangNhan) — báo lỗi định tuyến model Gemini gốc, preset Google AI Studio và default effort ([Issue #5](https://github.com/minhdevtry/agy-byom/issues/5))
+- [Svarkovsky](https://github.com/Svarkovsky) — chẩn đoán lỗi TLS trên kênh gRPC `voice-rap` ([Issue #7](https://github.com/minhdevtry/agy-byom/issues/7))
 
 ## Phân phối, tác giả và giấy phép
 
