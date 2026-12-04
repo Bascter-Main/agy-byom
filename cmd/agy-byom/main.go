@@ -192,7 +192,7 @@ func cmdSyncAntigravity(args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Removed agy-byom models from %s (Google OAuth untouched).\n", st.SettingsPath)
+		fmt.Printf("Removed agy-byom models from %s and %s (Google OAuth untouched).\n", st.SettingsPath, st.Hub.SettingsPath)
 		return nil
 	}
 	if flagWasSet(fs, "unlock-orchestrator") {
@@ -207,6 +207,9 @@ func cmdSyncAntigravity(args []string) error {
 	fmt.Printf("Synced %d models into %s (backup saved, Google OAuth untouched):\n", len(st.SyncedKeys), st.SettingsPath)
 	for _, k := range st.SyncedKeys {
 		fmt.Printf("  - %s\n", k)
+	}
+	if st.Hub.SettingsExists {
+		fmt.Printf("Antigravity IDE hub: %d models in %s\n", len(st.Hub.SyncedKeys), st.Hub.SettingsPath)
 	}
 	return nil
 }
@@ -354,6 +357,7 @@ func cmdDoctor(args []string) error {
 	}
 	fmt.Printf("[ChatGPT OAuth]    %d account(s) saved\n", len(chatgptAccounts))
 	fmt.Printf("[Antigravity App]  %s (inSync=%v, synced=%d, pending=%d)\n", st.SettingsPath, st.InSync, len(st.SyncedKeys), len(st.PendingKeys))
+	fmt.Printf("[Antigravity Hub]  %s (inSync=%v, synced=%d, pending=%d)\n", st.Hub.SettingsPath, st.Hub.InSync, len(st.Hub.SyncedKeys), len(st.Hub.PendingKeys))
 	if st.IDE.Installed {
 		fmt.Printf("[Antigravity IDE]  %s (inSync=%v)\n", st.IDE.SettingsPath, st.IDE.InSync)
 		if st.IDE.Note != "" {

@@ -31,6 +31,7 @@ func isolateSyncEnv(t *testing.T) (dir string, cfg config.Config) {
 	cfg = config.DefaultConfig()
 	cfg.Antigravity.SettingsPath = filepath.Join(dir, "settings.json")
 	cfg.Antigravity.IDESettingsPath = filepath.Join(dir, "ide-settings.json")
+	cfg.Antigravity.HubSettingsPath = filepath.Join(dir, "hub-settings.json")
 	return dir, cfg
 }
 
