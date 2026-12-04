@@ -196,21 +196,33 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/favicon.ico", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
-	s.mux.HandleFunc("/v1beta/", s.handleGeminiProxy)
-	s.mux.HandleFunc("/v1/", s.handleGeminiProxy)
-	s.mux.HandleFunc("/models", s.handleGeminiProxy)
-	s.mux.HandleFunc("/models/", s.handleGeminiProxy)
+	s.mux.HandleFunc("/v1beta/", protectGeminiProxy(s.handleGeminiProxy))
+	s.mux.HandleFunc("/v1/", protectGeminiProxy(s.handleGeminiProxy))
+	s.mux.HandleFunc("/models", protectGeminiProxy(s.handleGeminiProxy))
+	s.mux.HandleFunc("/models/", protectGeminiProxy(s.handleGeminiProxy))
 
 	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if isGRPCRequest(r) {
+			if ok, reason := browserRequestAllowed(r); !ok {
+				writeGeminiError(w, http.StatusForbidden, reason)
+				return
+			}
 			s.handleGRPCUpstreamPassthrough(w, r)
 			return
 		}
 		if isCloudCodePath(r.URL.Path) {
+			if ok, reason := browserRequestAllowed(r); !ok {
+				writeGeminiError(w, http.StatusForbidden, reason)
+				return
+			}
 			s.handleCloudCode(w, r)
 			return
 		}
 		if isAICodePath(r.URL.Path) {
+			if ok, reason := browserRequestAllowed(r); !ok {
+				writeGeminiError(w, http.StatusForbidden, reason)
+				return
+			}
 			s.handleAICode(w, r)
 			return
 		}
