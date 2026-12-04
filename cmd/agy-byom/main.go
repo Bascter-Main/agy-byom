@@ -192,7 +192,7 @@ func cmdSyncAntigravity(args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Removed agy-byom models from %s (Google OAuth untouched).\n", st.SettingsPath)
+		fmt.Printf("Removed agy-byom models from %s and %s (Google OAuth untouched).\n", st.SettingsPath, st.Hub.SettingsPath)
 		return nil
 	}
 	if flagWasSet(fs, "unlock-orchestrator") {
@@ -207,6 +207,9 @@ func cmdSyncAntigravity(args []string) error {
 	fmt.Printf("Synced %d models into %s (backup saved, Google OAuth untouched):\n", len(st.SyncedKeys), st.SettingsPath)
 	for _, k := range st.SyncedKeys {
 		fmt.Printf("  - %s\n", k)
+	}
+	if st.Hub.SettingsExists {
+		fmt.Printf("Antigravity IDE hub: %d models in %s\n", len(st.Hub.SyncedKeys), st.Hub.SettingsPath)
 	}
 	return nil
 }
