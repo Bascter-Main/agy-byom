@@ -30,32 +30,27 @@ func (s *Server) protectAdminAPI(next http.HandlerFunc) http.HandlerFunc {
 			})
 			return
 		}
-		if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
-			writeJSON(w, http.StatusForbidden, map[string]string{
-				"error": "cross-site admin API request blocked for security",
-			})
-			return
-		}
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
-		if origin != "" && !isLoopbackOrigin(origin) {
-			writeJSON(w, http.StatusForbidden, map[string]string{
-				"error": "cross-origin admin API request blocked for security",
-			})
+		if ok, reason := browserRequestAllowed(r); !ok {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": reason})
 			return
 		}
-		if origin != "" {
+		// Echo ACAO only for the same-origin Origin; non-browser and
+		// vscode-file/webview Origins get no CORS headers.
+		if isSameOrigin(origin, r) {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
 		}
 		if r.Method == http.MethodOptions {
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodDelete {
+			hasBody := r.ContentLength != 0 || len(r.TransferEncoding) > 0
 			ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
-			if ct != "" && !strings.HasPrefix(ct, "application/json") {
+			if (hasBody || ct != "") && !strings.HasPrefix(ct, "application/json") {
 				writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{
 					"error": "Content-Type must be application/json",
 				})
@@ -78,16 +73,6 @@ func isAllowedLoopbackHost(hostHeader string) bool {
 		host = strings.TrimSuffix(strings.TrimPrefix(raw, "["), "]")
 	}
 	return isLoopbackHostname(host)
-}
-
-func isLoopbackOrigin(origin string) bool {
-	l := strings.ToLower(origin)
-	return strings.HasPrefix(l, "http://127.0.0.1:") ||
-		strings.HasPrefix(l, "http://localhost:") ||
-		strings.HasPrefix(l, "http://[::1]:") ||
-		l == "http://127.0.0.1" ||
-		l == "http://localhost" ||
-		l == "http://[::1]"
 }
 
 func (s *Server) handleOverview(w http.ResponseWriter, _ *http.Request) {

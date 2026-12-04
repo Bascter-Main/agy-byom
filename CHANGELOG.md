@@ -4,6 +4,28 @@ All notable changes to **agy-byom** are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Security
+- **Browser request guard on every credential-spending route.** The
+  wire-proxy routes (`/v1beta/`, `/v1/`, `/models`) and the CloudCode /
+  AICode / gRPC passthrough had no browser checks, so any website could make
+  the gateway spend the user's stored provider keys or Google quota with a
+  CORS-simple `POST`. Requests that carry `Origin` or `Sec-Fetch-Site` must
+  now target a loopback `Host` and be same-origin (or come from a
+  `vscode-file` / `vscode-webview` origin); everything else gets `403`.
+  Non-browser clients (IDE, CLI, plugin sidecar) send neither header and are
+  unaffected.
+- **Admin API no longer trusts other localhost origins.** `protectAdminAPI`
+  accepted and echoed any `http://localhost:<port>` origin, allowed
+  `Sec-Fetch-Site: same-site`, and skipped the JSON check when
+  `Content-Type` was missing, so a page from another local dev server could
+  call `/api/v1/providers/test` and exfiltrate a saved key. CORS is now
+  echoed only for the gateway's own origin, and bodied
+  `POST`/`PUT`/`PATCH`/`DELETE` requests must send `application/json`.
+- DNS-rebinding pages (attacker hostname resolving to 127.0.0.1) are
+  rejected on all guarded routes.
+
 ## [1.4.0] - 2026-12-04
 
 ### Added
