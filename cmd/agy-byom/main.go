@@ -354,6 +354,7 @@ func cmdDoctor(args []string) error {
 	}
 	fmt.Printf("[ChatGPT OAuth]    %d account(s) saved\n", len(chatgptAccounts))
 	fmt.Printf("[Antigravity App]  %s (inSync=%v, synced=%d, pending=%d)\n", st.SettingsPath, st.InSync, len(st.SyncedKeys), len(st.PendingKeys))
+	fmt.Printf("[Antigravity Hub]  %s (inSync=%v, synced=%d, pending=%d)\n", st.Hub.SettingsPath, st.Hub.InSync, len(st.Hub.SyncedKeys), len(st.Hub.PendingKeys))
 	if st.IDE.Installed {
 		fmt.Printf("[Antigravity IDE]  %s (inSync=%v)\n", st.IDE.SettingsPath, st.IDE.InSync)
 		if st.IDE.Note != "" {
