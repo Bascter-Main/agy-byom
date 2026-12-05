@@ -467,12 +467,17 @@ func saveKiro(ctx context.Context, c kiroCred) error {
 		}
 		m["accessToken"], m["refreshToken"], m["expiresAt"] = c.access, c.refresh, expires
 		out, _ := json.MarshalIndent(m, "", "  ")
-		if err := writeFileAtomic(c.idePath, out, 0o600); err != nil {
+		if err := kiroWriteFile(c.idePath, out, 0o600); err != nil {
 			return fmt.Errorf("write Kiro token file: %w", err)
 		}
 	}
 	return nil
 }
+
+// kiroWriteFile persists a refreshed Kiro token file; tests swap it to force a
+// write failure portably (directory permission bits do not block writes on
+// Windows).
+var kiroWriteFile = writeFileAtomic
 
 func sqlLiteral(s string) string { return strings.ReplaceAll(s, "'", "''") }
 
