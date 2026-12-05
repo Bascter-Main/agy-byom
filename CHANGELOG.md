@@ -45,6 +45,17 @@ All notable changes to **agy-byom** are documented here. Format follows
   so a refreshed Kiro token could go unsaved and the next start reused a
   rotated refresh token. The token is still served, and the failure is now
   logged and shown with the Kiro sign-in state.
+- **Open circuit breakers now apply to fallbacks.** A provider whose breaker
+  had tripped still received every fallback attempt, so a failing upstream
+  kept getting hammered. Fallback targets with an open breaker are now
+  skipped (the primary is still always tried), and the skip is noted in the
+  request's route reason.
+- **An empty or garbage OpenAI-Responses stream is an error, not a success.**
+  An empty body, keepalive-only, `[DONE]`-only or unparseable stream used to
+  finish as a clean `STOP` with no content, so the gateway recorded success,
+  the breaker never tripped and no fallback ran. It now fails like the
+  OpenAI-compatible path, and because the stream response is only committed
+  once the first chunk arrives, the request falls back to the next provider.
 
 ## [1.4.0] - 2026-12-04
 
