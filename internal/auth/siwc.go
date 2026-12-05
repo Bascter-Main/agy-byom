@@ -672,8 +672,12 @@ func (m *SIWCManager) runSignIn(loginCtx context.Context, existingID string, rec
 	if len(onAuthURL) > 0 && onAuthURL[0] != nil {
 		onAuthURL[0](authURLStr)
 	}
+	// A missing browser (headless box, SSH session, systemd --user service)
+	// must not kill the flow: the callback server is already listening, and the
+	// URL has been handed to onAuthURL / SignInStatus.LoginURL for a manual
+	// sign-in from another machine's browser.
 	if err := openBrowser(authURLStr); err != nil {
-		return AccountSummary{}, fmt.Errorf("open browser for ChatGPT sign-in: %w", err)
+		log.Printf("[siwc] could not open a browser for ChatGPT sign-in (%v); open this URL manually to finish signing in: %s", err, authURLStr)
 	}
 
 	var res cbResult
