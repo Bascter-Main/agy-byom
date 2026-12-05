@@ -26,6 +26,26 @@ All notable changes to **agy-byom** are documented here. Format follows
 - DNS-rebinding pages (attacker hostname resolving to 127.0.0.1) are
   rejected on all guarded routes.
 
+### Fixed
+- **Forced token refresh after an upstream 401 was skipped** while the
+  provider's `earliest_refresh_at` was in the future, so the gateway retried
+  with the rejected token and benched a healthy ChatGPT account. A forced
+  refresh now ignores that gate; scheduled refreshes keep honouring it.
+- **A token refresh no longer reverts account edits.** Disabling or
+  reordering a ChatGPT account in BYOM Studio while its token was refreshing
+  was silently undone. The refresh now writes back only the fields it owns.
+- **CLI and gateway no longer lose ChatGPT account updates.** Both processes
+  rewrote `chatgpt-accounts.json` with only an in-process mutex, which could
+  drop a newly added account or a rotated refresh token and force a re-login.
+  Every read-modify-write now holds a cross-process file lock (moved to the
+  shared `internal/filelock` package), and each account's refresh-token
+  exchange holds a per-account lock, so a refresh token is spent once and one
+  slow account never blocks the others.
+- **Kiro token save failures are reported.** `saveKiro` dropped write errors,
+  so a refreshed Kiro token could go unsaved and the next start reused a
+  rotated refresh token. The token is still served, and the failure is now
+  logged and shown with the Kiro sign-in state.
+
 ## [1.4.0] - 2026-12-04
 
 ### Added
