@@ -30,12 +30,14 @@ type fakeOpenAI struct {
 
 	mu              sync.Mutex
 	refreshCount    int
-	refreshGrants   []string // refresh_token values received, in order
-	accessToken     string   // access token issued on refresh
-	refreshToken    string   // refresh token issued on refresh ("" = keep)
-	earliestRefresh int64    // earliest_refresh_at included in refresh responses
-	failGrant       string   // if set, refresh fails with this OAuth error code
-	issuedNonce     string   // nonce captured from the scripted authorization URL
+	refreshGrants   []string      // refresh_token values received, in order
+	accessToken     string        // access token issued on refresh
+	refreshToken    string        // refresh token issued on refresh ("" = keep)
+	earliestRefresh int64         // earliest_refresh_at included in refresh responses
+	failGrant       string        // if set, refresh fails with this OAuth error code
+	issuedNonce     string        // nonce captured from the scripted authorization URL
+	refreshHook     func()        // run inside the refresh handler before answering (blocking tests)
+	refreshDelay    time.Duration // hold the response this long (cross-manager dedupe tests)
 }
 
 func newFakeOpenAI(t *testing.T) *fakeOpenAI {
@@ -97,9 +99,18 @@ func newFakeOpenAI(t *testing.T) *fakeOpenAI {
 				return
 			}
 			f.mu.Lock()
-			defer f.mu.Unlock()
 			f.refreshCount++
 			f.refreshGrants = append(f.refreshGrants, r.Form.Get("refresh_token"))
+			hook, delay := f.refreshHook, f.refreshDelay
+			f.mu.Unlock()
+			if hook != nil {
+				hook()
+			}
+			if delay > 0 {
+				time.Sleep(delay)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
 			if f.failGrant != "" {
 				w.WriteHeader(http.StatusBadRequest)
 				fmt.Fprintf(w, `{"error":%q}`, f.failGrant)

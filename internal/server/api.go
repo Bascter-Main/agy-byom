@@ -359,7 +359,11 @@ func (s *Server) handleDiscoverModels(w http.ResponseWriter, r *http.Request) {
 				"contextWindow": m.Context, "maxTokens": maxOut,
 			})
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "endpoint": "Kiro (" + a.Region + ")", "models": out})
+		resp := map[string]any{"ok": true, "endpoint": "Kiro (" + a.Region + ")", "models": out}
+		if a.SaveError != "" {
+			resp["warning"] = a.SaveError
+		}
+		writeJSON(w, http.StatusOK, resp)
 		return
 	}
 

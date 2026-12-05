@@ -510,7 +510,7 @@ func kiroSignInIdentity(ctx context.Context) (user, plan, warning string) {
 	if err != nil {
 		return "", "", err.Error()
 	}
-	return id.Email, id.Plan, ""
+	return id.Email, id.Plan, a.SaveError
 }
 
 func saveKiroSignIn(saved kiroSaved) error {
