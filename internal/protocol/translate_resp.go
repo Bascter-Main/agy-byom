@@ -143,6 +143,8 @@ func StreamAnthropicToGemini(
 
 	var eventName string
 	var dataLines []string
+	var sawValidEvent bool
+	var lastMalformed string
 
 	flushEvent := func() error {
 		if len(dataLines) == 0 {
@@ -160,7 +162,8 @@ func StreamAnthropicToGemini(
 
 		var ev AnthropicStreamEvent
 		if err := json.Unmarshal([]byte(payload), &ev); err != nil {
-			// Skip malformed keepalive lines safely
+			// Skip malformed keepalive lines safely, but remember for empty-stream diagnosis
+			lastMalformed = payload
 			return nil
 		}
 		evType := ev.Type
@@ -176,6 +179,7 @@ func StreamAnthropicToGemini(
 			return fmt.Errorf("upstream anthropic stream error")
 
 		case "message_start":
+			sawValidEvent = true
 			if ev.Message != nil {
 				usage.ResponseID = ev.Message.ID
 				usage.InputTokens = ev.Message.Usage.InputTokens
@@ -188,6 +192,7 @@ func StreamAnthropicToGemini(
 			}
 
 		case "content_block_start":
+			sawValidEvent = true
 			if ev.ContentBlock != nil {
 				blockTypes[ev.Index] = ev.ContentBlock.Type
 				if ev.ContentBlock.Type == "tool_use" {
@@ -216,6 +221,7 @@ func StreamAnthropicToGemini(
 			}
 
 		case "content_block_delta":
+			sawValidEvent = true
 			if ev.Delta == nil {
 				return nil
 			}
@@ -276,6 +282,7 @@ func StreamAnthropicToGemini(
 			}
 
 		case "content_block_stop":
+			sawValidEvent = true
 			if sb, ok := thinkingSigs[ev.Index]; ok {
 				delete(thinkingSigs, ev.Index)
 				if text := thinkingText[ev.Index]; text != nil {
@@ -289,6 +296,7 @@ func StreamAnthropicToGemini(
 			}
 
 		case "message_delta":
+			sawValidEvent = true
 			if ev.Delta != nil && ev.Delta.StopReason != "" {
 				usage.StopReason = ev.Delta.StopReason
 			}
@@ -311,6 +319,7 @@ func StreamAnthropicToGemini(
 			}
 
 		case "message_stop":
+			sawValidEvent = true
 			sentMessageStop = true
 			return emitStopChunk()
 		}
@@ -341,6 +350,12 @@ func StreamAnthropicToGemini(
 	}
 	if err := flushEvent(); err != nil {
 		return usage, err
+	}
+	if !sawValidEvent {
+		if lastMalformed != "" {
+			return usage, fmt.Errorf("upstream anthropic stream contained no valid SSE events (last malformed payload: %s)", truncate(lastMalformed, 200))
+		}
+		return usage, fmt.Errorf("upstream anthropic stream ended without any valid SSE events")
 	}
 	if !sentMessageStop {
 		if len(thinkingSigs) > 0 {

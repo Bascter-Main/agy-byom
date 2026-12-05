@@ -217,6 +217,22 @@ func Resolve(cfg config.Config, requestedModel string, sig protocol.RequestSigna
 
 func buildCatalog(cfg config.Config) map[string]ResolvedTarget {
 	out := make(map[string]ResolvedTarget)
+	// put indexes one lookup key, keeping the first enabled provider on a
+	// collision: a raw model ID shared by two providers must route
+	// deterministically to the first, while "provider/model" refs stay unique
+	// and can always disambiguate.
+	put := func(key string, t ResolvedTarget) {
+		key = strings.ToLower(strings.TrimSpace(key))
+		if key == "" {
+			return
+		}
+		if _, exists := out[key]; exists {
+			return
+		}
+		out[key] = t
+	}
+	// Full provider/model refs first so they always win over another
+	// provider's bare ID or alias that happens to match the same string.
 	for _, p := range cfg.Providers {
 		if !p.Enabled {
 			continue
@@ -225,17 +241,20 @@ func buildCatalog(cfg config.Config) map[string]ResolvedTarget {
 			if !m.Enabled {
 				continue
 			}
-			ref := p.ID + "/" + m.ID
-			t := ResolvedTarget{
-				Provider: p,
-				Model:    m,
-				Ref:      ref,
+			put(p.ID+"/"+m.ID, ResolvedTarget{Provider: p, Model: m, Ref: p.ID + "/" + m.ID})
+		}
+	}
+	for _, p := range cfg.Providers {
+		if !p.Enabled {
+			continue
+		}
+		for _, m := range p.Models {
+			if !m.Enabled {
+				continue
 			}
-			out[strings.ToLower(ref)] = t
-			out[strings.ToLower(m.ID)] = t
-			if m.Alias != "" {
-				out[strings.ToLower(m.Alias)] = t
-			}
+			t := ResolvedTarget{Provider: p, Model: m, Ref: p.ID + "/" + m.ID}
+			put(m.ID, t)
+			put(m.Alias, t)
 		}
 	}
 	// Secondary lookup for Google AI Studio models stored with a "models/" prefix
@@ -253,13 +272,7 @@ func buildCatalog(cfg config.Config) map[string]ResolvedTarget {
 			if trimmed == "" || trimmed == lowID {
 				continue
 			}
-			if _, exists := out[trimmed]; !exists {
-				out[trimmed] = ResolvedTarget{
-					Provider: p,
-					Model:    m,
-					Ref:      p.ID + "/" + m.ID,
-				}
-			}
+			put(trimmed, ResolvedTarget{Provider: p, Model: m, Ref: p.ID + "/" + m.ID})
 		}
 	}
 	return out

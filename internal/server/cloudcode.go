@@ -371,6 +371,7 @@ func InjectBYOMModelsIntoCatalog(doc map[string]any, cfg config.Config) {
 		}
 	}
 	nextSlot := 334
+	slotCapWarned := false
 	allocSlot := func() string {
 		for nextSlot <= 365 {
 			s := fmt.Sprintf("MODEL_PLACEHOLDER_M%d", nextSlot)
@@ -380,6 +381,10 @@ func InjectBYOMModelsIntoCatalog(doc map[string]any, cfg config.Config) {
 				return s
 			}
 		}
+		if !slotCapWarned {
+			slotCapWarned = true
+			log.Printf("[cloudcode] warning: BYOM catalog placeholder slots exhausted (MODEL_PLACEHOLDER_M334..M365, 32 slots); remaining models are hidden from the Antigravity picker — disable models or effort variants (grouped reasoning models use one slot per effort level)")
+		}
 		return ""
 	}
 
@@ -387,7 +392,12 @@ func InjectBYOMModelsIntoCatalog(doc map[string]any, cfg config.Config) {
 	useGrouped := hasGrouped && len(groupedMap) > 0
 
 	var addedKeys []string
-
+	// Catalog keys and wire model IDs must be unique across providers: two
+	// enabled providers exposing the same model ID (e.g. openai + chatgpt-sub
+	// with gpt-5.4) would otherwise overwrite each other's picker entries and
+	// both route to whichever provider registered last.
+	seenCatalogKeys := map[string]bool{}
+	seenWireIDs := map[string]bool{}
 	for _, p := range cfg.Providers {
 		if !p.Enabled {
 			continue
@@ -402,6 +412,15 @@ func InjectBYOMModelsIntoCatalog(doc map[string]any, cfg config.Config) {
 				displayName = m.ID
 			}
 			baseKey := "byom/" + alias
+			if seenCatalogKeys[baseKey] {
+				log.Printf("[cloudcode] warning: duplicate BYOM model alias %q (provider %q, model %q) collides with an earlier enabled model; the picker entry is disambiguated as %q — set a unique model alias", alias, p.ID, m.ID, p.ID+"/"+m.ID)
+				baseKey = "byom/" + p.ID + "/" + strings.ToLower(m.ID)
+				for seenCatalogKeys[baseKey] {
+					baseKey += "-"
+				}
+			}
+			seenCatalogKeys[baseKey] = true
+			wireID := catalogWireID(m, p.ID, seenWireIDs)
 
 			levels := pickDisplayThinkingLevels(m)
 			if useGrouped && m.Reasoning && len(levels) > 1 {
@@ -420,7 +439,7 @@ func InjectBYOMModelsIntoCatalog(doc map[string]any, cfg config.Config) {
 						break
 					}
 					variantKey := baseKey + "-" + lvl.suffix
-					modelsMap[variantKey] = buildCatalogModelEntry(slot, m, cfg, fmt.Sprintf("%s (%s)", displayName, lvl.display), lvl.suffix, lvl.levelNum)
+					modelsMap[variantKey] = buildCatalogModelEntry(slot, wireID, m, cfg, fmt.Sprintf("%s (%s)", displayName, lvl.display), lvl.suffix, lvl.levelNum)
 					idx := len(variantKeys)
 					variantKeys = append(variantKeys, variantKey)
 					variantSuffixes = append(variantSuffixes, lvl.suffix)
@@ -469,7 +488,7 @@ func InjectBYOMModelsIntoCatalog(doc map[string]any, cfg config.Config) {
 				if defSuffix == "" {
 					defSuffix = "high"
 				}
-				modelsMap[baseKey] = buildCatalogModelEntry(slot, m, cfg, displayName, defSuffix, defaultThinkingLevelNum(m))
+				modelsMap[baseKey] = buildCatalogModelEntry(slot, wireID, m, cfg, displayName, defSuffix, defaultThinkingLevelNum(m))
 				addedKeys = append(addedKeys, baseKey)
 			}
 		}
@@ -492,7 +511,10 @@ func InjectBYOMModelsIntoCatalog(doc map[string]any, cfg config.Config) {
 				if defSuffix == "" {
 					defSuffix = "high"
 				}
-				entry := buildCatalogModelEntry(slot, *orch, cfg, "Orchestrator", defSuffix, defaultThinkingLevelNum(*orch))
+				// The placeholder is another picker row for a model already
+				// injected above; it keeps the plain wire ID so the router
+				// resolves it to the same first provider.
+				entry := buildCatalogModelEntry(slot, orch.ID, *orch, cfg, "Orchestrator", defSuffix, defaultThinkingLevelNum(*orch))
 				entry["recommended"] = false
 				modelsMap[placeholderKey] = entry
 				addedKeys = append(addedKeys, placeholderKey)
@@ -502,6 +524,23 @@ func InjectBYOMModelsIntoCatalog(doc map[string]any, cfg config.Config) {
 
 	// Add injected model IDs to Recommended agentModelSorts so they appear in the dropdown
 	appendToAgentModelSorts(doc, addedKeys)
+}
+
+// catalogWireID picks the model ID embedded in a catalog entry's modelUrl.
+// Unique IDs keep the plain ID (existing picker/settings compatibility); a
+// duplicate across enabled providers is disambiguated as "provider/model",
+// which the router resolves to that exact provider.
+func catalogWireID(m config.ModelConfig, providerID string, seen map[string]bool) string {
+	wireID := m.ID
+	if seen[strings.ToLower(m.ID)] {
+		wireID = providerID + "/" + m.ID
+		for seen[strings.ToLower(wireID)] {
+			wireID += "-"
+		}
+		log.Printf("[cloudcode] warning: duplicate BYOM model ID %q (provider %q) collides with an earlier enabled model; routing it as %q — set a unique model alias to keep the plain ID", m.ID, providerID, wireID)
+	}
+	seen[strings.ToLower(wireID)] = true
+	return wireID
 }
 
 // firstOrchestratorModel returns the first enabled BYOM model allowed in the
@@ -704,7 +743,7 @@ func defaultThinkingLevelNum(m config.ModelConfig) int {
 	}
 }
 
-func buildCatalogModelEntry(slot string, m config.ModelConfig, cfg config.Config, displayName string, effortSuffix string, thinkingLevel int) map[string]any {
+func buildCatalogModelEntry(slot string, wireID string, m config.ModelConfig, cfg config.Config, displayName string, effortSuffix string, thinkingLevel int) map[string]any {
 	supportsImg := m.SupportsMedia("image") || cfg.Routing.MultimodalAutoRoute
 	supportsVid := m.SupportsMedia("video") || cfg.Routing.MultimodalAutoRoute
 
@@ -734,7 +773,7 @@ func buildCatalogModelEntry(slot string, m config.ModelConfig, cfg config.Config
 	// catalog maxTokens by that reserve to avoid premature compaction.
 	catalogMaxTok := maxTok + max(maxOut, hostOutputReserve)
 
-	modelURL := "gemini-api://" + m.ID
+	modelURL := "gemini-api://" + wireID
 	if m.Reasoning && effortSuffix != "" {
 		modelURL += "@" + effortSuffix
 	}

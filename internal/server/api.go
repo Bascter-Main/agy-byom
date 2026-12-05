@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -183,6 +184,27 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleReloadConfig re-reads config.json from disk into the running store and
+// guard so external writers (CLI config mutators, hand edits) take effect
+// without a restart and without the next Studio Save clobbering them.
+func (s *Server) handleReloadConfig(w http.ResponseWriter, _ *http.Request) {
+	if err := s.store.Load(); err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, os.ErrNotExist) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	updated := s.store.Get()
+	s.guard.UpdateConfig(updated.Guardrails)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"configPath": s.store.Path(),
+		"config":     updated,
+	})
+}
+
 type providerActionReq struct {
 	ProviderID    string            `json:"providerId"`
 	ModelID       string            `json:"modelId"`
@@ -279,6 +301,11 @@ func resolveActionProvider(cfg config.Config, req providerActionReq) (config.Pro
 		APIKey:        config.NewSecret(key),
 		AccountID:     accountID,
 		CustomHeaders: hdrs,
+	}
+	// Probe/test actions carry no Models field; keep the saved models so
+	// reasoning probes (probeReasoning) also work for unsaved UI edits.
+	if saved != nil {
+		prov.Models = append([]config.ModelConfig(nil), saved.Models...)
 	}
 	if err := config.ValidateUpstreamURL(prov.BaseURL, cfg.Server.AllowInsecureLAN); err != nil {
 		return config.ProviderConfig{}, "", err
@@ -379,9 +406,22 @@ func (s *Server) handleDiscoverModels(w http.ResponseWriter, r *http.Request) {
 		if acc.AuthMode == auth.AuthModeCodex {
 			endpoint = strings.TrimRight(s.siwc.CodexBaseURL(), "/") + "/models"
 		}
-		out := make([]map[string]string, 0, len(models))
+		out := make([]map[string]any, 0, len(models))
 		for _, m := range models {
-			out = append(out, map[string]string{"id": m.ID, "name": m.Name})
+			entry := map[string]any{"id": m.ID, "name": m.Name, "reasoning": m.Reasoning}
+			if m.ContextWindow > 0 {
+				entry["contextWindow"] = m.ContextWindow
+			}
+			if len(m.ReasoningEfforts) > 0 {
+				entry["reasoningEfforts"] = m.ReasoningEfforts
+			}
+			if m.DefaultEffort != "" {
+				entry["defaultEffort"] = m.DefaultEffort
+			}
+			if len(m.Inputs) > 0 {
+				entry["inputs"] = m.Inputs
+			}
+			out = append(out, entry)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "endpoint": endpoint, "models": out})
 		return
@@ -934,7 +974,7 @@ func (s *Server) handleTestTools(w http.ResponseWriter, r *http.Request) {
 	switch prov.API {
 	case "openai-compatible":
 		var oResp protocol.OpenAIResponse
-		if json.Unmarshal(respBody, &oResp) == nil {
+		if parseErr = json.Unmarshal(respBody, &oResp); parseErr == nil {
 			if parseErr = protocol.ValidateOpenAIUnary(&oResp); parseErr == nil {
 				gResp, _ = protocol.OpenAIUnaryToGemini(&oResp, modelID)
 			}
@@ -948,15 +988,18 @@ func (s *Server) handleTestTools(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			var rResp protocol.ResponsesObject
-			if json.Unmarshal(respBody, &rResp) == nil {
+			if parseErr = json.Unmarshal(respBody, &rResp); parseErr == nil {
 				gResp, _, parseErr = protocol.ResponsesUnaryToGemini(&rResp, modelID, isSIWC || isOfficialOpenAIBase(provCopy.BaseURL))
 			}
 		}
 	default:
 		var aResp protocol.AnthropicResponse
-		if json.Unmarshal(respBody, &aResp) == nil {
+		if parseErr = json.Unmarshal(respBody, &aResp); parseErr == nil {
 			gResp, _ = protocol.AnthropicUnaryToGemini(&aResp, modelID)
 		}
+	}
+	if parseErr != nil {
+		parseErr = fmt.Errorf("decode upstream tool-test response: %w", parseErr)
 	}
 
 	toolCalled := false
