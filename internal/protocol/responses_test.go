@@ -228,28 +228,103 @@ func TestResponsesReplayCacheEligibility(t *testing.T) {
 	}
 }
 
-func TestStreamResponsesToGeminiEmptyOrCorruptFails(t *testing.T) {
+// Regression: an empty/keepalive-only/[DONE]-only/garbage-only Responses SSE
+// stream must fail instead of emitting a successful empty STOP chunk.
+func TestStreamResponsesToGeminiNoValidEventsFails(t *testing.T) {
 	cases := []struct {
 		name string
 		sse  string
 	}{
-		{name: "empty", sse: ""},
-		{name: "comments and done only", sse: ": keepalive\n\ndata: [DONE]\n\n"},
-		{name: "malformed only", sse: "data: {not json\n\ndata: [DONE]\n\n"},
+		{name: "empty body", sse: ""},
+		{name: "keepalive and comments only", sse: ": keepalive\n\n: ping\n\n"},
+		{name: "done only", sse: "data: [DONE]\n\n"},
+		{name: "garbage only", sse: "data: {\"type\":\"response.created\"\ndata: not json at all\ndata: [DONE]\n"},
+		{name: "unknown event types only", sse: "data: {}\ndata: {\"type\":\"response.in_progress\"}\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var chunks int
-			_, err := StreamResponsesToGemini(strings.NewReader(tc.sse), "openai/gpt-5.4", true, func(c *GeminiResponse) error {
+			_, err := StreamResponsesToGemini(strings.NewReader(tc.sse), "openai/gpt-5.4", false, func(c *GeminiResponse) error {
 				chunks++
 				return nil
 			})
 			if err == nil {
-				t.Fatalf("expected error for stream without valid SSE events, got nil (chunks=%d)", chunks)
+				t.Fatalf("expected error for stream without any valid event, got nil (chunks=%d)", chunks)
 			}
 			if chunks != 0 {
-				t.Fatalf("expected 0 chunks emitted, got %d", chunks)
+				t.Fatalf("expected no chunks emitted, got %d", chunks)
 			}
 		})
+	}
+}
+
+func TestStreamResponsesToGeminiGarbageErrorIncludesTruncatedPayload(t *testing.T) {
+	garbage := strings.Repeat("x", 500)
+	_, err := StreamResponsesToGemini(strings.NewReader("data: "+garbage+"\n"), "openai/gpt-5.4", false, func(c *GeminiResponse) error {
+		t.Fatal("no chunk may be emitted")
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "last malformed payload") {
+		t.Fatalf("expected malformed-payload error, got %v", err)
+	}
+	if strings.Contains(err.Error(), strings.Repeat("x", 201)) {
+		t.Fatalf("malformed payload must be truncated to 200 chars: %v", err)
+	}
+}
+
+// Deltas without response.completed keep the existing behaviour: partial
+// content is emitted and the stream finishes with STOP.
+func TestStreamResponsesToGeminiDeltasWithoutCompletedStillStops(t *testing.T) {
+	sse := strings.Join([]string{
+		`data: {"type":"response.created","response":{"id":"resp_1"}}`,
+		`data: {"type":"response.output_text.delta","delta":"Hel"}`,
+		`data: {"type":"response.output_text.delta","delta":"lo"}`,
+		`data: [DONE]`,
+	}, "\n")
+	var chunks []*GeminiResponse
+	_, err := StreamResponsesToGemini(strings.NewReader(sse), "openai/gpt-5.4", false, func(c *GeminiResponse) error {
+		chunks = append(chunks, c)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("partial stream must still succeed: %v", err)
+	}
+	if len(chunks) != 3 {
+		t.Fatalf("expected 2 deltas + final stop, got %d chunks", len(chunks))
+	}
+	last := chunks[len(chunks)-1]
+	if last.Candidates[0].FinishReason != "STOP" {
+		t.Fatalf("expected STOP finish, got %q", last.Candidates[0].FinishReason)
+	}
+	if chunks[0].Candidates[0].Content.Parts[0].Text != "Hel" {
+		t.Fatalf("unexpected first delta: %+v", chunks[0])
+	}
+}
+
+// A malformed line among valid events is skipped; the stream still succeeds.
+func TestStreamResponsesToGeminiSkipsMalformedLineButKeepsValidEvents(t *testing.T) {
+	sse := strings.Join([]string{
+		`data: {"type":"response.created","response":{"id":"resp_1"}}`,
+		`data: {"type":"response.output_text.delta","delta":`,
+		`data: {"type":"response.output_text.delta","delta":"ok"}`,
+		`data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":1,"output_tokens":1}}}`,
+		`data: [DONE]`,
+	}, "\n")
+	var text string
+	_, err := StreamResponsesToGemini(strings.NewReader(sse), "openai/gpt-5.4", false, func(c *GeminiResponse) error {
+		for _, cand := range c.Candidates {
+			if cand.Content != nil {
+				for _, p := range cand.Content.Parts {
+					text += p.Text
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("valid events must survive a malformed line: %v", err)
+	}
+	if text != "ok" {
+		t.Fatalf("expected delta text %q, got %q", "ok", text)
 	}
 }

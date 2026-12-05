@@ -191,6 +191,11 @@ type KiroSignIn struct {
 	ln    net.Listener
 	srv   *http.Server
 	timer *time.Timer
+	// lookupWG counts in-flight callbacks (identity lookups). Cancel() and
+	// expire() drain them before returning so the caller may safely change
+	// sign-in state (or test globals) afterwards. The drain never holds mu:
+	// handleCallback needs mu to finish.
+	lookupWG sync.WaitGroup
 }
 
 type kiroSignInFlow struct {
@@ -259,6 +264,7 @@ func (m *KiroSignIn) Cancel() KiroSignInStatus {
 	if m.st.State == "waiting" || m.st.State == "finishing" {
 		m.st = KiroSignInStatus{State: "canceled", SignedIn: KiroSignedIn()}
 		m.stopLocked()
+		m.drainCallbacksLocked()
 	}
 	return m.statusLocked()
 }
@@ -269,7 +275,25 @@ func (m *KiroSignIn) expire() {
 	if m.st.State == "waiting" || m.st.State == "finishing" {
 		m.st = KiroSignInStatus{State: "failed", Error: "the Kiro sign-in timed out; start it again", SignedIn: KiroSignedIn()}
 		m.stopLocked()
+		m.drainCallbacksLocked()
 	}
+}
+
+// drainCallbacksLocked waits (without mu, bounded) for callbacks still in
+// flight, so a caller that changes sign-in state after Cancel()/expire()
+// cannot race a late identity lookup reading that state.
+func (m *KiroSignIn) drainCallbacksLocked() {
+	m.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		m.lookupWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second): // identity lookups time out at 12s
+	}
+	m.mu.Lock()
 }
 
 func (m *KiroSignIn) stopLocked() {
@@ -349,6 +373,8 @@ func (m *KiroSignIn) handleCallback(w http.ResponseWriter, r *http.Request) {
 	// browser's back/forward cache keep it.
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
+	m.lookupWG.Add(1)
+	defer m.lookupWG.Done()
 	m.mu.Lock()
 	port := m.flow.port
 	m.mu.Unlock()
