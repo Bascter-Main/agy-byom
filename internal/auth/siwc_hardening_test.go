@@ -394,11 +394,17 @@ func TestBeginSignInAsyncSuccess(t *testing.T) {
 	if strings.Contains(fmt.Sprintf("%+v", done), "rt_initial") || strings.Contains(fmt.Sprintf("%+v", done), "at_initial") {
 		t.Fatalf("status payload leaks tokens: %+v", done)
 	}
-	// Slot freed after success: a new flow may start.
+	// Slot freed after success: a new flow may start. A failing browser opener
+	// no longer ends the flow (headless sign-in stays pending on the manual
+	// URL), so prove the slot is free and then cancel it.
 	if _, err := m.BeginSignIn("", false, func(string) error { return errors.New("no browser") }); err != nil {
 		t.Fatalf("restart after success: %v", err)
 	}
-	waitStatus(t, m, "error")
+	waitStatus(t, m, "pending")
+	if !m.CancelSignIn() {
+		t.Fatal("CancelSignIn returned false for the restarted flow")
+	}
+	waitStatus(t, m, "cancelled")
 }
 
 func waitStatus(t *testing.T, m *SIWCManager, want string) SignInStatus {
@@ -451,9 +457,17 @@ func TestBeginSignInCancelAndRestart(t *testing.T) {
 	}
 	waitStatus(t, m, "cancelled")
 
-	// Slot freed: a new flow can start (and be cancelled too).
+	// Slot freed: a new flow can start (and be cancelled too). A browser
+	// failure keeps it pending for a manual sign-in instead of erroring out.
 	if _, err := m.BeginSignIn("", false, func(string) error { return errors.New("browser unavailable") }); err != nil {
 		t.Fatalf("restart after cancel: %v", err)
 	}
-	waitStatus(t, m, "error")
+	restarted := waitStatus(t, m, "pending")
+	if restarted.LoginURL == "" {
+		t.Fatalf("restarted flow must expose the manual sign-in URL: %+v", restarted)
+	}
+	if !m.CancelSignIn() {
+		t.Fatal("CancelSignIn returned false for the restarted flow")
+	}
+	waitStatus(t, m, "cancelled")
 }

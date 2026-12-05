@@ -452,8 +452,20 @@ func cloneConfig(cfg Config) Config {
 		out.Providers[i] = cp
 	}
 	out.Routing.TierMap = cloneMap(cfg.Routing.TierMap)
-	out.Routing.FallbackOrder = append([]string{}, cfg.Routing.FallbackOrder...)
-	out.Antigravity.SyncedModels = append([]string{}, cfg.Antigravity.SyncedModels...)
+	out.Routing.FallbackOrder = cloneStrings(cfg.Routing.FallbackOrder)
+	out.Antigravity.ExtraOrchestrators = cloneStrings(cfg.Antigravity.ExtraOrchestrators)
+	out.Antigravity.SyncedModels = cloneStrings(cfg.Antigravity.SyncedModels)
+	return out
+}
+
+// cloneStrings copies a string slice, keeping nil as nil so an unset list does
+// not turn into an empty one on the JSON wire.
+func cloneStrings(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	out := make([]string, len(in))
+	copy(out, in)
 	return out
 }
 

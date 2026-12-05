@@ -72,7 +72,10 @@ func ValidateConfig(cfg *Config) error {
 		if p.API == "kiro" {
 			// Kiro authenticates with the sign-in kiro-cli/IDE already holds,
 			// or with an optional ksk_ API key; there is no user-entered URL.
-			if p.AuthType == "" || p.AuthType == "apiKey" {
+			// "bearer" is what a provider switched over from an OpenAI-style
+			// API keeps, and it would demand an apiKey Kiro never reads.
+			switch p.AuthType {
+			case "", "apiKey", "bearer":
 				p.AuthType = "none"
 			}
 			if strings.TrimSpace(p.BaseURL) == "" {
@@ -98,8 +101,14 @@ func ValidateConfig(cfg *Config) error {
 			if m.ID == "" {
 				return fmt.Errorf("provider %q model[%d]: id is required", p.ID, j)
 			}
+			m.Alias = strings.TrimSpace(m.Alias)
 			if m.Alias == "" {
-				m.Alias = strings.ToLower(m.ID)
+				// Derived aliases must stay a single path segment: an ID like
+				// "anthropic/claude-sonnet" would otherwise be read as
+				// provider/model by the router and by Antigravity's picker.
+				m.Alias = SanitizeModelAlias(m.ID)
+			} else if strings.Contains(m.Alias, "/") {
+				return fmt.Errorf("provider %q model %q: alias %q must not contain '/' (it would be read as provider/model)", p.ID, m.ID, m.Alias)
 			}
 			if seenAliases[m.Alias] {
 				return fmt.Errorf("duplicate model alias %q", m.Alias)
@@ -140,6 +149,22 @@ func ValidateConfig(cfg *Config) error {
 	}
 
 	return nil
+}
+
+// SanitizeModelAlias turns an upstream model ID into the short, single-segment
+// alias Antigravity's picker and the router accept: lowercase, with the
+// characters that would be read as a path or a query replaced by "-".
+func SanitizeModelAlias(id string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'A' && r <= 'Z':
+			return r + ('a' - 'A')
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '.', r == '_', r == ':', r == '-':
+			return r
+		default:
+			return '-'
+		}
+	}, strings.TrimSpace(id))
 }
 
 // ValidateListenHost restricts binding strictly to loopback addresses for security.

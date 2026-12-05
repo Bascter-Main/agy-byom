@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -25,6 +27,17 @@ import (
 	"agy-byom/internal/telemetry"
 	"agy-byom/internal/version"
 )
+
+// errSilent marks a failure the command already reported itself (e.g. as a
+// JSON error object under --json). main() exits non-zero without printing a
+// second, plain-text "Error:" line that would corrupt the JSON stream.
+var errSilent = errors.New("command failed (already reported)")
+
+// printCLIErrorJSON writes a machine-readable failure for --json callers.
+func printCLIErrorJSON(msg string) {
+	b, _ := json.MarshalIndent(map[string]any{"ok": false, "error": msg}, "", "  ")
+	fmt.Println(string(b))
+}
 
 func main() {
 	if len(os.Args) < 2 {
@@ -76,7 +89,9 @@ func main() {
 	}
 
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		if !errors.Is(err, errSilent) {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		}
 		os.Exit(1)
 	}
 }
@@ -92,9 +107,9 @@ Usage:
   agy-byom chatgpt <login|import-codex|status|models|pool|enable|disable|reset-cooldown|use|logout>  Manage ChatGPT accounts, pool & models
   agy-byom agy [--model <alias>] [agy args...]       Launch an isolated agy CLI session routed via agy-byom
   agy-byom sync-antigravity [--remove] [--unlock-orchestrator]  Sync models; optionally enable BYOM Orchestrator mode
-  agy-byom status                                               Show live gateway status & metrics (JSON)
-  agy-byom doctor [--json]                                      Verify vault security, Antigravity sync & live upstreams
-  agy-byom install [--sync] [--unlock-orchestrator]             Install background service and optionally enable Orchestrator mode
+  agy-byom status [--json]                                      Show live gateway status & metrics (JSON)
+  agy-byom doctor [--json]                                      Verify vault security, plugin version, Antigravity sync & live upstreams
+  agy-byom install [--sync] [--unlock-orchestrator]             Install background service, refresh the Studio plugin & optionally enable Orchestrator mode
   agy-byom install-plugin [--source ./plugin]        Install BYOM Studio plugin (Sidecar UI, MCP, Rules, Skill)
   agy-byom uninstall [--keep-settings] [--purge]     Remove service (--purge also deletes vault, metrics & plugin)
   agy-byom mcp                                       Run stdio MCP telemetry server for Antigravity
@@ -133,17 +148,6 @@ func cmdServe(args []string) error {
 		fmt.Fprintf(os.Stderr, "! Warning: local TLS setup skipped (%v); HTTP-only mode\n", tlsErr)
 	}
 
-	httpServer := &http.Server{
-		Addr:              addr,
-		Handler:           srv.Handler(),
-		TLSConfig:         tlsCfg,
-		ReadHeaderTimeout: 15 * time.Second,
-		ReadTimeout:       time.Duration(max(30, cfg.Server.ReadTimeoutSec)) * time.Second,
-		// WriteTimeout=0 so long SSE streams (/api/v1/events & :streamGenerateContent) are never cut off.
-		WriteTimeout: 0,
-		IdleTimeout:  120 * time.Second,
-	}
-
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
@@ -153,21 +157,57 @@ func cmdServe(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	return serveUntilSignalled(ctx, httpServerFor(srv, cfg, addr, tlsCfg), dualLn, tel, addr, store.Path())
+}
+
+// flushTelemetry is the shutdown flush seam: tests replace it to observe that
+// cmdServe waits for the flush before returning.
+var flushTelemetry = func(tel *telemetry.Store) { tel.Flush() }
+
+func httpServerFor(srv *server.Server, cfg config.Config, addr string, tlsCfg *tls.Config) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           srv.Handler(),
+		TLSConfig:         tlsCfg,
+		ReadHeaderTimeout: 15 * time.Second,
+		ReadTimeout:       time.Duration(max(30, cfg.Server.ReadTimeoutSec)) * time.Second,
+		// WriteTimeout=0 so long SSE streams (/api/v1/events & :streamGenerateContent) are never cut off.
+		WriteTimeout: 0,
+		IdleTimeout:  120 * time.Second,
+	}
+}
+
+// serveUntilSignalled runs the HTTP server until ctx is cancelled (SIGINT /
+// SIGTERM), then shuts it down and flushes telemetry. Serve returns
+// ErrServerClosed as soon as Shutdown *starts*, so the flush must be awaited
+// before returning or main() would exit with metrics still in memory.
+func serveUntilSignalled(ctx context.Context, httpServer *http.Server, ln net.Listener, tel *telemetry.Store, addr, vaultPath string) error {
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		<-ctx.Done()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = httpServer.Shutdown(shutCtx)
-		tel.Flush()
+		flushTelemetry(tel)
 	}()
 
 	fmt.Printf("agy-byom v%s listening on http://%s\n", version.Version, addr)
 	fmt.Printf("  BYOM Studio   : Open the BYOM Studio panel in Antigravity\n")
 	fmt.Printf("  Gemini Proxy  : http://%s/v1beta/models\n", addr)
-	fmt.Printf("  Config Vault  : %s\n", store.Path())
+	fmt.Printf("  Config Vault  : %s\n", vaultPath)
 
-	if err := httpServer.Serve(dualLn); err != nil && err != http.ErrServerClosed {
-		return err
+	serveErr := httpServer.Serve(ln)
+	// Serve returns ErrServerClosed as soon as Shutdown *starts*, so returning
+	// here would let main() exit before the telemetry flush finishes. Wait for
+	// the shutdown goroutine on the signal path.
+	select {
+	case <-ctx.Done():
+		<-shutdownDone
+	default:
+	}
+	if serveErr != nil && serveErr != http.ErrServerClosed {
+		return serveErr
 	}
 	return nil
 }
@@ -250,6 +290,7 @@ func saveUnlockOrchestratorSetting(store *config.Store, enabled bool) error {
 func cmdStatus(args []string) error {
 	fs := flag.NewFlagSet("status", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "Path to config.json vault")
+	jsonOut := fs.Bool("json", false, "Emit machine-readable JSON status")
 	_ = fs.Parse(args)
 
 	store, err := config.NewStore(*cfgPath)
@@ -260,6 +301,10 @@ func cmdStatus(args []string) error {
 	client := &http.Client{Timeout: 3 * time.Second}
 	resp, err := client.Get(base + "/api/v1/overview")
 	if err != nil {
+		if *jsonOut {
+			printCLIErrorJSON(fmt.Sprintf("gateway offline at %s (start with `agy-byom serve`): %v", base, err))
+			return errSilent
+		}
 		return fmt.Errorf("gateway offline at %s (start with `agy-byom serve`): %w", base, err)
 	}
 	defer resp.Body.Close()
@@ -267,6 +312,10 @@ func cmdStatus(args []string) error {
 
 	var ov map[string]any
 	if err := json.Unmarshal(body, &ov); err != nil {
+		if *jsonOut {
+			printCLIErrorJSON(fmt.Sprintf("gateway at %s returned an unreadable status: %v", base, err))
+			return errSilent
+		}
 		return err
 	}
 	pretty, _ := json.MarshalIndent(map[string]any{
@@ -294,6 +343,8 @@ func cmdDoctor(args []string) error {
 	cfg := store.Get()
 	base := antigravity.EndpointBase(cfg)
 	valErr := config.ValidateConfig(&cfg)
+	dangling := danglingRoutingRefs(cfg)
+	plugin := installedPluginStatus()
 	st := antigravity.GetSyncStatus(cfg)
 
 	siwc := auth.NewSIWCManager(auth.DefaultChatGPTAccountsPath(filepath.Dir(store.Path())), nil)
@@ -303,28 +354,25 @@ func cmdDoctor(args []string) error {
 	gatewayOnline := false
 	if resp, err := client.Get(base + "/healthz"); err == nil {
 		resp.Body.Close()
-		gatewayOnline = true
+		gatewayOnline = resp.StatusCode == http.StatusOK
 	}
 
 	var probes []map[string]any
+	probeFailures := 0
 	if gatewayOnline {
 		for _, p := range cfg.Providers {
 			if !p.Enabled || len(p.Models) == 0 {
 				continue
 			}
-			payload := fmt.Sprintf(`{"providerId":%q,"modelId":%q}`, p.ID, p.Models[0].ID)
-			tClient := &http.Client{Timeout: 25 * time.Second}
-			tResp, terr := tClient.Post(base+"/api/v1/providers/test", "application/json", strings.NewReader(payload))
-			if terr != nil {
-				probes = append(probes, map[string]any{"providerId": p.ID, "modelId": p.Models[0].ID, "ok": false, "error": terr.Error()})
-				continue
+			probe := probeProviderModel(base, p.ID, p.Models[0].ID)
+			if ok, _ := probe["ok"].(bool); !ok {
+				probeFailures++
 			}
-			var res map[string]any
-			_ = json.NewDecoder(tResp.Body).Decode(&res)
-			tResp.Body.Close()
-			probes = append(probes, res)
+			probes = append(probes, probe)
 		}
 	}
+
+	critical := valErr != nil || !gatewayOnline || probeFailures > 0
 
 	if *jsonOut {
 		out := map[string]any{
@@ -334,16 +382,22 @@ func cmdDoctor(args []string) error {
 			"providers":       len(cfg.Providers),
 			"validationOk":    valErr == nil,
 			"antigravity":     st,
+			"plugin":          plugin,
 			"chatgptAccounts": chatgptAccounts,
 			"gatewayOnline":   gatewayOnline,
 			"endpoint":        base,
 			"probes":          probes,
+			"warnings":        dangling,
+			"ok":              !critical,
 		}
 		if valErr != nil {
 			out["validationError"] = valErr.Error()
 		}
 		b, _ := json.MarshalIndent(out, "", "  ")
 		fmt.Println(string(b))
+		if critical {
+			return errSilent
+		}
 		return nil
 	}
 
@@ -355,6 +409,10 @@ func cmdDoctor(args []string) error {
 	} else {
 		fmt.Println("  ✓ Security & SSRF validation passed")
 	}
+	for _, w := range dangling {
+		fmt.Printf("  ! %s\n", w)
+	}
+	fmt.Printf("[Antigravity Plugin] %s\n", plugin.Summary())
 	fmt.Printf("[ChatGPT OAuth]    %d account(s) saved\n", len(chatgptAccounts))
 	fmt.Printf("[Antigravity App]  %s (inSync=%v, synced=%d, pending=%d)\n", st.SettingsPath, st.InSync, len(st.SyncedKeys), len(st.PendingKeys))
 	fmt.Printf("[Antigravity Hub]  %s (inSync=%v, synced=%d, pending=%d)\n", st.Hub.SettingsPath, st.Hub.InSync, len(st.Hub.SyncedKeys), len(st.Hub.PendingKeys))
@@ -377,9 +435,185 @@ func cmdDoctor(args []string) error {
 			}
 		}
 	} else {
-		fmt.Printf("[Gateway]          - Offline at %s (start with `agy-byom serve` or `agy-byom install`)\n", base)
+		fmt.Printf("[Gateway]          ✗ Offline at %s (start with `agy-byom serve` or `agy-byom install`)\n", base)
+	}
+	if critical {
+		return errSilent
 	}
 	return nil
+}
+
+// probeProviderModel asks the running gateway to probe one model and always
+// returns a result object: a transport error, a non-2xx status or a non-JSON
+// body becomes {ok:false,error:...} instead of a nil entry in the report.
+func probeProviderModel(base, providerID, modelID string) map[string]any {
+	out := map[string]any{"providerId": providerID, "modelId": modelID, "ok": false}
+	payload := fmt.Sprintf(`{"providerId":%q,"modelId":%q}`, providerID, modelID)
+	tClient := &http.Client{Timeout: 25 * time.Second}
+	resp, err := tClient.Post(base+"/api/v1/providers/test", "application/json", strings.NewReader(payload))
+	if err != nil {
+		out["error"] = err.Error()
+		return out
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var res map[string]any
+	if err := json.Unmarshal(raw, &res); err != nil || res == nil {
+		out["error"] = fmt.Sprintf("gateway returned HTTP %d with a non-JSON probe response", resp.StatusCode)
+		return out
+	}
+	for k, v := range res {
+		out[k] = v
+	}
+	out["providerId"] = providerID
+	out["modelId"] = modelID
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		out["ok"] = false
+		if _, has := out["error"]; !has {
+			out["error"] = fmt.Sprintf("gateway returned HTTP %d", resp.StatusCode)
+		}
+	}
+	return out
+}
+
+// danglingRoutingRefs lists routing settings that point at a provider or model
+// the vault no longer has. These are silently skipped by the router, so a stale
+// fallbackOrder entry looks like a working config while every fallback fails.
+func danglingRoutingRefs(cfg config.Config) []string {
+	providers := make(map[string]config.ProviderConfig, len(cfg.Providers))
+	aliases := make(map[string]bool)
+	modelIDs := make(map[string]bool)
+	for _, p := range cfg.Providers {
+		providers[strings.ToLower(p.ID)] = p
+		for _, m := range p.Models {
+			modelIDs[strings.ToLower(m.ID)] = true
+			if a := strings.TrimSpace(m.Alias); a != "" {
+				aliases[strings.ToLower(a)] = true
+			}
+		}
+	}
+	resolves := func(ref string) bool {
+		r := strings.ToLower(strings.TrimSpace(ref))
+		r = strings.TrimPrefix(r, "models/")
+		if r == "" {
+			return false
+		}
+		if aliases[r] || modelIDs[r] {
+			return true
+		}
+		idx := strings.IndexByte(r, '/')
+		if idx <= 0 {
+			return false
+		}
+		p, ok := providers[r[:idx]]
+		if !ok {
+			return false
+		}
+		want := r[idx+1:]
+		for _, m := range p.Models {
+			if strings.EqualFold(m.ID, want) || strings.EqualFold(strings.TrimSpace(m.Alias), want) {
+				return true
+			}
+		}
+		return false
+	}
+
+	var out []string
+	check := func(field, ref string) {
+		if strings.TrimSpace(ref) == "" || resolves(ref) {
+			return
+		}
+		out = append(out, fmt.Sprintf("routing.%s points at %q, which is not a configured provider/model", field, ref))
+	}
+	check("defaultModel", cfg.Routing.DefaultModel)
+	check("backgroundModel", cfg.Routing.BackgroundModel)
+	check("multimodalModel", cfg.Routing.MultimodalModel)
+	for _, tier := range []string{"flash", "flash_lite", "pro"} {
+		check("tierMap."+tier, cfg.Routing.TierMap[tier])
+	}
+	for k, v := range cfg.Routing.TierMap {
+		if k == "flash" || k == "flash_lite" || k == "pro" {
+			continue
+		}
+		check("tierMap."+k, v)
+	}
+	for i, ref := range cfg.Routing.FallbackOrder {
+		check(fmt.Sprintf("fallbackOrder[%d]", i), ref)
+	}
+	return out
+}
+
+// pluginStatus describes the BYOM Studio plugin installed for Antigravity next
+// to the copy embedded in this binary, so `doctor` can spot version drift.
+type pluginStatus struct {
+	Path             string `json:"path"`
+	Installed        bool   `json:"installed"`
+	InstalledVersion string `json:"installedVersion,omitempty"`
+	EmbeddedVersion  string `json:"embeddedVersion,omitempty"`
+	UpToDate         bool   `json:"upToDate"`
+	Note             string `json:"note,omitempty"`
+}
+
+func (p pluginStatus) Summary() string {
+	if !p.Installed {
+		return fmt.Sprintf("- Not installed at %s (run `agy-byom install-plugin`)", p.Path)
+	}
+	ver := p.InstalledVersion
+	if ver == "" {
+		ver = "unknown version"
+	}
+	if p.UpToDate {
+		return fmt.Sprintf("✓ %s (v%s, matches this binary)", p.Path, ver)
+	}
+	note := p.Note
+	if note == "" {
+		note = fmt.Sprintf("this binary ships v%s; run `agy-byom install-plugin` to refresh", p.EmbeddedVersion)
+	}
+	return fmt.Sprintf("! %s (v%s) — %s", p.Path, ver, note)
+}
+
+func installedPluginStatus() pluginStatus {
+	st := pluginStatus{EmbeddedVersion: embeddedPluginVersion()}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		st.Note = "cannot locate the home directory to check the installed plugin"
+		return st
+	}
+	st.Path = installedPluginDir(home)
+	raw, err := os.ReadFile(filepath.Join(st.Path, "plugin.json"))
+	if err != nil {
+		st.Note = "run `agy-byom install-plugin` to install the BYOM Studio plugin"
+		return st
+	}
+	st.Installed = true
+	var doc struct {
+		Version string `json:"version"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		st.Note = "plugin.json is unreadable; run `agy-byom install-plugin` to reinstall"
+		return st
+	}
+	st.InstalledVersion = strings.TrimSpace(doc.Version)
+	st.UpToDate = st.InstalledVersion != "" && st.InstalledVersion == st.EmbeddedVersion
+	return st
+}
+
+func embeddedPluginVersion() string {
+	raw, err := byomplugin.Assets.ReadFile("dist/plugin.json")
+	if err != nil {
+		return ""
+	}
+	var doc struct {
+		Version string `json:"version"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return ""
+	}
+	return strings.TrimSpace(doc.Version)
+}
+
+func installedPluginDir(home string) string {
+	return filepath.Join(home, ".gemini", "config", "plugins", "agy-byom")
 }
 
 func cmdInstall(args []string) error {
@@ -423,7 +657,35 @@ func cmdInstall(args []string) error {
 			fmt.Fprintf(os.Stderr, "! Antigravity sync note: %v\n", serr)
 		}
 	}
+	refreshInstalledPlugin()
 	return nil
+}
+
+// refreshInstalledPlugin keeps an already-installed BYOM Studio plugin in step
+// with this binary. `install` used to leave it alone, so upgrading agy-byom
+// silently kept an old sidecar UI and MCP config until install-plugin was run
+// by hand. A first-time install is left to `install-plugin` (or the user's
+// choice not to use the plugin at all).
+func refreshInstalledPlugin() {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	dstDir := installedPluginDir(home)
+	if _, err := os.Stat(filepath.Join(dstDir, "plugin.json")); err != nil {
+		return
+	}
+	before := installedPluginStatus().InstalledVersion
+	if err := installPluginFrom("", dstDir); err != nil {
+		fmt.Fprintf(os.Stderr, "! Antigravity plugin refresh note: %v (run `agy-byom install-plugin` to retry)\n", err)
+		return
+	}
+	after := installedPluginStatus().InstalledVersion
+	if before != after {
+		fmt.Printf("✓ Refreshed Antigravity plugin v%s → v%s: %s\n", before, after, dstDir)
+		return
+	}
+	fmt.Printf("✓ Antigravity plugin refreshed (v%s): %s\n", after, dstDir)
 }
 
 func cmdUninstall(args []string) error {
@@ -468,11 +730,24 @@ func cmdUninstall(args []string) error {
 // cmdLaunchAgy launches an isolated `agy` CLI session routed through our local
 // gateway without modifying global OAuth settings.
 func cmdLaunchAgy(args []string) error {
+	// agy-byom's own help must not be swallowed by the gateway liveness check
+	// or forwarded to agy as if it were an agy flag.
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "--help" || a == "-h" || a == "help" {
+			printAgyUsage()
+			return nil
+		}
+	}
+
 	store, err := config.NewStore("")
 	if err != nil {
 		return err
 	}
-	base := antigravity.EndpointBase(store.Get())
+	cfg := store.Get()
+	base := antigravity.EndpointBase(cfg)
 
 	// Quick liveness check
 	client := &http.Client{Timeout: 2 * time.Second}
@@ -487,20 +762,9 @@ func cmdLaunchAgy(args []string) error {
 		return fmt.Errorf("`agy` CLI not found in PATH: %w", err)
 	}
 
-	hasModelFlag := false
-	for _, a := range args {
-		if a == "--model" || strings.HasPrefix(a, "--model=") {
-			hasModelFlag = true
-			break
-		}
-	}
 	finalArgs := append([]string{}, args...)
-	if !hasModelFlag {
-		defModel := store.Get().Routing.DefaultModel
-		if idx := strings.IndexByte(defModel, '/'); idx >= 0 {
-			defModel = defModel[idx+1:]
-		}
-		if defModel != "" {
+	if !hasAgyModelFlag(args) {
+		if defModel := agyDefaultModelArg(cfg); defModel != "" {
 			finalArgs = append([]string{"--model", defModel}, finalArgs...)
 		}
 	}
@@ -518,6 +782,55 @@ func cmdLaunchAgy(args []string) error {
 	return cmd.Run()
 }
 
+func printAgyUsage() {
+	fmt.Print(`Usage: agy-byom agy [--model <alias|provider/model>] [agy args...]
+
+Launch the agy CLI with its Gemini endpoint pointed at the local agy-byom
+gateway. Global Antigravity OAuth settings are left untouched.
+
+  --model <ref>   Model to use; defaults to routing.defaultModel from the vault
+  --help, -h      Show this help (agy-byom's, not agy's)
+  --              Pass everything after it straight to agy
+
+Any other arguments are forwarded to agy unchanged.
+`)
+}
+
+func hasAgyModelFlag(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return true // agy owns the rest, including any --model
+		}
+		if a == "--model" || a == "-model" || strings.HasPrefix(a, "--model=") || strings.HasPrefix(a, "-model=") {
+			return true
+		}
+	}
+	return false
+}
+
+// agyDefaultModelArg turns routing.defaultModel into something agy can resolve
+// through the gateway. A "provider/model" ref is a vault address, so only the
+// model part is sent — but a bare ID that merely contains slashes (OpenRouter's
+// "anthropic/claude-sonnet-4.5", "meta-llama/Llama-3.3-70B") is a real model name
+// and must be passed through whole.
+func agyDefaultModelArg(cfg config.Config) string {
+	ref := strings.TrimSpace(cfg.Routing.DefaultModel)
+	if ref == "" {
+		return ""
+	}
+	idx := strings.IndexByte(ref, '/')
+	if idx <= 0 {
+		return ref
+	}
+	prefix := ref[:idx]
+	for _, p := range cfg.Providers {
+		if strings.EqualFold(p.ID, prefix) {
+			return ref[idx+1:]
+		}
+	}
+	return ref
+}
+
 func cmdInstallPlugin(args []string) error {
 	fset := flag.NewFlagSet("install-plugin", flag.ExitOnError)
 	srcDir := fset.String("source", "", "Path to agy-byom plugin directory (default: ./plugin if present, else the copy embedded in this binary)")
@@ -527,22 +840,30 @@ func cmdInstallPlugin(args []string) error {
 	if err != nil {
 		return err
 	}
-	dstDir := filepath.Join(home, ".gemini", "config", "plugins", "agy-byom")
+	dstDir := installedPluginDir(home)
+	if err := installPluginFrom(*srcDir, dstDir); err != nil {
+		return err
+	}
+	fmt.Printf("✓ Installed Antigravity plugin (Sidecar UI, MCP, Rules, Skill) to:\n  %s\n", dstDir)
+	return nil
+}
 
-	// Source resolution: explicit --source > ./plugin (repo checkout) > embedded copy.
-	src := *srcDir
-	useEmbedded := false
+// installPluginFrom writes the plugin into dstDir from src (explicit path,
+// ./plugin in a repo checkout, or the copy embedded in this binary when neither
+// exists) and points its MCP config at this binary. It is shared by
+// `install-plugin` and the refresh `install` does, so both stay identical.
+func installPluginFrom(src, dstDir string) error {
 	if src == "" {
+		// A repo checkout has plugin/plugin.json; a release binary run from
+		// anywhere else falls back to the embedded copy, so CWD never matters.
 		if _, err := os.Stat(filepath.Join("plugin", "plugin.json")); err == nil {
 			src = "plugin"
-		} else {
-			useEmbedded = true
 		}
 	} else if _, err := os.Stat(filepath.Join(src, "plugin.json")); err != nil {
 		return fmt.Errorf("plugin.json not found in %s", src)
 	}
 
-	if useEmbedded {
+	if src == "" {
 		if err := os.RemoveAll(dstDir); err != nil {
 			return err
 		}
@@ -558,15 +879,13 @@ func cmdInstallPlugin(args []string) error {
 		if err != nil {
 			return err
 		}
-		if absSrc == absDst {
-			fmt.Printf("✓ Antigravity plugin already in place at:\n  %s\n", absDst)
-			return nil
-		}
-		if err := os.RemoveAll(dstDir); err != nil {
-			return err
-		}
-		if err := copyDir(src, dstDir); err != nil {
-			return err
+		if absSrc != absDst {
+			if err := os.RemoveAll(dstDir); err != nil {
+				return err
+			}
+			if err := copyDir(src, dstDir); err != nil {
+				return err
+			}
 		}
 	}
 	// Migration: plugin <= 1.0.0 shipped a SessionStart hooks.json whose
@@ -579,19 +898,31 @@ func cmdInstallPlugin(args []string) error {
 		}
 	}
 	patchInstalledPluginBinaryPaths(dstDir)
-	fmt.Printf("✓ Installed Antigravity plugin (Sidecar UI, MCP, Rules, Skill) to:\n  %s\n", dstDir)
 	return nil
 }
 
+// osExecutable is the executable-path seam so tests can exercise the binary
+// preference without depending on where the test binary itself lives.
+var osExecutable = os.Executable
+
+// resolveInstalledBinaryPath picks the agy-byom binary the plugin's MCP config
+// should launch. The running executable wins (that is the version the user just
+// installed, wherever they put it), except when it is a throwaway build: `go
+// run`, `go test` and Makefile builds live in a temp dir that vanishes, so
+// pointing Antigravity at it would break the MCP server on the next reboot.
 func resolveInstalledBinaryPath(home string) string {
-	candidates := []string{
-		filepath.Join(home, ".local", "bin", "agy-byom"),
-		filepath.Join(home, ".local", "bin", "agy-byom.exe"),
+	var candidates []string
+	if exe, err := osExecutable(); err == nil && !isEphemeralBinary(exe) {
+		candidates = append(candidates, exe)
 	}
 	if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
-		candidates = append([]string{filepath.Join(localApp, "agy-byom", "bin", "agy-byom.exe")}, candidates...)
+		candidates = append(candidates, filepath.Join(localApp, "agy-byom", "bin", "agy-byom.exe"))
 	}
-	if exe, err := os.Executable(); err == nil {
+	candidates = append(candidates,
+		filepath.Join(home, ".local", "bin", "agy-byom"),
+		filepath.Join(home, ".local", "bin", "agy-byom.exe"),
+	)
+	if exe, err := osExecutable(); err == nil {
 		candidates = append(candidates, exe)
 	}
 	for _, c := range candidates {
@@ -603,6 +934,23 @@ func resolveInstalledBinaryPath(home string) string {
 		}
 	}
 	return ""
+}
+
+// isEphemeralBinary reports whether path is a build that will not outlive this
+// command: `go run` and `go test` binaries live under a go-build cache dir, and
+// a test binary is named *.test. A plain temp-dir build is a real binary the
+// user may keep, so only the go-build shape and the .test suffix count.
+func isEphemeralBinary(path string) bool {
+	dir := filepath.Dir(path)
+	base := filepath.Base(path)
+	if strings.HasSuffix(base, ".test") || strings.HasSuffix(base, ".test.exe") {
+		return true
+	}
+	sep := string(os.PathSeparator)
+	if strings.Contains(dir, sep+"go-build"+sep) || strings.HasSuffix(dir, sep+"go-build") {
+		return true
+	}
+	return strings.HasPrefix(base, "go-build")
 }
 
 func patchInstalledPluginBinaryPaths(dstDir string) {
