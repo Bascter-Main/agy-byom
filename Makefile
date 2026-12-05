@@ -1,12 +1,20 @@
 BINARY := agy-byom
 DIST_DIR := dist
 
-.PHONY: all build test clean cross install-local setup sync-plugin
+.PHONY: all build test check clean cross install-local setup sync-plugin
 
 all: test build
 
 test: sync-plugin
 	go test -v -race ./...
+
+# Fast pre-commit gate: formatting, plugin sync, vet, JS/shell syntax.
+check:
+	@out=$$(gofmt -l .); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
+	diff -ru plugin internal/plugin/dist
+	go vet ./...
+	node --check plugin/sidecars/byom_studio/main.mjs
+	bash -n install.sh get.sh
 
 setup:
 	bash ./install.sh
