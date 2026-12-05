@@ -116,9 +116,21 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 
 	var lastErr error
 	var lastStatus int
+	var skipped []string
 
 	for attemptIdx, target := range targets {
 		fallbackUsed := attemptIdx > 0
+		if fallbackUsed && !s.guard.AllowProvider(target.Provider.ID) {
+			// Breaker open for this fallback: skip it without counting an
+			// attempt or recording a failure. The primary (attemptIdx 0) is
+			// never skipped: the router already decided it, including the
+			// all-breakers-open case. AllowProvider grants a half-open probe
+			// slot only when it returns true, and every allowed target below
+			// records a terminal outcome (Success/Failure/Neutral) that
+			// releases the slot, so the check cannot leak a probe.
+			skipped = append(skipped, target.Ref)
+			continue
+		}
 		var statusCode int
 		var ttftMs int64
 		var usage protocol.UsageSnapshot
@@ -135,7 +147,10 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 			statusCode, ttftMs, usage, callErr = s.executeAnthropicTarget(r.Context(), w, cfg, &gReq, target, isStream, wantSSE)
 		}
 		latencyMs := time.Since(start).Milliseconds()
-
+		routeReason := target.Reason
+		if len(skipped) > 0 {
+			routeReason += " (breaker-skipped: " + strings.Join(skipped, ", ") + ")"
+		}
 		if callErr == nil {
 			s.guard.RecordSuccess(target.Provider.ID)
 			effort := resolveLoggedEffort(&gReq, target)
@@ -147,7 +162,7 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 				AccountID:         accountID,
 				ModelID:           target.Model.ID,
 				ModelRef:          target.Ref,
-				RouteReason:       target.Reason,
+				RouteReason:       routeReason,
 				Effort:            effort,
 				Stream:            isStream,
 				FallbackUsed:      fallbackUsed,
@@ -191,7 +206,7 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 			AccountID:      accountID,
 			ModelID:        target.Model.ID,
 			ModelRef:       target.Ref,
-			RouteReason:    target.Reason,
+			RouteReason:    routeReason,
 			Stream:         isStream,
 			FallbackUsed:   fallbackUsed,
 			StatusCode:     recordedStatus,
@@ -215,6 +230,9 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 	msg := "all upstream targets failed"
 	if lastErr != nil {
 		msg = lastErr.Error()
+	}
+	if len(skipped) > 0 {
+		msg += " (skipped, breaker open: " + strings.Join(skipped, ", ") + ")"
 	}
 	writeGeminiError(w, lastStatus, msg)
 }
@@ -834,10 +852,6 @@ func (s *Server) executeResponsesOnce(
 		return resp.StatusCode, 0, protocol.UsageSnapshot{}, fmt.Errorf("upstream %s HTTP %d: %s", target.Provider.ID, resp.StatusCode, msg)
 	}
 
-	if isSIWC {
-		w.Header().Set("X-BYOM-Account", ti.Account.ID)
-	}
-
 	if !isStream {
 		ttft := time.Since(reqStart).Milliseconds()
 		var rResp *protocol.ResponsesObject
@@ -859,6 +873,9 @@ func (s *Server) executeResponsesOnce(
 		if cerr != nil {
 			return http.StatusBadGateway, ttft, usage, cerr
 		}
+		if isSIWC {
+			w.Header().Set("X-BYOM-Account", ti.Account.ID)
+		}
 		w.Header().Set("X-BYOM-Provider", target.Provider.ID)
 		w.Header().Set("X-BYOM-Model", target.Model.ID)
 		w.Header().Set("X-BYOM-Route", target.Reason)
@@ -866,6 +883,9 @@ func (s *Server) executeResponsesOnce(
 		return http.StatusOK, ttft, usage, nil
 	}
 
+	if isSIWC {
+		w.Header().Set("X-BYOM-Account", ti.Account.ID)
+	}
 	return s.writeGeminiStreamResponse(w, reqStart, wantSSE, target, func(emit func(*protocol.GeminiResponse) error) (protocol.UsageSnapshot, error) {
 		return protocol.StreamResponsesToGemini(resp.Body, target.Ref, officialOpenAI, emit)
 	})
@@ -879,28 +899,34 @@ func (s *Server) writeGeminiStreamResponse(
 	run func(emit func(*protocol.GeminiResponse) error) (protocol.UsageSnapshot, error),
 ) (int, int64, protocol.UsageSnapshot, error) {
 	flusher, _ := w.(http.Flusher)
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-BYOM-Provider", target.Provider.ID)
-	w.Header().Set("X-BYOM-Model", target.Model.ID)
-	w.Header().Set("X-BYOM-Route", target.Reason)
-	if wantSSE {
-		w.Header().Set("Content-Type", "text/event-stream")
-	} else {
-		w.Header().Set("Content-Type", "application/json")
-	}
-	w.WriteHeader(http.StatusOK)
-
 	var firstChunk bool
 	var ttftMs int64
 	var arrayStarted bool
-	if !wantSSE {
-		_, _ = io.WriteString(w, "[")
+	commit := func() {
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		w.Header().Set("X-BYOM-Provider", target.Provider.ID)
+		w.Header().Set("X-BYOM-Model", target.Model.ID)
+		w.Header().Set("X-BYOM-Route", target.Reason)
+		if wantSSE {
+			w.Header().Set("Content-Type", "text/event-stream")
+		} else {
+			w.Header().Set("Content-Type", "application/json")
+		}
+		w.WriteHeader(http.StatusOK)
+		if !wantSSE {
+			_, _ = io.WriteString(w, "[")
+		}
 	}
 	usage, streamErr := run(func(chunk *protocol.GeminiResponse) error {
 		if !firstChunk {
 			firstChunk = true
 			ttftMs = time.Since(reqStart).Milliseconds()
+			// Nothing may be written to the client before the first chunk:
+			// a stream that dies before producing anything (empty/garbage
+			// upstream SSE) must stay uncommitted so the proxy loop can
+			// record the failure and try the next fallback target.
+			commit()
 		}
 		b, err := json.Marshal(chunk)
 		if err != nil {
@@ -926,6 +952,12 @@ func (s *Server) writeGeminiStreamResponse(
 		}
 		return nil
 	})
+	if streamErr == nil && !firstChunk {
+		// A translator that succeeds without emitting anything must still
+		// produce a well-formed response (headers plus an empty JSON array
+		// or an empty event stream), exactly as before the deferred commit.
+		commit()
+	}
 	if !wantSSE && streamErr == nil {
 		_, _ = io.WriteString(w, "]")
 		if flusher != nil {
@@ -933,6 +965,14 @@ func (s *Server) writeGeminiStreamResponse(
 		}
 	}
 	if streamErr != nil {
+		if !firstChunk {
+			// Failed before any client bytes were written: report the
+			// failure without errStreamCommitted so fallback stays possible,
+			// and drop the account header staged for this attempt so it
+			// cannot leak onto a later fallback's response.
+			w.Header().Del("X-BYOM-Account")
+			return http.StatusBadGateway, ttftMs, usage, streamErr
+		}
 		return http.StatusOK, ttftMs, usage, fmt.Errorf("%w: %v", errStreamCommitted, streamErr)
 	}
 	return http.StatusOK, ttftMs, usage, nil

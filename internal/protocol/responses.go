@@ -667,6 +667,8 @@ func StreamResponsesToGemini(src io.Reader, modelLabel string, officialOpenAI bo
 	var completed *ResponsesObject
 	var finishReason = "STOP"
 	sawTextDelta := false
+	sawValidEvent := false
+	var lastMalformed string
 
 	scanner := bufio.NewScanner(src)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -686,7 +688,19 @@ func StreamResponsesToGemini(src io.Reader, modelLabel string, officialOpenAI bo
 
 		var ev ResponsesStreamEvent
 		if err := json.Unmarshal([]byte(payload), &ev); err != nil {
+			// Skip a malformed line, but remember it: if the entire stream
+			// carries no valid event we must fail instead of emitting STOP.
+			lastMalformed = payload
 			continue
+		}
+
+		switch ev.Type {
+		case "response.created",
+			"response.output_text.delta", "response.refusal.delta",
+			"response.reasoning_summary_text.delta", "response.reasoning_text.delta",
+			"response.completed", "response.incomplete",
+			"response.failed", "error":
+			sawValidEvent = true
 		}
 
 		switch ev.Type {
@@ -756,6 +770,17 @@ func StreamResponsesToGemini(src io.Reader, modelLabel string, officialOpenAI bo
 
 	if err := scanner.Err(); err != nil {
 		return usage, err
+	}
+	if !sawValidEvent {
+		// The stream ended without a single valid event (empty body, only
+		// comments/keepalives, [DONE] alone, or only malformed JSON).
+		// Emitting a STOP here would report an empty truncated answer as a
+		// successful completion; fail so the proxy can record the failure
+		// and fall back, mirroring StreamOpenAIToGemini.
+		if lastMalformed != "" {
+			return usage, fmt.Errorf("upstream responses stream contained no valid events (last malformed payload: %s)", truncate(lastMalformed, 200))
+		}
+		return usage, fmt.Errorf("upstream responses stream ended without any valid events")
 	}
 	if completed == nil && usage.ResponseID == "" && usage.OutputTokens == 0 {
 		// Emit clean stop even if upstream closed right after [DONE]
