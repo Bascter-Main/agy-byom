@@ -232,3 +232,55 @@ func TestFishHookMatchesAntigravityIDE(t *testing.T) {
 		t.Errorf("fish hook injected for VS Code: %s", out)
 	}
 }
+
+func TestInstallDesktopHookIPv6AndFishSyntax(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX env hook only")
+	}
+	_, cfg := isolateSyncEnv(t)
+	home := os.Getenv("HOME")
+	t.Setenv("SHELL", "/usr/bin/fish")
+	t.Setenv("ZDOTDIR", "")
+	cfg.Server.Host = "::1"
+	cfg.Server.Port = 24185
+
+	st, err := InstallDesktopHook(cfg)
+	if err != nil {
+		t.Fatalf("InstallDesktopHook: %v", err)
+	}
+	if !st.Installed {
+		t.Fatalf("expected desktop hook installed, got %+v", st)
+	}
+
+	envRaw, err := os.ReadFile(st.EnvFile)
+	if err != nil {
+		t.Fatalf("read env.sh: %v", err)
+	}
+	envStr := string(envRaw)
+	if !strings.Contains(envStr, "http://[::1]:24185/healthz") || strings.Contains(envStr, "127.0.0.1") {
+		t.Fatalf("env.sh did not use EndpointBase IPv6 URL:\n%s", envStr)
+	}
+
+	fishPath := filepath.Join(home, ".config", "fish", "conf.d", "agy-byom.fish")
+	fishRaw, err := os.ReadFile(fishPath)
+	if err != nil {
+		t.Fatalf("read fish hook: %v", err)
+	}
+	fishStr := string(fishRaw)
+	if !strings.Contains(fishStr, "http://[::1]:24185/healthz") || strings.Contains(fishStr, "127.0.0.1") {
+		t.Fatalf("fish hook did not use EndpointBase IPv6 URL:\n%s", fishStr)
+	}
+	if strings.Contains(fishStr, " -a ") || strings.Contains(fishStr, " -o ") {
+		t.Fatalf("fish hook still uses unsafe test -a/-o operators:\n%s", fishStr)
+	}
+	for _, want := range []string{
+		`set -gx JETSKI_MCP_ENV_RESTORE_PREFIX "$_agy_byom_prefix"`,
+		`set -gx JETSKI_MCP_ENV_RESTORE_VARS "$_agy_byom_vars"`,
+		`JETSKI_MCP_ENV_RESTORE_PREFIX JETSKI_MCP_ENV_RESTORE_VARS`,
+		`not set -q AGY_BYOM_HOOK_ACTIVE`,
+	} {
+		if !strings.Contains(fishStr, want) {
+			t.Fatalf("fish hook missing %q:\n%s", want, fishStr)
+		}
+	}
+}

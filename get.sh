@@ -83,7 +83,13 @@ else
   else
     git clone --depth 1 "https://github.com/${REPO}.git" "${SRC_DIR}"
   fi
-  (cd "${SRC_DIR}" && go build -trimpath -ldflags="-s -w" -o "${BIN_PATH}" ./cmd/agy-byom)
+  (
+    cd "${SRC_DIR}"
+    rm -rf internal/plugin/dist
+    mkdir -p internal/plugin/dist
+    cp -r plugin/. internal/plugin/dist/
+    go build -trimpath -ldflags="-s -w" -o "${BIN_PATH}" ./cmd/agy-byom
+  )
   chmod 755 "${BIN_PATH}"
   say "✓ Built from source: ${BIN_PATH}"
 fi

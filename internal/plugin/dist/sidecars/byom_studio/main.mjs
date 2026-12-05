@@ -49,7 +49,7 @@ app.api('/api/test-tools', (data) => proxyGateway('/api/v1/providers/test-tools'
 app.api('/api/models', (data) => proxyGateway('/api/v1/providers/models', {
   method: 'POST',
   body: JSON.stringify(data || {}),
-}), 'POST');
+}, 50000), 'POST');
 app.api('/api/detect-local', () => proxyGateway('/api/v1/providers/detect-local'), 'GET');
 app.api('/api/kiro/signin', (data) => proxyGateway('/api/v1/kiro/signin', {
   method: 'POST',
@@ -94,7 +94,7 @@ app.api('/api/chatgpt/remove', (data) => proxyGateway('/api/v1/chatgpt/remove', 
 app.api('/api/chatgpt/models', (data) => proxyGateway('/api/v1/chatgpt/models', {
   method: 'POST',
   body: JSON.stringify(data || {}),
-}), 'POST');
+}, 55000), 'POST');
 app.api('/api/chatgpt/pool', (data) => proxyGateway('/api/v1/chatgpt/pool', {
   method: 'POST',
   body: JSON.stringify(data || {}),

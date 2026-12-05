@@ -10,10 +10,15 @@ if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
     exit 1
 }
 
-Write-Host "==> Building agy-byom.exe..."
+Write-Host "==> Syncing embedded plugin & building agy-byom.exe..."
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 Push-Location $RepoDir
 try {
+    if (Test-Path "internal\plugin\dist") {
+        Remove-Item -Recurse -Force "internal\plugin\dist"
+    }
+    New-Item -ItemType Directory -Force -Path "internal\plugin\dist" | Out-Null
+    Copy-Item -Recurse -Force "plugin\*" "internal\plugin\dist\"
     & go build -trimpath -ldflags="-s -w" -o $BinPath .\cmd\agy-byom
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } finally {

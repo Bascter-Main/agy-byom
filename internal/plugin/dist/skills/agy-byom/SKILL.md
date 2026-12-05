@@ -9,8 +9,8 @@ Use this skill when the user asks to configure third-party or local models in An
 
 ## 1. Read-Only Observability (MCP First)
 When the `agy-byom-telemetry` MCP server is enabled, prefer its read-only tools first:
-- `byom_status` — gateway uptime, endpoint, provider & circuit-breaker health, Antigravity sync state
-- `byom_stats` — request totals, cache hit rate, TTFT/latency, per-model breakdown, recent request metadata
+- `byom_status` — gateway endpoint (`gateway`), uptime, active in-flight count, provider & circuit-breaker health, model summary, and Antigravity sync state (`cli`, `hub`, `ide`, `desktopHook`)
+- `byom_stats` — request totals, cache hit rate, average latency, per-model/account breakdown, and capped recent request metadata
 - `byom_routes` — active tier mappings (`flash`, `flash_lite`, `pro`), background guard, multimodal auto-route, fallback order
 
 ## 2. Non-Interactive CLI for Agents (`--json`)
@@ -19,7 +19,7 @@ When shell access is available, all common setup and diagnostics tasks run clean
 - **Auto-detect & add local runtimes** (Ollama, LM Studio, vLLM, llama.cpp): `agy-byom detect-local --add --sync --json`
 - **Add any cloud provider** (using env var for secret safety):
   `agy-byom add-provider --preset openrouter --api-key-env OPENROUTER_API_KEY --model anthropic/claude-sonnet-4.5 --sync --json`
-  Supported presets: `anthropic`, `openai`, `openai-responses`, `openrouter`, `deepseek`, `groq`, `together`, `fireworks`, `gemini`, `qwen`, `zai`, `kimi`, `ollama`, `lmstudio`, `chatgpt`
+  Supported presets: `anthropic`, `openai`, `openai-responses`, `openrouter`, `deepseek`, `groq`, `together`, `fireworks`, `gemini`, `qwen`, `zai`, `kimi`, `kiro`, `ollama`, `lmstudio`, `chatgpt`
 - **Verify tool-calling compatibility**: `agy-byom test-tools --provider <id> --model <modelId> --json`
 - **ChatGPT Subscription OAuth**: `agy-byom chatgpt status --json` / `agy-byom chatgpt models --add --sync --json`
 - **Sync Antigravity (App 2.0 / IDE / CLI)**: `agy-byom sync-antigravity`

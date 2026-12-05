@@ -1881,16 +1881,28 @@ async function loadAll(preserveDraft = false) {
 }
 
 /* ---------- Header Status & Actionable Alerts ---------- */
+function hasEnabledModelsInConfig() {
+  return (state.config?.providers || []).some((p) => p.enabled && (p.models || []).some((m) => m.enabled));
+}
+
+function needsAntigravityIntegration() {
+  const agyCfg = state.config?.antigravity || {};
+  return hasEnabledModelsInConfig() || !!agyCfg.unlockOrchestrator || (agyCfg.extraOrchestrators || []).length > 0;
+}
+
 function getPendingSyncSummary() {
-  const provs = state.config?.providers || [];
   const agy = state.overview?.antigravity || {};
-  if (!provs.length) return { pending: false, detail: '' };
+  const hasModels = hasEnabledModelsInConfig();
+  if (!needsAntigravityIntegration()) return { pending: false, detail: '' };
   const pendingCount = (agy.pendingKeys || []).length;
-  const hookOk = agy.desktopHook?.installed;
-  const idePending = !!(agy.ide?.installed && !agy.ide?.inSync);
-  if (pendingCount === 0 && hookOk && !idePending) return { pending: false, detail: '' };
+  const hubPendingCount = hasModels ? (agy.hub?.pendingKeys || []).length : 0;
+  const hubPending = !!(hasModels && agy.hub && !agy.hub.inSync);
+  const hookOk = !!agy.desktopHook?.installed;
+  const idePending = !!(hasModels && agy.ide?.installed && !agy.ide?.inSync);
+  if (pendingCount === 0 && !hubPending && hookOk && !idePending) return { pending: false, detail: '' };
   const parts = [];
   if (pendingCount > 0) parts.push(pendingCount + ' model' + (pendingCount === 1 ? '' : 's') + ' pending sync');
+  if (hubPending) parts.push('Hub' + (hubPendingCount > 0 ? ' (' + hubPendingCount + ')' : '') + ' pending sync');
   if (idePending) parts.push('IDE settings pending sync');
   if (!hookOk) parts.push('desktop hook inactive');
   return {
@@ -3512,19 +3524,38 @@ function renderIntegration() {
   if (!agy) return;
   const dh = agy.desktopHook || {};
   const ide = agy.ide || {};
+  const hub = agy.hub || {};
+  const hasModels = hasEnabledModelsInConfig();
+  const needsHook = needsAntigravityIntegration();
   const syncedLen = (agy.syncedKeys || []).length;
   const pendingLen = (agy.pendingKeys || []).length;
-  const dBadge = dh.installed ? '<span class="badge b-ok">Desktop hook active</span>' : '<span class="badge b-warn">Desktop hook inactive</span>';
-  const cBadge = pendingLen === 0 && syncedLen > 0
-    ? '<span class="badge b-ok">CLI: ' + syncedLen + ' synced</span>'
-    : '<span class="badge b-warn">CLI: ' + pendingLen + ' pending</span>';
+  const hubSyncedLen = (hub.syncedKeys || []).length;
+  const hubPendingLen = (hub.pendingKeys || []).length;
+  const dBadge = dh.installed
+    ? '<span class="badge b-ok">Desktop hook active</span>'
+    : needsHook
+      ? '<span class="badge b-warn">Desktop hook inactive</span>'
+      : '<span class="badge b-gray">Desktop hook idle</span>';
+  const cBadge = !hasModels && pendingLen === 0
+    ? '<span class="badge b-gray">CLI: no active models</span>'
+    : pendingLen === 0 && syncedLen > 0
+      ? '<span class="badge b-ok">CLI: ' + syncedLen + ' synced</span>'
+      : '<span class="badge b-warn">CLI: ' + pendingLen + ' pending</span>';
+  const hBadge = !hasModels && hubPendingLen === 0
+    ? '<span class="badge b-gray">Hub: no active models</span>'
+    : hub.inSync
+      ? '<span class="badge b-ok">Hub: ' + hubSyncedLen + ' synced</span>'
+      : '<span class="badge b-warn">Hub: ' + hubPendingLen + ' pending</span>';
   const iBadge = !ide.installed
     ? '<span class="badge b-gray">IDE not detected</span>'
-    : ide.inSync ? '<span class="badge b-ok">IDE synced</span>' : '<span class="badge b-warn">IDE pending</span>';
+    : !hasModels
+      ? '<span class="badge b-gray">IDE: no active models</span>'
+      : ide.inSync ? '<span class="badge b-ok">IDE synced</span>' : '<span class="badge b-warn">IDE pending</span>';
   $('#sync-status-box').innerHTML =
-    '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">' + dBadge + cBadge + iBadge + '</div>' +
+    '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">' + dBadge + cBadge + hBadge + iBadge + '</div>' +
     '<div class="mut">Hook: <code>' + esc(dh.rcFile || dh.envFile || '—') + '</code></div>' +
-    '<div class="mut">Settings: <code>' + esc(agy.settingsPath || '—') + '</code>' + (agy.backupExists ? ' · .agy-byom.bak present' : '') + '</div>' +
+    '<div class="mut">CLI: <code>' + esc(agy.settingsPath || '—') + '</code>' + (agy.backupExists ? ' · .agy-byom.bak present' : '') + '</div>' +
+    (hub.settingsPath ? '<div class="mut">Hub: <code>' + esc(hub.settingsPath) + '</code>' + (!hub.settingsExists ? ' · not created yet' : '') + (hub.backupExists ? ' · .agy-byom.bak present' : '') + '</div>' : '') +
     (ide.installed ? '<div class="mut">IDE: <code>' + esc(ide.settingsPath || '—') + '</code>' + (ide.backupExists ? ' · .agy-byom.bak present' : '') + (ide.note ? ' · ' + esc(ide.note) : '') + '</div>' : '') +
     '<div class="mut" style="margin-top:6px;">Native Google, Claude, and GPT models stay untouched; only BYOM entries are appended. If newly synced models do not appear, restart Antigravity.</div>';
   $('#agy-snippet').textContent = JSON.stringify({ modelProvider: 'gemini', customModelsConfig: { customModels: agy.snippet || [] } }, null, 2);
@@ -3870,6 +3901,15 @@ async function fetchModelsForProvider(pi, btn) {
 function addProviderPreset(kind) {
   if (!state.config) { toast('Gateway offline — cannot add provider yet.', 'err'); return; }
   const n = state.config.providers.length + 1;
+  const usedIds = new Set((state.config.providers || []).map((x) => String(x.id || '').toLowerCase()));
+  let kiroId = 'kiro';
+  let kiroName = 'Kiro';
+  if (usedIds.has(kiroId)) {
+    let k = 2;
+    while (usedIds.has('kiro-' + k)) k++;
+    kiroId = 'kiro-' + k;
+    kiroName = 'Kiro ' + k;
+  }
   const presets = {
     anthropic: { id: 'anthropic-' + n, name: 'Anthropic ' + n, api: 'anthropic-messages', auth: 'apiKey', baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-4-5' },
     openai: { id: 'openai-' + n, name: 'OpenAI ' + n, api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1' },
@@ -3883,7 +3923,7 @@ function addProviderPreset(kind) {
     qwen: { id: 'qwen-' + n, name: 'Qwen / DashScope ' + n, api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1', model: 'qwen-max' },
     zai: { id: 'zai-' + n, name: 'Z.ai / GLM ' + n, api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://api.z.ai/api/paas/v4', model: 'glm-5.3' },
     kimi: { id: 'kimi-' + n, name: 'Moonshot / Kimi ' + n, api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://api.moonshot.ai/v1', model: 'kimi-k2.5' },
-    kiro: { id: 'kiro', name: 'Kiro', api: 'kiro', auth: 'none', baseUrl: 'https://kiro.dev', model: 'auto', maxTokens: 64000 },
+    kiro: { id: kiroId, name: kiroName, api: 'kiro', auth: 'none', baseUrl: 'https://kiro.dev', model: 'auto', maxTokens: 64000 },
     ollama: { id: 'ollama-' + n, name: 'Ollama (Local) ' + n, api: 'openai-compatible', auth: 'none', baseUrl: 'http://127.0.0.1:11434/v1', model: 'llama3.3' },
     lmstudio: { id: 'lmstudio-' + n, name: 'LM Studio (Local) ' + n, api: 'openai-compatible', auth: 'none', baseUrl: 'http://127.0.0.1:1234/v1', model: 'local-model' },
   };
@@ -4170,25 +4210,39 @@ function init() {
       if (!list.length) { toast('No subscription models returned.', 'err'); return; }
       const isCodex = (res.authMode || res.account?.authMode) === 'codex';
       const defaultCtx = isCodex ? 272000 : 400000;
+      const idx = state.config.providers.findIndex((p) => p.id === 'chatgpt-sub');
+      const existing = idx >= 0 ? state.config.providers[idx] : null;
+      const existingById = new Map((existing?.models || []).map((m) => [m.id, m]));
       const batchUsed = new Set();
+      for (const m of existing?.models || []) {
+        if (m.alias) batchUsed.add(String(m.alias).toLowerCase());
+      }
       const models = list.map((m) => {
+        const prev = existingById.get(m.id);
         const efforts = (m.reasoningEfforts && m.reasoningEfforts.length) ? m.reasoningEfforts : ['low', 'medium', 'high'];
-        return {
-          id: m.id, alias: uniqueAlias(m.id, 'chatgpt-sub', batchUsed), name: m.name || m.id, enabled: true,
+        const merged = {
+          id: m.id,
+          alias: prev?.alias || uniqueAlias(m.id, 'chatgpt-sub', batchUsed),
+          name: prev?.name || m.name || m.id,
+          enabled: prev ? prev.enabled !== false : true,
           inputs: (m.inputs && m.inputs.length) ? m.inputs : ['text', 'image'],
           reasoning: m.reasoning !== false,
           thinking: { mode: 'anthropic-adaptive', efforts, defaultLevel: m.defaultEffort || 'medium' },
           contextWindow: m.contextWindow || defaultCtx, maxTokens: 128000, defaultMaxOut: 16384, supportsTools: true,
         };
+        if (Array.isArray(prev?.roles)) merged.roles = [...prev.roles];
+        if (Array.isArray(prev?.tags)) merged.tags = [...prev.tags];
+        if (prev?.thinking?.defaultLevel && (!efforts.length || efforts.includes(prev.thinking.defaultLevel))) {
+          merged.thinking.defaultLevel = prev.thinking.defaultLevel;
+        }
+        return merged;
       });
-      const idx = state.config.providers.findIndex((p) => p.id === 'chatgpt-sub');
       const prov = {
-        id: 'chatgpt-sub', name: 'ChatGPT Subscription', enabled: true, api: 'openai-responses',
+        id: 'chatgpt-sub', name: existing?.name || 'ChatGPT Subscription', enabled: true, api: 'openai-responses',
         baseUrl: res.baseUrl || (isCodex ? 'https://chatgpt.com/backend-api/codex' : 'https://api.openai.com/v1'),
         auth: 'chatgpt-oauth', accountId: '', source: 'chatgpt', models,
       };
       if (idx >= 0) {
-        const existing = state.config.providers[idx];
         prov.accountId = existing.accountId || '';
         const have = new Set(models.map((m) => m.id));
         for (const m of existing.models || []) if (!have.has(m.id)) models.push(m);
