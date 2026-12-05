@@ -490,3 +490,54 @@ func TestThoughtSignatureRoundTrip(t *testing.T) {
 		t.Fatalf("OpenAI Responses replay sig should strip for Anthropic, got %q", got)
 	}
 }
+
+func TestGeminiToAnthropicDegradesInlineVideoToTextNote(t *testing.T) {
+	req := &GeminiRequest{
+		Contents: []GeminiContent{{
+			Role: "user",
+			Parts: []GeminiPart{
+				{Text: "What happens here?"},
+				{InlineData: &GeminiInlineData{MimeType: "video/mp4", Data: "AAAA"}},
+			},
+		}},
+	}
+	out, err := GeminiToAnthropic(req, TranslateOptions{
+		Model: config.ModelConfig{ID: "claude-sonnet-4-6", MaxTokens: 4096},
+	})
+	if err != nil {
+		t.Fatalf("GeminiToAnthropic: %v", err)
+	}
+	if len(out.Messages) != 1 || len(out.Messages[0].Content) != 2 {
+		t.Fatalf("unexpected message structure: %+v", out.Messages)
+	}
+	vidBlock := out.Messages[0].Content[1]
+	if vidBlock.Type != "text" || !strings.Contains(vidBlock.Text, "video/mp4") {
+		t.Fatalf("expected video InlineData degraded to text note, got %+v", vidBlock)
+	}
+}
+
+func TestStreamAnthropicToGeminiEmptyOrCorruptFails(t *testing.T) {
+	cases := []struct {
+		name string
+		sse  string
+	}{
+		{name: "empty", sse: ""},
+		{name: "comments and ping only", sse: ": keepalive\n\nevent: ping\ndata: {\"type\":\"ping\"}\n\n"},
+		{name: "malformed only", sse: "event: content_block_delta\ndata: {not json\n\ndata: [DONE]\n\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var chunks int
+			_, err := StreamAnthropicToGemini(strings.NewReader(tc.sse), "minimax/MiniMax-M3.1-Flash", func(c *GeminiResponse) error {
+				chunks++
+				return nil
+			})
+			if err == nil {
+				t.Fatalf("expected error for stream without valid SSE events, got nil (chunks=%d)", chunks)
+			}
+			if chunks != 0 {
+				t.Fatalf("expected 0 chunks emitted, got %d", chunks)
+			}
+		})
+	}
+}

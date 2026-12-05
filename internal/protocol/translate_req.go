@@ -239,12 +239,8 @@ func GeminiToAnthropic(req *GeminiRequest, opts TranslateOptions) (*AnthropicReq
 					})
 				} else if isMimePrefix(mime, "video/") {
 					blocks = append(blocks, AnthropicContentBlock{
-						Type: "video",
-						Source: &AnthropicMediaSource{
-							Type:      "base64",
-							MediaType: mime,
-							Data:      p.InlineData.Data,
-						},
+						Type: "text",
+						Text: fmt.Sprintf("[Attached inline media (%s, %d base64 chars) — not supported by Anthropic Messages transport]", mime, len(p.InlineData.Data)),
 					})
 				} else {
 					blocks = append(blocks, AnthropicContentBlock{

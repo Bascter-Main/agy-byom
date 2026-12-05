@@ -1,0 +1,266 @@
+package server
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"agy-byom/internal/auth"
+	"agy-byom/internal/config"
+	"agy-byom/internal/router"
+	"agy-byom/internal/telemetry"
+)
+
+func TestSplitModelEffortSuffix(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Providers = []config.ProviderConfig{
+		{
+			ID: "openai", Name: "OpenAI", Enabled: true,
+			API: "openai-compatible", BaseURL: "https://api.openai.example.com",
+			Models: []config.ModelConfig{
+				{ID: "gpt-5.4", Alias: "gpt-5.4", Enabled: true, Reasoning: true},
+				{ID: "weird@custom", Alias: "weird-at", Enabled: true},
+			},
+		},
+		{
+			ID: "chatgpt-sub", Name: "ChatGPT", Enabled: true,
+			API: "openai-responses", BaseURL: auth.DefaultSIWCResourceURL, AuthType: "chatgpt-oauth",
+			Models: []config.ModelConfig{
+				{ID: "gpt-5.4", Alias: "gpt-5.4-sub", Enabled: true, Reasoning: true},
+			},
+		},
+	}
+
+	cases := []struct {
+		in         string
+		wantModel  string
+		wantEffort string
+	}{
+		{"gpt-5.4@high", "gpt-5.4", "high"},
+		{"gpt-5.4@XHigh", "gpt-5.4", "xhigh"},
+		// Literal configured ID containing '@' wins over suffix stripping.
+		{"weird@custom", "weird@custom", ""},
+		// Unknown suffix is not an effort level: keep the full ID.
+		{"gpt-5.4@turbo", "gpt-5.4@turbo", ""},
+		// Provider-qualified refs work too.
+		{"chatgpt-sub/gpt-5.4@medium", "chatgpt-sub/gpt-5.4", "medium"},
+		{"plain-model", "plain-model", ""},
+		{"trailing@", "trailing@", ""},
+	}
+	for _, tc := range cases {
+		model, effort := splitModelEffortSuffix(cfg, tc.in)
+		if model != tc.wantModel || effort != tc.wantEffort {
+			t.Errorf("splitModelEffortSuffix(%q) = (%q, %q), want (%q, %q)", tc.in, model, effort, tc.wantModel, tc.wantEffort)
+		}
+	}
+}
+
+// A model ID containing '@' must route to the configured provider even when
+// the suffix happens to look like an effort level.
+func TestProxyLiteralAtModelIDNotStripped(t *testing.T) {
+	var gotModel string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gotModel, _ = body["model"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"c1","choices":[{"message":{"role":"assistant","content":"OK"}}]}`)
+	}))
+	defer upstream.Close()
+
+	dir := t.TempDir()
+	store, err := config.NewStore(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	cfg := store.Get()
+	cfg.Providers = []config.ProviderConfig{{
+		ID: "p1", Name: "P1", Enabled: true,
+		API: "openai-compatible", BaseURL: upstream.URL, AuthType: "bearer",
+		APIKey: config.NewSecret("sk-p1"),
+		Models: []config.ModelConfig{{ID: "vendor/model@high", Alias: "vendor-at-high", Enabled: true}},
+	}}
+	cfg.Routing.FallbackEnabled = false
+	if err := store.Save(cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	srv := New(store, telemetry.NewStore(filepath.Join(dir, "data")))
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/vendor/model@high:generateContent",
+		strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`))
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("literal @ model failed to route: %d %s", rec.Code, rec.Body.String())
+	}
+	if gotModel != "vendor/model@high" {
+		t.Fatalf("literal @ model ID was mangled, upstream saw %q", gotModel)
+	}
+}
+
+// The @effort picked in the catalog must survive a fallback to another
+// reasoning provider, while non-reasoning fallbacks stay untouched.
+func TestProxyExplicitEffortCarriedOntoFallbacks(t *testing.T) {
+	type call struct {
+		provider string
+		payload  map[string]any
+	}
+	var calls []call
+	failUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		calls = append(calls, call{provider: "primary", payload: body})
+		http.Error(w, `{"error":"overloaded"}`, http.StatusServiceUnavailable)
+	}))
+	defer failUpstream.Close()
+	okUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		calls = append(calls, call{provider: "fallback", payload: body})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"c2","choices":[{"message":{"role":"assistant","content":"OK"}}]}`)
+	}))
+	defer okUpstream.Close()
+	plainUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		calls = append(calls, call{provider: "plain", payload: body})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"c3","choices":[{"message":{"role":"assistant","content":"OK"}}]}`)
+	}))
+	defer plainUpstream.Close()
+
+	dir := t.TempDir()
+	store, err := config.NewStore(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	cfg := store.Get()
+	cfg.Providers = []config.ProviderConfig{
+		{
+			ID: "primary", Name: "Primary", Enabled: true,
+			API: "openai-compatible", BaseURL: failUpstream.URL, AuthType: "bearer",
+			APIKey: config.NewSecret("sk-1"),
+			Models: []config.ModelConfig{{ID: "m-primary", Alias: "m-primary", Enabled: true, Reasoning: true}},
+		},
+		{
+			ID: "fallback", Name: "Fallback", Enabled: true,
+			API: "openai-compatible", BaseURL: okUpstream.URL, AuthType: "bearer",
+			APIKey: config.NewSecret("sk-2"),
+			Models: []config.ModelConfig{{ID: "m-fallback", Alias: "m-fallback", Enabled: true, Reasoning: true}},
+		},
+		{
+			ID: "plain", Name: "Plain", Enabled: true,
+			API: "openai-compatible", BaseURL: plainUpstream.URL, AuthType: "bearer",
+			APIKey: config.NewSecret("sk-3"),
+			Models: []config.ModelConfig{{ID: "m-plain", Alias: "m-plain", Enabled: true}},
+		},
+	}
+	cfg.Routing.FallbackEnabled = true
+	cfg.Routing.FallbackOrder = []string{"fallback/m-fallback", "plain/m-plain"}
+	cfg.Routing.DefaultModel = "primary/m-primary"
+	cfg.Guardrails.MaxRetries = 0
+	if err := store.Save(cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	srv := New(store, telemetry.NewStore(filepath.Join(dir, "data")))
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/m-primary@low:generateContent",
+		strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`))
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected fallback success, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(calls) != 2 || calls[0].provider != "primary" || calls[1].provider != "fallback" {
+		t.Fatalf("unexpected call sequence: %+v", calls)
+	}
+	if calls[0].payload["reasoning_effort"] != "low" {
+		t.Fatalf("primary lost explicit effort: %v", calls[0].payload)
+	}
+	if calls[1].payload["reasoning_effort"] != "low" {
+		t.Fatalf("reasoning fallback lost explicit effort: %v", calls[1].payload)
+	}
+
+	// Now fail the reasoning fallback too: the plain (non-reasoning) fallback
+	// must NOT receive a reasoning_effort field.
+	calls = nil
+	okUpstream.Close()
+	okUpstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		calls = append(calls, call{provider: "fallback", payload: body})
+		http.Error(w, `{"error":"overloaded"}`, http.StatusServiceUnavailable)
+	}))
+	defer okUpstream.Close()
+	cfg = store.Get()
+	cfg.Providers[1].BaseURL = okUpstream.URL
+	if err := store.Save(cfg); err != nil {
+		t.Fatalf("Save updated fallback: %v", err)
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/v1beta/models/m-primary@low:generateContent",
+		strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`))
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected plain fallback success, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(calls) != 3 || calls[2].provider != "plain" {
+		t.Fatalf("unexpected call sequence: %+v", calls)
+	}
+	if _, has := calls[2].payload["reasoning_effort"]; has {
+		t.Fatalf("non-reasoning fallback must not get reasoning_effort: %v", calls[2].payload)
+	}
+}
+
+// Pool exhaustion / account cooldowns must not trip the chatgpt-oauth provider
+// breaker: the pool already handles cooldowns and reset-cooldown cannot clear
+// a breaker.
+func TestProxyPoolCooldownDoesNotTripBreaker(t *testing.T) {
+	issuer := newFakeSIWCIssuer(t)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"error":{"type":"usage_limit_reached","resets_in_seconds":1800}}`)
+	}))
+	defer backend.Close()
+
+	srv := newCodexPoolTestServer(t, issuer, backend.URL, auth.PoolConfig{})
+	limit := srv.store.Get().Guardrails.BreakerFailureLimit
+	for i := 0; i < limit+2; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gpt-test:generateContent", strings.NewReader(siwcTestBody))
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("request #%d: expected 429, got %d: %s", i, rec.Code, rec.Body.String())
+		}
+	}
+	h := srv.guard.Snapshot([]string{"chatgpt-sub"})[0]
+	if h.State != router.BreakerClosed || h.ConsecutiveFailures != 0 {
+		t.Fatalf("pool cooldown tripped provider breaker: %+v", h)
+	}
+}
+
+// Direct unit checks of the cooldown classification helper.
+func TestIsAccountPoolCooldown(t *testing.T) {
+	siwcTarget := router.ResolvedTarget{Provider: config.ProviderConfig{ID: "sub", AuthType: "chatgpt-oauth"}}
+	plainTarget := router.ResolvedTarget{Provider: config.ProviderConfig{ID: "oai", AuthType: "bearer"}}
+
+	pe := &auth.PoolExhaustedError{Total: 2, EarliestResetAt: time.Now().Add(time.Minute).UnixMilli()}
+	if !isAccountPoolCooldown(siwcTarget, pe) {
+		t.Fatal("PoolExhaustedError on chatgpt-oauth must be a pool cooldown")
+	}
+	af429 := &accountUpstreamFailure{Status: http.StatusTooManyRequests, Err: io.EOF}
+	if !isAccountPoolCooldown(siwcTarget, af429) {
+		t.Fatal("account 429 on chatgpt-oauth must be a pool cooldown")
+	}
+	af500 := &accountUpstreamFailure{Status: http.StatusInternalServerError, Err: io.EOF}
+	if isAccountPoolCooldown(siwcTarget, af500) {
+		t.Fatal("account 500 is a real failure, not a cooldown")
+	}
+	if isAccountPoolCooldown(plainTarget, pe) || isAccountPoolCooldown(plainTarget, af429) {
+		t.Fatal("non-chatgpt providers keep normal breaker semantics")
+	}
+}

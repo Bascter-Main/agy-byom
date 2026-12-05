@@ -227,3 +227,29 @@ func TestResponsesReplayCacheEligibility(t *testing.T) {
 		})
 	}
 }
+
+func TestStreamResponsesToGeminiEmptyOrCorruptFails(t *testing.T) {
+	cases := []struct {
+		name string
+		sse  string
+	}{
+		{name: "empty", sse: ""},
+		{name: "comments and done only", sse: ": keepalive\n\ndata: [DONE]\n\n"},
+		{name: "malformed only", sse: "data: {not json\n\ndata: [DONE]\n\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var chunks int
+			_, err := StreamResponsesToGemini(strings.NewReader(tc.sse), "openai/gpt-5.4", true, func(c *GeminiResponse) error {
+				chunks++
+				return nil
+			})
+			if err == nil {
+				t.Fatalf("expected error for stream without valid SSE events, got nil (chunks=%d)", chunks)
+			}
+			if chunks != 0 {
+				t.Fatalf("expected 0 chunks emitted, got %d", chunks)
+			}
+		})
+	}
+}

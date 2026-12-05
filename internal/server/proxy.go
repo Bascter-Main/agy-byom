@@ -44,13 +44,6 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Support explicit variant effort encoded as "<model>@<effort>" (e.g. "qwen4-max@high")
-	explicitEffort := ""
-	if at := strings.LastIndex(requestedModel, "@"); at > 0 && at < len(requestedModel)-1 {
-		explicitEffort = strings.ToLower(strings.TrimSpace(requestedModel[at+1:]))
-		requestedModel = strings.TrimSpace(requestedModel[:at])
-	}
-
 	// Read bounded body (32MB max for multimodal image/video uploads)
 	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
 	if err != nil {
@@ -59,6 +52,10 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cfg := s.store.Get()
+	// Support explicit variant effort encoded as "<model>@<effort>" (e.g.
+	// "qwen4-max@high"). A literal configured model ID containing '@' wins
+	// over suffix stripping so IDs like "foo@bar" stay routable.
+	requestedModel, explicitEffort := splitModelEffortSuffix(cfg, requestedModel)
 	if shouldPassthroughGemini(r, cfg, requestedModel) {
 		s.handleGeminiUpstreamPassthrough(w, r, rawBody)
 		return
@@ -96,9 +93,18 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 		writeGeminiError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
-	// Apply explicit @effort from model picker unless background-guard already lowered it
-	if explicitEffort != "" && plan.Primary.EffortOverride == "" {
-		plan.Primary.EffortOverride = explicitEffort
+	// Apply explicit @effort from model picker unless background-guard already
+	// lowered it; carry it onto reasoning fallbacks too so a failover keeps
+	// the effort the user picked in the catalog.
+	if explicitEffort != "" {
+		if plan.Primary.EffortOverride == "" {
+			plan.Primary.EffortOverride = explicitEffort
+		}
+		for i := range plan.Fallbacks {
+			if plan.Fallbacks[i].EffortOverride == "" && plan.Fallbacks[i].Model.Reasoning {
+				plan.Fallbacks[i].EffortOverride = explicitEffort
+			}
+		}
 	}
 
 	isStream := action == "streamGenerateContent"
@@ -170,7 +176,7 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 		lastStatus = statusCode
 
 		if r.Context().Err() == nil && (statusCode == 0 || statusCode >= 500 || statusCode == http.StatusTooManyRequests ||
-			(errors.Is(callErr, errStreamCommitted) && !errors.Is(callErr, context.Canceled))) {
+			(errors.Is(callErr, errStreamCommitted) && !errors.Is(callErr, context.Canceled))) && !isAccountPoolCooldown(target, callErr) {
 			s.guard.RecordFailure(target.Provider.ID, sanitizeTelemetryError(statusCode, safeErr))
 		} else {
 			// Neutral terminal outcomes (non-retryable 4xx, client cancellation):
@@ -220,6 +226,45 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 }
 
 var errStreamCommitted = errors.New("stream already committed to client")
+
+// isAccountPoolCooldown reports whether a ChatGPT account-pool failure is an
+// account cooldown (pool exhausted, or every account 429/usage-limited) rather
+// than a provider fault. The account pool already tracks per-account cooldown
+// timers; tripping the provider circuit breaker on top would keep rejecting
+// requests long after the accounts recover (and `chatgpt reset-cooldown`
+// cannot clear the breaker).
+func isAccountPoolCooldown(target router.ResolvedTarget, err error) bool {
+	if target.Provider.AuthType != "chatgpt-oauth" {
+		return false
+	}
+	var pe *auth.PoolExhaustedError
+	if errors.As(err, &pe) {
+		return true
+	}
+	var af *accountUpstreamFailure
+	return errors.As(err, &af) && af.Status == http.StatusTooManyRequests
+}
+
+// splitModelEffortSuffix separates "<model>@<effort>" picker variants from
+// literal model IDs. A configured literal ID containing '@' is never split;
+// otherwise the suffix is treated as an effort override only when it names a
+// known reasoning effort level.
+func splitModelEffortSuffix(cfg config.Config, requestedModel string) (model, effort string) {
+	model = strings.TrimSpace(requestedModel)
+	at := strings.LastIndex(model, "@")
+	if at <= 0 || at >= len(model)-1 {
+		return model, ""
+	}
+	if router.IsExplicitlyConfiguredModel(cfg, model) {
+		return model, ""
+	}
+	suffix := strings.ToLower(strings.TrimSpace(model[at+1:]))
+	switch suffix {
+	case "off", "minimal", "low", "medium", "high", "xhigh", "max":
+		return strings.TrimSpace(model[:at]), suffix
+	}
+	return model, ""
+}
 
 func (s *Server) executeAnthropicTarget(
 	ctx context.Context,
