@@ -127,7 +127,25 @@ func (s *Server) handleOverview(w http.ResponseWriter, _ *http.Request) {
 		"chatgptAccounts": chatgptAccounts,
 		"chatgptPool":     chatgptPool,
 		"summary":         s.telemetry.Summary(60),
+		"update":          s.updateInfo(),
 	})
+}
+
+// updateInfo returns the cached update information without any network I/O.
+func (s *Server) updateInfo() version.UpdateInfo {
+	if s.updateChecker == nil {
+		return version.UpdateInfo{CurrentVersion: version.Version}
+	}
+	return s.updateChecker.Cached()
+}
+
+// handleUpdateCheck triggers an on-demand update check and returns the result.
+// The request never blocks the gateway for long: the checker has its own
+// timeout and fails open when GitHub is unreachable.
+func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	writeJSON(w, http.StatusOK, s.CheckForUpdate(ctx))
 }
 
 func (s *Server) handleGetConfig(w http.ResponseWriter, _ *http.Request) {

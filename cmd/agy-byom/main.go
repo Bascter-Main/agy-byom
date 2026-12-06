@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -64,6 +65,8 @@ func main() {
 		err = cmdSyncAntigravity(args)
 	case "status":
 		err = cmdStatus(args)
+	case "check-update":
+		err = cmdCheckUpdate(args)
 	case "doctor":
 		err = cmdDoctor(args)
 	case "install":
@@ -108,6 +111,7 @@ Usage:
   agy-byom agy [--model <alias>] [agy args...]       Launch an isolated agy CLI session routed via agy-byom
   agy-byom sync-antigravity [--remove] [--unlock-orchestrator]  Sync models; optionally enable BYOM Orchestrator mode
   agy-byom status [--json]                                      Show live gateway status & metrics (JSON)
+  agy-byom check-update [--json]                                Check GitHub Releases for a newer version (no gateway needed)
   agy-byom doctor [--json]                                      Verify vault security, plugin version, Antigravity sync & live upstreams
   agy-byom install [--sync] [--unlock-orchestrator]             Install background service, refresh the Studio plugin & optionally enable Orchestrator mode
   agy-byom install-plugin [--source ./plugin]        Install BYOM Studio plugin (Sidecar UI, MCP, Rules, Skill)
@@ -157,20 +161,33 @@ func cmdServe(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	return serveUntilSignalled(ctx, httpServerFor(srv, cfg, addr, tlsCfg), dualLn, tel, addr, store.Path())
+	// Bind the background update refresher to the signal context so the
+	// goroutine (and its ticker) stops cleanly on shutdown. The gateway
+	// auto-starts the refresher in New(); this call rebinds it to ctx.
+	srv.StartUpdateChecker(ctx)
+
+	return serveUntilSignalled(ctx, httpServerFor(srv, addr, tlsCfg), dualLn, tel, addr, store.Path())
 }
 
 // flushTelemetry is the shutdown flush seam: tests replace it to observe that
 // cmdServe waits for the flush before returning.
 var flushTelemetry = func(tel *telemetry.Store) { tel.Flush() }
 
-func httpServerFor(srv *server.Server, cfg config.Config, addr string, tlsCfg *tls.Config) *http.Server {
+// httpServerFor builds the gateway HTTP server.
+//
+// ReadHeaderTimeout bounds how long a client may take to send its headers
+// (slowloris protection). ReadTimeout is deliberately 0: a whole-request
+// read deadline would cut off large or slow uploads (audio/video bodies)
+// that are proxied to the upstream provider, and the header timeout above
+// already bounds the phase where an attacker can hold a connection open
+// without sending anything.
+func httpServerFor(srv *server.Server, addr string, tlsCfg *tls.Config) *http.Server {
 	return &http.Server{
 		Addr:              addr,
 		Handler:           srv.Handler(),
 		TLSConfig:         tlsCfg,
 		ReadHeaderTimeout: 15 * time.Second,
-		ReadTimeout:       time.Duration(max(30, cfg.Server.ReadTimeoutSec)) * time.Second,
+		ReadTimeout:       0,
 		// WriteTimeout=0 so long SSE streams (/api/v1/events & :streamGenerateContent) are never cut off.
 		WriteTimeout: 0,
 		IdleTimeout:  120 * time.Second,
@@ -325,9 +342,115 @@ func cmdStatus(args []string) error {
 		"inFlight":    ov["inFlight"],
 		"health":      ov["health"],
 		"antigravity": ov["antigravity"],
+		"update":      ov["update"],
 	}, "", "  ")
 	fmt.Println(string(pretty))
+	if !*jsonOut {
+		// Human mode keeps stdout machine-readable (the JSON payload above),
+		// so the advisory notice goes to stderr.
+		if notice := updateNotice(ov["update"]); notice != "" {
+			fmt.Fprintln(os.Stderr, notice)
+		}
+	}
 	return nil
+}
+
+// updateNotice renders a one-line advisory for the `update` object carried by
+// the gateway overview payload. It returns "" when there is nothing to say
+// (no update object, or no newer release).
+func updateNotice(raw any) string {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return ""
+	}
+	if available, _ := m["updateAvailable"].(bool); !available {
+		return ""
+	}
+	latest, _ := m["latestVersion"].(string)
+	if strings.TrimSpace(latest) == "" {
+		return ""
+	}
+	current, _ := m["currentVersion"].(string)
+	releaseURL, _ := m["releaseUrl"].(string)
+	notice := fmt.Sprintf("Update available: v%s → v%s", current, latest)
+	if releaseURL != "" {
+		notice += " (" + releaseURL + ")"
+	}
+	return notice
+}
+
+// updateCheckAPIURL is the release-API endpoint used by `agy-byom
+// check-update`. It is empty by default, meaning "use the public GitHub
+// releases API"; tests point it at a local httptest server so the CLI test
+// suite never reaches the network.
+var updateCheckAPIURL = ""
+
+// cmdCheckUpdate forces an on-demand release check. It is deliberately
+// standalone: it needs neither a running gateway nor the config vault, so it
+// works as a pre-install escape hatch.
+func cmdCheckUpdate(args []string) error {
+	fs := flag.NewFlagSet("check-update", flag.ContinueOnError)
+	// The flag package writes its own usage dump; we render the help text
+	// ourselves so it always lands on stdout in the same shape as the other
+	// subcommands.
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
+	// --config is accepted for parity with status/doctor; the check does not
+	// read the vault.
+	_ = fs.String("config", "", "Path to config.json vault (accepted for parity; unused)")
+	jsonOut := fs.Bool("json", false, "Emit machine-readable JSON")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			printCheckUpdateUsage()
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 && fs.Arg(0) == "help" {
+		printCheckUpdateUsage()
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	info := version.CheckLatest(ctx, nil, updateCheckAPIURL, version.Version)
+	if info.Error != "" {
+		if *jsonOut {
+			printCLIErrorJSON(info.Error)
+			return errSilent
+		}
+		return fmt.Errorf("%s", info.Error)
+	}
+	if *jsonOut {
+		b, _ := json.MarshalIndent(info, "", "  ")
+		fmt.Println(string(b))
+		return nil
+	}
+	if info.UpdateAvailable {
+		fmt.Printf("Update available: v%s → v%s", info.CurrentVersion, info.LatestVersion)
+		if info.ReleaseURL != "" {
+			fmt.Printf(" (%s)", info.ReleaseURL)
+		}
+		fmt.Println()
+		return nil
+	}
+	fmt.Printf("agy-byom v%s — up to date (latest release v%s)\n", info.CurrentVersion, info.LatestVersion)
+	return nil
+}
+
+func printCheckUpdateUsage() {
+	fmt.Print(`Usage: agy-byom check-update [--json] [--config path]
+
+  Check GitHub Releases for a newer agy-byom version. The check is
+  standalone: it needs no running gateway and no config vault.
+
+Flags:
+  --json            Emit machine-readable JSON
+  --config path     Accepted for parity with the other subcommands (unused)
+
+Environment:
+  AGY_BYOM_NO_UPDATE_CHECK=1   Disable every update check
+`)
 }
 
 func cmdDoctor(args []string) error {
@@ -349,6 +472,16 @@ func cmdDoctor(args []string) error {
 
 	siwc := auth.NewSIWCManager(auth.DefaultChatGPTAccountsPath(filepath.Dir(store.Path())), nil)
 	chatgptAccounts, _ := siwc.List()
+
+	// Read-only macOS health probes. They are informational only: they never
+	// change the doctor exit status and never touch launchd/Keychain state.
+	// The LaunchAgent probe is macOS-only (the JSON key is null elsewhere).
+	var launchd *antigravity.LaunchAgentStatus
+	if runtime.GOOS == "darwin" {
+		la := antigravity.GetLaunchAgentStatus()
+		launchd = &la
+	}
+	trust := antigravity.InspectTrustStoreGap(doctorTrustStoreBundlePath(store.Path()))
 
 	client := &http.Client{Timeout: 3 * time.Second}
 	gatewayOnline := false
@@ -372,6 +505,11 @@ func cmdDoctor(args []string) error {
 		}
 	}
 
+	// The live gateway caches the release check; surface it so a pending
+	// update is visible in doctor too. A missing or unreachable gateway is
+	// never fatal here.
+	gatewayUpdate, hasGatewayUpdate := doctorGatewayUpdate(base, gatewayOnline)
+
 	critical := valErr != nil || !gatewayOnline || probeFailures > 0
 
 	if *jsonOut {
@@ -384,11 +522,16 @@ func cmdDoctor(args []string) error {
 			"antigravity":     st,
 			"plugin":          plugin,
 			"chatgptAccounts": chatgptAccounts,
+			"trustStore":      trust,
+			"launchd":         launchd,
 			"gatewayOnline":   gatewayOnline,
 			"endpoint":        base,
 			"probes":          probes,
 			"warnings":        dangling,
 			"ok":              !critical,
+		}
+		if hasGatewayUpdate {
+			out["update"] = gatewayUpdate
 		}
 		if valErr != nil {
 			out["validationError"] = valErr.Error()
@@ -412,6 +555,9 @@ func cmdDoctor(args []string) error {
 	for _, w := range dangling {
 		fmt.Printf("  ! %s\n", w)
 	}
+	for _, line := range launchAgentLines(launchd) {
+		fmt.Println(line)
+	}
 	fmt.Printf("[Antigravity Plugin] %s\n", plugin.Summary())
 	fmt.Printf("[ChatGPT OAuth]    %d account(s) saved\n", len(chatgptAccounts))
 	fmt.Printf("[Antigravity App]  %s (inSync=%v, synced=%d, pending=%d)\n", st.SettingsPath, st.InSync, len(st.SyncedKeys), len(st.PendingKeys))
@@ -424,6 +570,9 @@ func cmdDoctor(args []string) error {
 	} else {
 		fmt.Println("[Antigravity IDE]  - Not detected (App 2.0 / CLI integration only)")
 	}
+	for _, line := range trustStoreLines(trust) {
+		fmt.Println(line)
+	}
 
 	if gatewayOnline {
 		fmt.Printf("[Gateway]          ✓ Running at %s (UI: BYOM Studio plugin)\n", base)
@@ -434,6 +583,11 @@ func cmdDoctor(args []string) error {
 				fmt.Printf("  ✗ Probe %v/%v FAILED: %v\n", res["providerId"], res["modelId"], res["error"])
 			}
 		}
+		if hasGatewayUpdate {
+			if notice := updateNotice(gatewayUpdate); notice != "" {
+				fmt.Printf("[Update]           %s\n", notice)
+			}
+		}
 	} else {
 		fmt.Printf("[Gateway]          ✗ Offline at %s (start with `agy-byom serve` or `agy-byom install`)\n", base)
 	}
@@ -441,6 +595,144 @@ func cmdDoctor(args []string) error {
 		return errSilent
 	}
 	return nil
+}
+
+// doctorTrustStoreBundlePath returns the SSL_CERT_FILE bundle the gateway
+// actually uses for the given vault path. It mirrors cmdServe, which loads the
+// dual TLS config from filepath.Dir(store.Path()): the vault's own directory
+// always wins, so `serve --config /custom/config.json` is inspected against
+// /custom and never against AGY_BYOM_CONFIG_DIR.
+func doctorTrustStoreBundlePath(vaultPath string) string {
+	return filepath.Join(antigravity.DefaultCertsDir(filepath.Dir(vaultPath)), "ca-bundle.pem")
+}
+
+// doctorGatewayUpdate reads the update block the running gateway already
+// cached. It is best-effort: an offline gateway or an unreadable answer
+// simply means "no update information", never a doctor failure.
+func doctorGatewayUpdate(base string, gatewayOnline bool) (map[string]any, bool) {
+	if !gatewayOnline {
+		return nil, false
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(base + "/api/v1/overview")
+	if err != nil {
+		return nil, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, false
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var ov map[string]any
+	if json.Unmarshal(body, &ov) != nil {
+		return nil, false
+	}
+	upd, ok := ov["update"].(map[string]any)
+	if !ok || len(upd) == 0 {
+		return nil, false
+	}
+	return upd, true
+}
+
+// launchAgentLines renders the read-only LaunchAgent health lines for
+// `doctor`. It is a pure function so every branch (including the macOS-only
+// ones) can be unit-tested on any platform.
+//
+// Two rules the plain "if !PlistExists" chain got wrong:
+//   - A job that is STILL LOADED is reported as such even when its plist file
+//     is gone: printing "Not installed" would hide a live gateway.
+//   - `lastExit` is only printed when the job actually exited; launchctl
+//     prints "last exit code = (never exited)" for a job that never ran to
+//     completion, which must not be reported as exit code 0.
+func launchAgentLines(st *antigravity.LaunchAgentStatus) []string {
+	if st == nil {
+		return nil
+	}
+	var lines []string
+	switch {
+	case st.Loaded && !st.PlistExists:
+		lines = append(lines, fmt.Sprintf("[LaunchAgent]      ! Job is STILL loaded (%s) but its plist file is missing: %s", launchAgentState(st), st.PlistPath))
+		lines = append(lines, "  ! The job will not be restored after logout/reboot until the plist exists again (run `agy-byom install`)")
+	case !st.PlistExists:
+		lines = append(lines, "[LaunchAgent]      - Not installed (gateway will not survive logout/reboot; run `agy-byom install`)")
+	case !st.Loaded:
+		detail := st.PrintError
+		if detail == "" {
+			detail = "not loaded"
+		}
+		lines = append(lines, fmt.Sprintf("[LaunchAgent]      ✗ Plist at %s but job not loaded (%s)", st.PlistPath, detail))
+	default:
+		lines = append(lines, fmt.Sprintf("[LaunchAgent]      ✓ %s", launchAgentState(st)))
+	}
+	if st.PlistExists && !st.PlistValid && st.PlistError != "" {
+		if reason, skipped := plistLintSkipReason(st.PlistError); skipped {
+			// The plist was never linted (no plutil): that is a note, not a
+			// lint failure.
+			lines = append(lines, fmt.Sprintf("  · Plist lint skipped: %s", reason))
+		} else {
+			lines = append(lines, fmt.Sprintf("  ! Plist failed lint: %s", st.PlistError))
+		}
+	}
+	if st.LogPath != "" {
+		lines = append(lines, fmt.Sprintf("  Log: %s (%d bytes, no rotation)", st.LogPath, st.LogSizeBytes))
+	}
+	return lines
+}
+
+// launchAgentState summarises the loaded job: state, pid, run count and —
+// only when the job really exited — the last exit code.
+func launchAgentState(st *antigravity.LaunchAgentStatus) string {
+	state := st.State
+	if state == "" {
+		state = "loaded"
+	}
+	out := fmt.Sprintf("%s (pid=%d, runs=%d", state, st.PID, st.Runs)
+	if st.HasLastExit {
+		out += fmt.Sprintf(", lastExit=%d", st.LastExitCode)
+	}
+	out += fmt.Sprintf(", keepAlive=%v)", st.KeepAlive)
+	return out
+}
+
+// plistLintSkipReason reports whether the plist lint was skipped because the
+// linter is unavailable (instead of the plist actually being invalid) and
+// returns the reason to show. A skipped lint is a note; only a real lint
+// failure is an error.
+func plistLintSkipReason(plistError string) (string, bool) {
+	lower := strings.ToLower(plistError)
+	if !strings.Contains(lower, "lint skipped") && !strings.Contains(lower, "plutil not available") {
+		return "", false
+	}
+	reason := strings.TrimSpace(plistError)
+	if i := strings.Index(strings.ToLower(reason), "lint skipped"); i >= 0 {
+		reason = strings.TrimSpace(reason[:i])
+	}
+	reason = strings.TrimRight(reason, ";,:- ")
+	if reason == "" {
+		reason = "the linter (plutil) is unavailable"
+	}
+	return reason, true
+}
+
+// trustStoreLines renders the read-only Keychain-vs-bundle comparison. The
+// probe is macOS-only; on other platforms nothing is printed.
+func trustStoreLines(trust antigravity.TrustStoreStatus) []string {
+	if !trust.Checked {
+		return nil
+	}
+	var lines []string
+	if trust.Available {
+		lines = append(lines, fmt.Sprintf("[Trust Store]      bundle=%d certs, keychain=%d certs, keychain-only CAs=%d", trust.BundleCerts, trust.KeychainCerts, trust.MissingSubjects))
+		for _, s := range trust.MissingSample {
+			lines = append(lines, fmt.Sprintf("  ! Keychain-only CA not in SSL_CERT_FILE bundle: %s", s))
+		}
+	} else {
+		lines = append(lines, "[Trust Store]      - Not compared (no macOS Keychain data available)")
+	}
+	if trust.Note != "" {
+		lines = append(lines, fmt.Sprintf("  ! %s", trust.Note))
+	}
+	return lines
 }
 
 // probeProviderModel asks the running gateway to probe one model and always

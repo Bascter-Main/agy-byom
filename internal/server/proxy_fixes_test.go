@@ -264,3 +264,53 @@ func TestIsAccountPoolCooldown(t *testing.T) {
 		t.Fatal("non-chatgpt providers keep normal breaker semantics")
 	}
 }
+
+// A local guardrail rejection must be distinguishable from an upstream quota
+// 429: it carries a Retry-After hint and an explicit "[agy-byom local
+// guardrail]" prefix in the error message.
+func TestProxyLocalGuardrail429IsTagged(t *testing.T) {
+	dir := t.TempDir()
+	store, err := config.NewStore(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	cfg := store.Get()
+	cfg.Guardrails.MaxRequestsPerMinute = 1
+	cfg.Guardrails.MaxConcurrent = 1
+	if err := store.Save(cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	srv := New(store, telemetry.NewStore(filepath.Join(dir, "data")))
+	srv.guard.UpdateConfig(cfg.Guardrails)
+
+	body := `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`
+	// The first request consumes the single request-per-minute slot.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/m1:generateContent", strings.NewReader(body))
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code == http.StatusTooManyRequests {
+		t.Fatalf("first request should not be rate limited: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// The second request trips the local guardrail.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/v1beta/models/m1:generateContent", strings.NewReader(body))
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 from the local guardrail, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Retry-After"); got != "5" {
+		t.Fatalf("expected Retry-After 5, got %q", got)
+	}
+	var payload struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode error payload: %v: %s", err, rec.Body.String())
+	}
+	if !strings.HasPrefix(payload.Error.Message, "[agy-byom local guardrail] ") {
+		t.Fatalf("expected the local guardrail prefix, got %q", payload.Error.Message)
+	}
+}

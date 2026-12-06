@@ -154,3 +154,99 @@ func TestHandleMCPToolGatewayUnreachable(t *testing.T) {
 		t.Fatalf("expected reachable error hint, got isErr=%v out=%q", isErr, out)
 	}
 }
+
+func TestHandleMCPToolStatusIncludesPendingUpdate(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/overview" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"uptimeSec": 120,
+			"inFlight":  0,
+			"health":    []any{map[string]any{"providerId": "demo", "state": "closed"}},
+			"models":    []any{map[string]any{"ref": "demo/m1", "enabled": true}},
+			"update": map[string]any{
+				"currentVersion":  "1.4.1",
+				"latestVersion":   "1.5.0",
+				"updateAvailable": true,
+				"releaseUrl":      "https://example.test/releases/v1.5.0",
+				"checkedAt":       "2026-12-07T00:00:00Z",
+			},
+		})
+	}))
+	defer srv.Close()
+
+	out, isErr := handleMCPTool(srv.Client(), srv.URL, "byom_status")
+	if isErr {
+		t.Fatalf("unexpected error: %s", out)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("unmarshal byom_status: %v\n%s", err, out)
+	}
+	upd, ok := got["update"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected an update summary in byom_status, got: %v", got)
+	}
+	if upd["updateAvailable"] != true {
+		t.Fatalf("expected update.updateAvailable=true, got: %v", upd)
+	}
+	if upd["currentVersion"] != "1.4.1" || upd["latestVersion"] != "1.5.0" {
+		t.Fatalf("unexpected update versions: %v", upd)
+	}
+	if upd["releaseUrl"] != "https://example.test/releases/v1.5.0" {
+		t.Fatalf("unexpected update release URL: %v", upd)
+	}
+	if _, has := upd["checkedAt"]; has {
+		t.Fatalf("byom_status should omit the checkedAt timestamp: %v", upd)
+	}
+}
+
+func TestHandleMCPToolStatusOmitsUpdateWhenUpToDate(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"uptimeSec": 120,
+			"inFlight":  0,
+			"health":    []any{map[string]any{"providerId": "demo", "state": "closed"}},
+			"models":    []any{map[string]any{"ref": "demo/m1", "enabled": true}},
+			"update": map[string]any{
+				"currentVersion":  "1.4.1",
+				"latestVersion":   "1.4.1",
+				"updateAvailable": false,
+			},
+		})
+	}))
+	defer srv.Close()
+
+	out, isErr := handleMCPTool(srv.Client(), srv.URL, "byom_status")
+	if isErr {
+		t.Fatalf("unexpected error: %s", out)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("unmarshal byom_status: %v\n%s", err, out)
+	}
+	if _, has := got["update"]; has {
+		t.Fatalf("byom_status should stay lean when no update is available: %v", got)
+	}
+}
+
+func TestCompactUpdateStatusIgnoresMalformedInput(t *testing.T) {
+	if got := compactUpdateStatus(nil); got != nil {
+		t.Fatalf("expected nil for nil input, got %v", got)
+	}
+	if got := compactUpdateStatus("not-an-object"); got != nil {
+		t.Fatalf("expected nil for a non-object input, got %v", got)
+	}
+	if got := compactUpdateStatus(map[string]any{"updateAvailable": "yes"}); got != nil {
+		t.Fatalf("expected nil for a non-boolean updateAvailable, got %v", got)
+	}
+	got := compactUpdateStatus(map[string]any{"updateAvailable": true})
+	if got == nil || got["updateAvailable"] != true {
+		t.Fatalf("expected an update summary, got %v", got)
+	}
+	if _, has := got["currentVersion"]; has {
+		t.Fatalf("empty fields must be omitted: %v", got)
+	}
+}

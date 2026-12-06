@@ -153,6 +153,9 @@ func handleMCPTool(client *http.Client, baseURL, name string) (string, bool) {
 		if agy := compactAntigravityStatus(parsed["antigravity"]); agy != nil {
 			compact["antigravity"] = agy
 		}
+		if upd := compactUpdateStatus(parsed["update"]); upd != nil {
+			compact["update"] = upd
+		}
 		b, _ := json.MarshalIndent(compact, "", "  ")
 		return string(b), false
 	case "byom_stats":
@@ -218,6 +221,27 @@ func compactAntigravityStatus(raw any) map[string]any {
 			ideSummary["note"] = note
 		}
 		out["ide"] = ideSummary
+	}
+	return out
+}
+
+// compactUpdateStatus surfaces a pending agy-byom upgrade so the Antigravity
+// agent can proactively notify the user. It returns nil when no update is
+// available so the payload stays lean for up-to-date installations.
+func compactUpdateStatus(raw any) map[string]any {
+	upd, ok := raw.(map[string]any)
+	if !ok || upd == nil {
+		return nil
+	}
+	available, _ := upd["updateAvailable"].(bool)
+	if !available {
+		return nil
+	}
+	out := map[string]any{"updateAvailable": true}
+	for _, key := range []string{"currentVersion", "latestVersion", "releaseUrl"} {
+		if v, _ := upd[key].(string); v != "" {
+			out[key] = v
+		}
 	}
 	return out
 }
