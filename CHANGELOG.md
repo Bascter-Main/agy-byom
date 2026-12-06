@@ -6,6 +6,24 @@ All notable changes to **agy-byom** are documented here. Format follows
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-07
+
+### Added
+- **Antigravity IDE 2.9+ hub routed through the gateway** (PR #9). The new
+  unified hub settings are synced to the gateway and reported by
+  `sync-antigravity`.
+- **`POST /api/v1/reload`** lets the CLI tell a running daemon to reload its
+  config; `add-provider`, `detect-local --add` and `chatgpt models --add`
+  notify the gateway automatically (offline is a no-op).
+- **`make check` gate** (format, plugin-dist sync, vet, node/bash syntax)
+  enforced locally and in CI.
+
+### Changed
+- **Leaner MCP tools.** `byom_status`/`byom_stats`/`byom_routes` payloads
+  trimmed to what the model needs.
+- **BYOM Studio polish**: request timeouts, Kiro model-ID handling, and
+  model selections preserved across provider test/discovery refreshes.
+
 ### Security
 - **Browser request guard on every credential-spending route.** The
   wire-proxy routes (`/v1beta/`, `/v1/`, `/models`) and the CloudCode /
@@ -56,6 +74,31 @@ All notable changes to **agy-byom** are documented here. Format follows
   the breaker never tripped and no fallback ran. It now fails like the
   OpenAI-compatible path, and because the stream response is only committed
   once the first chunk arrives, the request falls back to the next provider.
+- **Empty Anthropic SSE streams fail the same way.** A stream with zero
+  valid events is an error instead of a fake `STOP`, matching the
+  OpenAI-compatible paths.
+- **Anthropic `video/*` inline data no longer breaks Gemini upstreams.**
+  Video parts sent through the Anthropic-to-Gemini translation degrade to a
+  text note instead of an unsupported part.
+- **Model IDs containing a literal `@` are matched before effort parsing**,
+  an explicit effort suffix survives fallback to another provider, and
+  ChatGPT OAuth pool-cooldown `429`s no longer trip the account's circuit
+  breaker.
+- **Duplicate BYOM catalog IDs are disambiguated** as `provider/id` (with a
+  warning), provider/model refs win over bare-ID collisions, and exhausting
+  the 32-slot placeholder cap warns once instead of silently dropping models.
+- **CLI UX**: `status --json`, `test-tools --json` (JSON error object and
+  exit 1 on failure/offline), `chatgpt --help` and flags after positional
+  args, `agy --help` without a running gateway, `doctor` reports plugin
+  version and dangling routing refs and exits non-zero on failure, and
+  `serve` waits for the telemetry flush on shutdown. `install` refreshes an
+  already-installed plugin.
+- **Headless ChatGPT sign-in works** when no browser can be opened (the URL
+  is surfaced and sign-in continues), and Kiro sign-in gained usage support
+  for kiro-cli/IDE credentials plus callback hardening (loopback-only,
+  `ReadHeaderTimeout`, no-store, race-free cancel/expire).
+- **IPv6 loopback listen (`::1`) works** via `net.JoinHostPort`, and the
+  Fish shell env hook is fixed.
 
 ## [1.4.0] - 2026-12-04
 
