@@ -6,6 +6,27 @@ All notable changes to **agy-byom** are documented here. Format follows
 
 ## [Unreleased]
 
+## [1.4.3] - 2026-12-07
+
+### Added
+- **Self-reported build origin metadata.** `agy-byom doctor` and
+  `doctor --json` now include a `build` block with `origin` (`release` vs
+  `source`), `os`, `arch`, `vcsRevision`, and `vcsModified`. GitHub Release
+  binaries are stamped with `BUILD_ORIGIN=release` at build time; locally
+  built binaries report `source` with the VCS revision and dirty-tree state,
+  so bug reports can distinguish published releases from self-built copies.
+
+### Changed
+- **Upgraded agent bug-reporting playbook** (`plugin/skills/agy-byom/SKILL.md`),
+  the GitHub bug report template, and the READMEs. The playbook now filters
+  out non-plugin issues (API quota/billing, bad API keys, upstream outages,
+  offline network), investigates release vs self-built install origin plus
+  redacted `git diff` reason analysis for local modifications, asks the user
+  for details and explicit approval before sending anything, files issues via
+  `gh issue create` when available, and otherwise packages a structured email
+  to `minhdevtry+bug@gmail.com` (naming the repo `agy-byom`) so non-developer
+  and no-git users can still report bugs.
+
 ## [1.4.2] - 2026-12-07
 
 ### Added
