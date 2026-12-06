@@ -146,11 +146,12 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 		var callErr error
 		var accountID string
 		approxIn := sig.ApproxInputTokens
+		var sentEffort string
 		switch target.Provider.API {
 		case "openai-compatible":
 			statusCode, ttftMs, usage, callErr = s.executeOpenAITarget(r.Context(), w, cfg, &gReq, target, isStream, wantSSE, approxIn)
 		case "openai-responses":
-			statusCode, ttftMs, usage, accountID, callErr = s.executeResponsesTarget(r.Context(), w, cfg, &gReq, target, isStream, wantSSE, approxIn)
+			statusCode, ttftMs, usage, accountID, sentEffort, callErr = s.executeResponsesTarget(r.Context(), w, cfg, &gReq, target, isStream, wantSSE, approxIn)
 		case "kiro":
 			statusCode, ttftMs, usage, callErr = s.executeKiroTarget(r.Context(), w, &gReq, target, isStream, wantSSE, approxIn)
 		default:
@@ -164,6 +165,9 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 		if callErr == nil {
 			s.guard.RecordSuccess(target.Provider.ID)
 			effort := resolveLoggedEffort(&gReq, target)
+			if target.Provider.API == "openai-responses" {
+				effort = sentEffort
+			}
 			s.telemetry.Record(telemetry.RequestEvent{
 				ID:                reqID,
 				Timestamp:         time.Now().UTC(),
@@ -272,20 +276,55 @@ func isAccountPoolCooldown(target router.ResolvedTarget, err error) bool {
 // otherwise the suffix is treated as an effort override only when it names a
 // known reasoning effort level.
 func splitModelEffortSuffix(cfg config.Config, requestedModel string) (model, effort string) {
+	return splitModelEffortSuffixWithIndex(router.NewModelIndex(cfg), requestedModel)
+}
+
+func splitModelEffortSuffixWithIndex(index *router.ModelIndex, requestedModel string) (model, effort string) {
 	model = strings.TrimSpace(requestedModel)
 	at := strings.LastIndex(model, "@")
 	if at <= 0 || at >= len(model)-1 {
 		return model, ""
 	}
-	if router.IsExplicitlyConfiguredModel(cfg, model) {
+	if _, ok := index.ResolveExplicit(model); ok {
 		return model, ""
 	}
 	suffix := strings.ToLower(strings.TrimSpace(model[at+1:]))
 	switch suffix {
-	case "off", "minimal", "low", "medium", "high", "xhigh", "max":
-		return strings.TrimSpace(model[:at]), suffix
+	case "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
+		head := strings.TrimSpace(model[:at])
+		if target, ok := splitBYOMEffortMarker(head); ok {
+			_, headConfigured := index.ResolveExplicit(head)
+			_, targetConfigured := index.ResolveExplicit(target)
+			if !headConfigured && targetConfigured {
+				return target, suffix
+			}
+		}
+		return head, suffix
 	}
 	return model, ""
+}
+
+// splitBYOMEffortMarker recognizes only the private marker syntax emitted for
+// collision-safe catalog URLs. Literal configured IDs continue to win first.
+func splitBYOMEffortMarker(head string) (string, bool) {
+	const marker = "@~byom"
+	at := strings.LastIndex(head, marker)
+	if at < 0 {
+		return "", false
+	}
+	tail := head[at+len(marker):]
+	if tail == "" {
+		return head[:at], true
+	}
+	if len(tail) < 2 || tail[0] != '-' {
+		return "", false
+	}
+	for i := 1; i < len(tail); i++ {
+		if tail[i] < '0' || tail[i] > '9' {
+			return "", false
+		}
+	}
+	return head[:at], true
 }
 
 func (s *Server) executeAnthropicTarget(
@@ -683,6 +722,15 @@ func derivePromptCacheKey(providerID, modelID string) string {
 	return "agy-byom-" + hex.EncodeToString(sum[:8])
 }
 
+func shouldClampResponsesEffort(reason string) bool {
+	switch reason {
+	case "fallback", "breaker-failover", "background-guard", "multimodal-reroute", "default":
+		return true
+	default:
+		return strings.HasPrefix(reason, "tier:")
+	}
+}
+
 func (s *Server) executeResponsesTarget(
 	ctx context.Context,
 	w http.ResponseWriter,
@@ -692,14 +740,14 @@ func (s *Server) executeResponsesTarget(
 	isStream bool,
 	wantSSE bool,
 	approxTokens ...int,
-) (int, int64, protocol.UsageSnapshot, string, error) {
+) (int, int64, protocol.UsageSnapshot, string, string, error) {
 	var approxInputTokens int
 	if len(approxTokens) > 0 {
 		approxInputTokens = approxTokens[0]
 	}
 	if target.Provider.AuthType != "chatgpt-oauth" {
-		status, ttft, usage, err := s.executeResponsesOnce(ctx, w, cfg, gReq, target, isStream, wantSSE, auth.TokenInfo{}, false, approxInputTokens)
-		return status, ttft, usage, "", err
+		status, ttft, usage, sentEffort, err := s.executeResponsesOnce(ctx, w, cfg, gReq, target, isStream, wantSSE, auth.TokenInfo{}, false, approxInputTokens)
+		return status, ttft, usage, "", sentEffort, err
 	}
 
 	// ChatGPT subscription: rotate across the account pool. Per-account
@@ -714,26 +762,26 @@ func (s *Server) executeResponsesTarget(
 			var pe *auth.PoolExhaustedError
 			if errors.As(terr, &pe) && (lastStatus == http.StatusTooManyRequests || len(excludeIDs) == 0) {
 				// All accounts cooling down: surface 429 + earliest reset.
-				return http.StatusTooManyRequests, 0, protocol.UsageSnapshot{}, "", pe
+				return http.StatusTooManyRequests, 0, protocol.UsageSnapshot{}, "", "", pe
 			}
 			if len(excludeIDs) > 0 && lastErr != nil {
 				// Every candidate failed this request: surface the last real
 				// upstream error (keeps single-account 401 semantics).
-				return lastStatus, 0, protocol.UsageSnapshot{}, "", lastErr
+				return lastStatus, 0, protocol.UsageSnapshot{}, "", "", lastErr
 			}
 			if errors.As(terr, &pe) {
-				return http.StatusTooManyRequests, 0, protocol.UsageSnapshot{}, "", pe
+				return http.StatusTooManyRequests, 0, protocol.UsageSnapshot{}, "", "", pe
 			}
-			return http.StatusUnauthorized, 0, protocol.UsageSnapshot{}, "", terr
+			return http.StatusUnauthorized, 0, protocol.UsageSnapshot{}, "", "", terr
 		}
-		status, ttft, usage, err := s.executeResponsesOnce(ctx, w, cfg, gReq, target, isStream, wantSSE, ti, true, approxInputTokens)
+		status, ttft, usage, sentEffort, err := s.executeResponsesOnce(ctx, w, cfg, gReq, target, isStream, wantSSE, ti, true, approxInputTokens)
 		if err == nil {
 			s.siwc.MarkAccountSuccess(ti.Account.ID, target.Model.ID)
-			return status, ttft, usage, ti.Account.ID, nil
+			return status, ttft, usage, ti.Account.ID, sentEffort, nil
 		}
 		if errors.Is(err, errStreamCommitted) || ctx.Err() != nil {
 			// Headers already sent (or client gone): no failover possible.
-			return status, ttft, usage, ti.Account.ID, err
+			return status, ttft, usage, ti.Account.ID, sentEffort, err
 		}
 		lastStatus, lastErr = status, err
 		var af *accountUpstreamFailure
@@ -742,11 +790,11 @@ func (s *Server) executeResponsesTarget(
 			if !shouldFailover {
 				// Request-scoped error (bad payload): identical on every
 				// account — do not penalize or rotate.
-				return status, ttft, usage, ti.Account.ID, err
+				return status, ttft, usage, ti.Account.ID, sentEffort, err
 			}
 		} else {
 			// Local failure (translation, decode): not the account's fault.
-			return status, ttft, usage, ti.Account.ID, err
+			return status, ttft, usage, ti.Account.ID, sentEffort, err
 		}
 		excludeIDs[ti.Account.ID] = true
 	}
@@ -754,7 +802,7 @@ func (s *Server) executeResponsesTarget(
 		lastErr = errors.New("ChatGPT account pool exhausted")
 		lastStatus = http.StatusTooManyRequests
 	}
-	return lastStatus, 0, protocol.UsageSnapshot{}, "", lastErr
+	return lastStatus, 0, protocol.UsageSnapshot{}, "", "", lastErr
 }
 
 // accountUpstreamFailure carries the raw upstream error body so the pool can
@@ -783,7 +831,7 @@ func (s *Server) executeResponsesOnce(
 	ti auth.TokenInfo,
 	isSIWC bool,
 	approxInputTokens int,
-) (int, int64, protocol.UsageSnapshot, error) {
+) (int, int64, protocol.UsageSnapshot, string, error) {
 	officialOpenAI := isSIWC || isOfficialOpenAIBase(target.Provider.BaseURL)
 
 	prov := target.Provider
@@ -809,16 +857,21 @@ func (s *Server) executeResponsesOnce(
 			PromptCacheKey:    derivePromptCacheKey(target.Provider.ID, target.Model.ID),
 			ApproxInputTokens: approxInputTokens,
 		},
-		OfficialOpenAI: officialOpenAI,
-		Subscription:   isSIWC && !isCodex,
-		CodexBackend:   isCodex,
+		OfficialOpenAI:   officialOpenAI,
+		Subscription:     isSIWC && !isCodex,
+		CodexBackend:     isCodex,
+		ClampToSupported: shouldClampResponsesEffort(target.Reason),
 	})
 	if err != nil {
-		return http.StatusBadRequest, 0, protocol.UsageSnapshot{}, err
+		return http.StatusBadRequest, 0, protocol.UsageSnapshot{}, "", err
+	}
+	sentEffort := ""
+	if rReq.Reasoning != nil {
+		sentEffort = rReq.Reasoning.Effort
 	}
 	payload, err := json.Marshal(rReq)
 	if err != nil {
-		return http.StatusInternalServerError, 0, protocol.UsageSnapshot{}, err
+		return http.StatusInternalServerError, 0, protocol.UsageSnapshot{}, sentEffort, err
 	}
 
 	endpoint := buildOpenAIResponsesURL(prov.BaseURL)
@@ -848,7 +901,7 @@ func (s *Server) executeResponsesOnce(
 	for try := 0; ; try++ {
 		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 		if err != nil {
-			return http.StatusBadRequest, 0, protocol.UsageSnapshot{}, err
+			return http.StatusBadRequest, 0, protocol.UsageSnapshot{}, sentEffort, err
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
 		if isStream || isCodex {
@@ -870,9 +923,9 @@ func (s *Server) executeResponsesOnce(
 			rti, terr := s.siwc.RefreshTokenForAccount(ctx, ti.Account.ID, siwcToken)
 			if terr != nil {
 				if isSIWC {
-					return http.StatusUnauthorized, 0, protocol.UsageSnapshot{}, &accountUpstreamFailure{Status: http.StatusUnauthorized, Err: terr}
+					return http.StatusUnauthorized, 0, protocol.UsageSnapshot{}, sentEffort, &accountUpstreamFailure{Status: http.StatusUnauthorized, Err: terr}
 				}
-				return http.StatusUnauthorized, 0, protocol.UsageSnapshot{}, terr
+				return http.StatusUnauthorized, 0, protocol.UsageSnapshot{}, sentEffort, terr
 			}
 			siwcToken = rti.AccessToken
 			codexAccountID = rti.ChatGPTAccountID
@@ -890,23 +943,23 @@ func (s *Server) executeResponsesOnce(
 		}
 		select {
 		case <-ctx.Done():
-			return http.StatusGatewayTimeout, 0, protocol.UsageSnapshot{}, ctx.Err()
+			return http.StatusGatewayTimeout, 0, protocol.UsageSnapshot{}, sentEffort, ctx.Err()
 		case <-time.After(time.Duration(250*(try+1)) * time.Millisecond):
 		}
 	}
 	if reqErr != nil {
 		netErr := fmt.Errorf("upstream network error (%s): %w", target.Provider.ID, reqErr)
 		if isSIWC {
-			return http.StatusBadGateway, 0, protocol.UsageSnapshot{}, &accountUpstreamFailure{Status: 0, Err: netErr}
+			return http.StatusBadGateway, 0, protocol.UsageSnapshot{}, sentEffort, &accountUpstreamFailure{Status: 0, Err: netErr}
 		}
-		return http.StatusBadGateway, 0, protocol.UsageSnapshot{}, netErr
+		return http.StatusBadGateway, 0, protocol.UsageSnapshot{}, sentEffort, netErr
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 400 {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 		if isSIWC {
-			return resp.StatusCode, 0, protocol.UsageSnapshot{}, &accountUpstreamFailure{
+			return resp.StatusCode, 0, protocol.UsageSnapshot{}, sentEffort, &accountUpstreamFailure{
 				Status:     resp.StatusCode,
 				Body:       errBody,
 				RetryAfter: resp.Header.Get("Retry-After"),
@@ -917,7 +970,7 @@ func (s *Server) executeResponsesOnce(
 		if len(msg) > 400 {
 			msg = msg[:400]
 		}
-		return resp.StatusCode, 0, protocol.UsageSnapshot{}, fmt.Errorf("upstream %s HTTP %d: %s", target.Provider.ID, resp.StatusCode, msg)
+		return resp.StatusCode, 0, protocol.UsageSnapshot{}, sentEffort, fmt.Errorf("upstream %s HTTP %d: %s", target.Provider.ID, resp.StatusCode, msg)
 	}
 
 	if !isStream {
@@ -927,19 +980,19 @@ func (s *Server) executeResponsesOnce(
 			// The Codex backend always streams, even for unary callers.
 			collected, cerr := protocol.CollectResponsesSSE(resp.Body)
 			if cerr != nil {
-				return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, fmt.Errorf("collect codex responses stream: %w", cerr)
+				return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, sentEffort, fmt.Errorf("collect codex responses stream: %w", cerr)
 			}
 			rResp = collected
 		} else {
 			var obj protocol.ResponsesObject
 			if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&obj); err != nil {
-				return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, fmt.Errorf("decode responses unary payload: %w", err)
+				return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, sentEffort, fmt.Errorf("decode responses unary payload: %w", err)
 			}
 			rResp = &obj
 		}
 		gResp, usage, cerr := protocol.ResponsesUnaryToGemini(rResp, target.Ref, officialOpenAI, protocol.NewToolResponseContext(gReq))
 		if cerr != nil {
-			return http.StatusBadGateway, ttft, usage, cerr
+			return http.StatusBadGateway, ttft, usage, sentEffort, cerr
 		}
 		if isSIWC {
 			w.Header().Set("X-BYOM-Account", ti.Account.ID)
@@ -948,15 +1001,16 @@ func (s *Server) executeResponsesOnce(
 		w.Header().Set("X-BYOM-Model", target.Model.ID)
 		w.Header().Set("X-BYOM-Route", target.Reason)
 		writeJSON(w, http.StatusOK, gResp)
-		return http.StatusOK, ttft, usage, nil
+		return http.StatusOK, ttft, usage, sentEffort, nil
 	}
 
 	if isSIWC {
 		w.Header().Set("X-BYOM-Account", ti.Account.ID)
 	}
-	return s.writeGeminiStreamResponse(w, reqStart, wantSSE, target, func(emit func(*protocol.GeminiResponse) error) (protocol.UsageSnapshot, error) {
+	status, ttft, usage, err := s.writeGeminiStreamResponse(w, reqStart, wantSSE, target, func(emit func(*protocol.GeminiResponse) error) (protocol.UsageSnapshot, error) {
 		return protocol.StreamResponsesToGemini(resp.Body, target.Ref, officialOpenAI, emit, protocol.NewToolResponseContext(gReq))
 	})
+	return status, ttft, usage, sentEffort, err
 }
 
 func (s *Server) writeGeminiStreamResponse(
@@ -1203,16 +1257,31 @@ func newRequestID() string {
 }
 
 func resolveLoggedEffort(gReq *protocol.GeminiRequest, target router.ResolvedTarget) string {
-	if target.EffortOverride != "" {
-		return target.EffortOverride
+	if !target.Model.Reasoning || strings.EqualFold(strings.TrimSpace(target.Model.Thinking.Mode), "off") {
+		return ""
+	}
+	normalize := func(value string) string {
+		return strings.ToLower(strings.TrimSpace(value))
+	}
+	if effort := normalize(target.EffortOverride); effort != "" {
+		if effort == "off" {
+			return ""
+		}
+		return effort
 	}
 	if gReq != nil && gReq.GenerationConfig != nil && gReq.GenerationConfig.ThinkingConfig != nil {
-		if lvl := strings.ToLower(strings.TrimSpace(gReq.GenerationConfig.ThinkingConfig.ThinkingLevel)); lvl != "" {
-			return lvl
+		if effort := normalize(gReq.GenerationConfig.ThinkingConfig.ThinkingLevel); effort != "" {
+			if effort == "off" {
+				return ""
+			}
+			return effort
 		}
 	}
-	if target.Model.Thinking.DefaultLevel != "" {
-		return target.Model.Thinking.DefaultLevel
+	if effort := normalize(target.Model.Thinking.DefaultLevel); effort != "" {
+		if effort == "off" {
+			return ""
+		}
+		return effort
 	}
 	return "high"
 }

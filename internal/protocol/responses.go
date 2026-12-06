@@ -130,9 +130,10 @@ type ResponsesStreamEvent struct {
 
 type ResponsesOptions struct {
 	TranslateOptions
-	OfficialOpenAI bool // Enables prompt_cache_key and reasoning.encrypted_content
-	Subscription   bool // ChatGPT subscription (siwc): leading developer message, no max_output_tokens
-	CodexBackend   bool // ChatGPT Codex backend: stream-only, typed message items, strict schema validation
+	OfficialOpenAI   bool // Enables prompt_cache_key and reasoning.encrypted_content
+	Subscription     bool // ChatGPT subscription (siwc): leading developer message, no max_output_tokens
+	CodexBackend     bool // ChatGPT Codex backend: stream-only, typed message items, strict schema validation
+	ClampToSupported bool // Clamp non-direct fallback efforts to the model's declared capabilities
 }
 
 type responsesReplaySig struct {
@@ -440,6 +441,11 @@ func GeminiToResponses(req *GeminiRequest, opts ResponsesOptions) (*ResponsesReq
 			effort = opts.Model.Thinking.DefaultLevel
 		}
 		if effort != "" && !strings.EqualFold(effort, "off") {
+			if opts.CodexBackend {
+				effort = clampEffort(effort, codexSupportedEfforts(opts.Model.Thinking.Efforts))
+			} else if opts.ClampToSupported {
+				effort = clampEffort(effort, responsesSupportedEfforts(opts.Model.Thinking.Efforts))
+			}
 			out.Reasoning = &ResponsesReasoning{Effort: mapResponsesEffort(effort)}
 			if opts.CodexBackend && out.Reasoning.Effort != "none" {
 				out.Reasoning.Summary = "auto"
@@ -575,6 +581,52 @@ func sanitizeResponsesInput(items []any) []any {
 	return out
 }
 
+// codexSupportedEfforts narrows the configured effort list to values accepted
+// by the ChatGPT Codex backend. It rejects minimal and ultra, then clamps them
+// onto the nearest supported effort.
+func codexSupportedEfforts(configured []string) []string {
+	rank := map[string]int{
+		"minimal": 1,
+		"low":     2,
+		"medium":  3,
+		"high":    4,
+		"xhigh":   5,
+		"max":     6,
+		"ultra":   7,
+	}
+	out := make([]string, 0, len(configured))
+	for _, e := range configured {
+		name := strings.ToLower(strings.TrimSpace(e))
+		if r := rank[name]; r >= rank["low"] && r <= rank["max"] {
+			out = append(out, name)
+		}
+	}
+	if len(out) == 0 {
+		return []string{"low", "medium", "high", "xhigh"}
+	}
+	return out
+}
+
+func responsesSupportedEfforts(configured []string) []string {
+	valid := map[string]bool{
+		"minimal": true, "low": true, "medium": true, "high": true,
+		"xhigh": true, "max": true, "ultra": true,
+	}
+	out := make([]string, 0, len(configured))
+	seen := make(map[string]bool, len(configured))
+	for _, effort := range configured {
+		effort = strings.ToLower(strings.TrimSpace(effort))
+		if valid[effort] && !seen[effort] {
+			out = append(out, effort)
+			seen[effort] = true
+		}
+	}
+	if len(out) == 0 {
+		return []string{"minimal", "low", "medium", "high", "xhigh"}
+	}
+	return out
+}
+
 func mapResponsesEffort(effort string) string {
 	switch strings.ToLower(strings.TrimSpace(effort)) {
 	case "minimal":
@@ -583,8 +635,10 @@ func mapResponsesEffort(effort string) string {
 		return "low"
 	case "medium":
 		return "medium"
-	case "xhigh", "max":
+	case "xhigh":
 		return "xhigh"
+	case "max", "ultra":
+		return strings.ToLower(strings.TrimSpace(effort))
 	default:
 		return "high"
 	}

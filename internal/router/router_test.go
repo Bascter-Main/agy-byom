@@ -186,6 +186,64 @@ func TestResolveOrchestratorPlaceholder(t *testing.T) {
 	}
 }
 
+func TestResolvePreservesExactConfiguredModelBeforeModelPrefix(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Antigravity.ModelPrefix = "custom/"
+	cfg.Providers = []config.ProviderConfig{
+		{ID: "first", Name: "First", Enabled: true, Models: []config.ModelConfig{{ID: "foo", Alias: "foo", Enabled: true}}},
+		{ID: "custom", Name: "Custom", Enabled: true, Models: []config.ModelConfig{{ID: "foo", Alias: "foo", Enabled: true}}},
+	}
+
+	got, ok := ResolveExplicitModel(cfg, "custom/foo")
+	if !ok || got.Ref != "custom/foo" {
+		t.Fatalf("ResolveExplicitModel(custom/foo) = %+v, %t; want custom/foo", got, ok)
+	}
+	plan, err := Resolve(cfg, "custom/foo", protocol.RequestSignals{}, nil)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if plan.Primary.Ref != "custom/foo" {
+		t.Fatalf("Resolve(custom/foo) = %q, want exact catalog target custom/foo", plan.Primary.Ref)
+	}
+}
+
+func TestExplicitModelsProviderRefPrecedesModelsPrefix(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Antigravity.ModelPrefix = "models/"
+	cfg.Providers = []config.ProviderConfig{
+		{ID: "first", Name: "First", Enabled: true, Models: []config.ModelConfig{{ID: "foo", Alias: "first-foo", Enabled: true}}},
+		{ID: "models", Name: "Models", Enabled: true, Models: []config.ModelConfig{{ID: "foo", Alias: "models-foo", Enabled: true}}},
+		{ID: "google", Name: "Google", Enabled: true, Models: []config.ModelConfig{{ID: "models/gemini-flash", Alias: "gemini-flash", Enabled: true}}},
+	}
+
+	target, ok := ResolveExplicitModel(cfg, "models/foo")
+	if !ok || target.Ref != "models/foo" {
+		t.Fatalf("ResolveExplicitModel(models/foo) = %+v, %t; want provider models", target, ok)
+	}
+	if !IsExplicitlyConfiguredModel(cfg, "models/foo") {
+		t.Fatal("provider-qualified models/foo must be explicitly configured")
+	}
+	plan, err := Resolve(cfg, "models/foo", protocol.RequestSignals{}, nil)
+	if err != nil || plan.Primary.Ref != "models/foo" {
+		t.Fatalf("Resolve(models/foo) = %+v, %v; want provider models", plan, err)
+	}
+
+	// Google AI Studio stores IDs with a leading models/ and must retain its
+	// intentionally supported bare-ID alias after prefix normalization.
+	for _, model := range []string{"gemini-flash", "models/gemini-flash"} {
+		if got, ok := ResolveExplicitModel(cfg, model); !ok || got.Ref != "google/models/gemini-flash" {
+			t.Fatalf("ResolveExplicitModel(%s) = %+v, %t; want Google model", model, got, ok)
+		}
+		if !IsExplicitlyConfiguredModel(cfg, model) {
+			t.Errorf("IsExplicitlyConfiguredModel(%s) = false", model)
+		}
+		plan, err := Resolve(cfg, model, protocol.RequestSignals{}, nil)
+		if err != nil || plan.Primary.Ref != "google/models/gemini-flash" {
+			t.Errorf("Resolve(%s) = %+v, %v; want Google model", model, plan, err)
+		}
+	}
+}
+
 func TestBuildCatalogMatchesModelsPrefixID(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Providers = []config.ProviderConfig{{

@@ -25,6 +25,7 @@ func TestSplitModelEffortSuffix(t *testing.T) {
 			Models: []config.ModelConfig{
 				{ID: "gpt-5.4", Alias: "gpt-5.4", Enabled: true, Reasoning: true},
 				{ID: "weird@custom", Alias: "weird-at", Enabled: true},
+				{ID: "vendor/model@ultra", Alias: "vendor-model-at-ultra", Enabled: true},
 			},
 		},
 		{
@@ -43,6 +44,9 @@ func TestSplitModelEffortSuffix(t *testing.T) {
 	}{
 		{"gpt-5.4@high", "gpt-5.4", "high"},
 		{"gpt-5.4@XHigh", "gpt-5.4", "xhigh"},
+		{"gpt-5.4@Ultra", "gpt-5.4", "ultra"},
+		{"chatgpt-sub/gpt-5.4@ULTRA", "chatgpt-sub/gpt-5.4", "ultra"},
+		{"vendor/model@ultra", "vendor/model@ultra", ""},
 		// Literal configured ID containing '@' wins over suffix stripping.
 		{"weird@custom", "weird@custom", ""},
 		// Unknown suffix is not an effort level: keep the full ID.
@@ -57,6 +61,399 @@ func TestSplitModelEffortSuffix(t *testing.T) {
 		if model != tc.wantModel || effort != tc.wantEffort {
 			t.Errorf("splitModelEffortSuffix(%q) = (%q, %q), want (%q, %q)", tc.in, model, effort, tc.wantModel, tc.wantEffort)
 		}
+	}
+}
+
+func TestProxyUltraEffortReachesResponsesBackend(t *testing.T) {
+	var got map[string]any
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode upstream request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"resp_1","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`)
+	}))
+	defer upstream.Close()
+
+	dir := t.TempDir()
+	store, err := config.NewStore(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	cfg := store.Get()
+	cfg.Providers = []config.ProviderConfig{{
+		ID: "responses", Name: "Responses", Enabled: true,
+		API: "openai-responses", BaseURL: upstream.URL, AuthType: "bearer", APIKey: config.NewSecret("test-key"),
+		Models: []config.ModelConfig{{ID: "gpt-test", Alias: "gpt-test", Enabled: true, Reasoning: true,
+			Thinking: config.ThinkingConfig{Mode: "anthropic-adaptive", DefaultLevel: "medium", Efforts: []string{"low", "medium", "high", "xhigh", "max", "ultra"}}}},
+	}}
+	cfg.Routing.FallbackEnabled = false
+	cfg.Guardrails.MaxRetries = 0
+	if err := store.Save(cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	srv := New(store, telemetry.NewStore(filepath.Join(dir, "data")))
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gpt-test@Ultra:generateContent",
+		strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`))
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("proxy status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if got["model"] != "gpt-test" {
+		t.Fatalf("upstream model = %v, want gpt-test", got["model"])
+	}
+	reasoning, _ := got["reasoning"].(map[string]any)
+	if reasoning["effort"] != "ultra" {
+		t.Fatalf("upstream reasoning = %v, want effort ultra", reasoning)
+	}
+}
+
+func TestCatalogEffortURLsAvoidConfiguredLiteralAtSuffixModels(t *testing.T) {
+	for _, sameProvider := range []bool{false, true} {
+		name := "cross-provider-literal"
+		if sameProvider {
+			name = "same-provider-literal"
+		}
+		t.Run(name, func(t *testing.T) {
+			type call struct {
+				provider string
+				payload  map[string]any
+			}
+			var calls []call
+			newUpstream := func(providerID string) *httptest.Server {
+				return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var payload map[string]any
+					if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+						t.Errorf("decode %s upstream request: %v", providerID, err)
+					}
+					calls = append(calls, call{provider: providerID, payload: payload})
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"id":"resp_1","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`)
+				}))
+			}
+			upstream1 := newUpstream("p1")
+			defer upstream1.Close()
+			upstream2 := upstream1
+			if !sameProvider {
+				upstream2 = newUpstream("p2")
+				defer upstream2.Close()
+			}
+
+			dir := t.TempDir()
+			store, err := config.NewStore(filepath.Join(dir, "config.json"))
+			if err != nil {
+				t.Fatalf("NewStore: %v", err)
+			}
+			cfg := store.Get()
+			foo := config.ModelConfig{ID: "foo", Alias: "foo", Name: "Foo", Enabled: true, Reasoning: true,
+				Thinking: config.ThinkingConfig{Mode: "anthropic-adaptive", DefaultLevel: "high", Efforts: []string{"low", "high", "ultra"}}}
+			literal := config.ModelConfig{ID: "foo@ultra", Alias: "foo-literal", Name: "Literal Foo Ultra", Enabled: true}
+			p1 := config.ProviderConfig{ID: "p1", Name: "P1", Enabled: true, API: "openai-responses", BaseURL: upstream1.URL, AuthType: "bearer", APIKey: config.NewSecret("key-p1"), Models: []config.ModelConfig{foo}}
+			if sameProvider {
+				p1.Models = append(p1.Models, literal, config.ModelConfig{ID: "foo@@ultra", Alias: "foo-double-literal", Name: "Literal Foo Double Ultra", Enabled: true})
+			}
+			cfg.Providers = []config.ProviderConfig{p1}
+			if !sameProvider {
+				cfg.Providers = append(cfg.Providers, config.ProviderConfig{ID: "p2", Name: "P2", Enabled: true, API: "openai-responses", BaseURL: upstream2.URL, AuthType: "bearer", APIKey: config.NewSecret("key-p2"), Models: []config.ModelConfig{literal}})
+			}
+			cfg.Routing.FallbackEnabled = false
+			cfg.Guardrails.MaxRetries = 0
+			if err := store.Save(cfg); err != nil {
+				t.Fatalf("Save: %v", err)
+			}
+
+			catalog := map[string]any{"models": map[string]any{}, "groupedModels": map[string]any{"native": map[string]any{"displayName": "Native"}}}
+			InjectBYOMModelsIntoCatalog(catalog, cfg)
+			var modelURL string
+			for _, raw := range catalog["models"].(map[string]any) {
+				entry, _ := raw.(map[string]any)
+				if entry["displayName"] == "Foo (Ultra)" {
+					modelURL, _ = entry["modelUrl"].(string)
+					break
+				}
+			}
+			modelURL = strings.TrimPrefix(modelURL, "gemini-api://")
+			if modelURL == "" {
+				t.Fatal("catalog did not emit Foo's Ultra variant")
+			}
+			srv := New(store, telemetry.NewStore(filepath.Join(dir, "data")))
+			post := func(model string) {
+				t.Helper()
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodPost, "/v1beta/models/"+model+":generateContent",
+					strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`))
+				srv.Handler().ServeHTTP(rec, req)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("proxy status=%d body=%s", rec.Code, rec.Body.String())
+				}
+			}
+			post(modelURL)
+			if len(calls) != 1 || calls[0].provider != "p1" || calls[0].payload["model"] != "foo" {
+				t.Fatalf("catalog URL routed to wrong target: calls=%+v url=%q", calls, modelURL)
+			}
+			reasoning, _ := calls[0].payload["reasoning"].(map[string]any)
+			if reasoning["effort"] != "ultra" {
+				t.Fatalf("catalog URL lost Ultra effort: %v", calls[0].payload)
+			}
+
+			post("foo@ultra")
+			wantProvider := "p1"
+			if !sameProvider {
+				wantProvider = "p2"
+			}
+			if len(calls) != 2 || calls[1].provider != wantProvider || calls[1].payload["model"] != "foo@ultra" {
+				t.Fatalf("literal model ID did not retain precedence: calls=%+v", calls)
+			}
+			if _, hasReasoning := calls[1].payload["reasoning"]; hasReasoning {
+				t.Fatalf("literal model request unexpectedly received effort reasoning: %v", calls[1].payload)
+			}
+		})
+	}
+}
+
+func TestCatalogEffortURLRoundTripsLiteralAtModels(t *testing.T) {
+	var gotModel string
+	var gotReasoning map[string]any
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gotModel, _ = body["model"].(string)
+		gotReasoning, _ = body["reasoning"].(map[string]any)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"resp_1","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`)
+	}))
+	defer upstream.Close()
+
+	literalIDs := []string{"foo@", "foo@ultra", "foo@@ultra", "foo@~byom@ultra", "foo@~byom-1@ultra", "foo" + strings.Repeat("@", 12) + "ultra"}
+	models := []config.ModelConfig{{ID: "foo", Alias: "foo", Name: "Foo", Enabled: true, Reasoning: true,
+		Thinking: config.ThinkingConfig{Mode: "anthropic-adaptive", DefaultLevel: "high", Efforts: []string{"low", "high", "ultra"}}}}
+	for i, id := range literalIDs {
+		models = append(models, config.ModelConfig{ID: id, Alias: "literal-" + string(rune('a'+i)), Enabled: true})
+	}
+	dir := t.TempDir()
+	store, err := config.NewStore(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	cfg := store.Get()
+	cfg.Providers = []config.ProviderConfig{{ID: "p1", Name: "P1", Enabled: true, API: "openai-responses", BaseURL: upstream.URL, AuthType: "bearer", APIKey: config.NewSecret("key"), Models: models}}
+	cfg.Routing.FallbackEnabled = false
+	cfg.Guardrails.MaxRetries = 0
+	if err := store.Save(cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	catalog := map[string]any{"models": map[string]any{}, "groupedModels": map[string]any{"native": map[string]any{"displayName": "Native"}}}
+	InjectBYOMModelsIntoCatalog(catalog, cfg)
+	var modelURL string
+	for _, raw := range catalog["models"].(map[string]any) {
+		entry, _ := raw.(map[string]any)
+		if entry["displayName"] == "Foo (Ultra)" {
+			modelURL, _ = entry["modelUrl"].(string)
+			break
+		}
+	}
+	modelURL = strings.TrimPrefix(modelURL, "gemini-api://")
+	if modelURL == "" {
+		t.Fatal("catalog did not emit Foo's Ultra variant")
+	}
+	srv := New(store, telemetry.NewStore(filepath.Join(dir, "data")))
+	post := func(model string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/v1beta/models/"+model+":generateContent", strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`))
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("request model=%q status=%d body=%s", model, rec.Code, rec.Body.String())
+		}
+	}
+	post(modelURL)
+	if gotModel != "foo" || gotReasoning["effort"] != "ultra" {
+		t.Fatalf("catalog URL %q resolved to model=%q reasoning=%v", modelURL, gotModel, gotReasoning)
+	}
+	for _, id := range literalIDs {
+		post(id)
+		if gotModel != id || gotReasoning != nil {
+			t.Fatalf("literal %q lost precedence: upstream model=%q reasoning=%v", id, gotModel, gotReasoning)
+		}
+	}
+}
+
+type capturedResponsesEffort struct {
+	model  string
+	effort string
+}
+
+func newResponsesEffortCapture(t *testing.T, status int, calls *[]capturedResponsesEffort) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode Responses request: %v", err)
+		}
+		call := capturedResponsesEffort{}
+		call.model, _ = body["model"].(string)
+		if reasoning, ok := body["reasoning"].(map[string]any); ok {
+			call.effort, _ = reasoning["effort"].(string)
+		}
+		*calls = append(*calls, call)
+		if status >= 400 {
+			http.Error(w, `{"error":"overloaded"}`, status)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"resp_1","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`)
+	}))
+}
+
+func responsesReasoningProvider(id, model, baseURL string, efforts []string) config.ProviderConfig {
+	provider := responsesProvider(id, model, baseURL)
+	provider.Models[0].Reasoning = true
+	provider.Models[0].Thinking = config.ThinkingConfig{Mode: "anthropic-adaptive", DefaultLevel: "high", Efforts: efforts}
+	return provider
+}
+
+func TestResponsesFallbackClampsEffortAndRecordsSentTelemetry(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		fallbackEfforts []string
+	}{
+		{name: "explicit xhigh support", fallbackEfforts: []string{"low", "high", "xhigh"}},
+		{name: "unspecified efforts use conservative defaults", fallbackEfforts: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var primaryCalls, fallbackCalls []capturedResponsesEffort
+			primary := newResponsesEffortCapture(t, http.StatusServiceUnavailable, &primaryCalls)
+			defer primary.Close()
+			fallback := newResponsesEffortCapture(t, http.StatusOK, &fallbackCalls)
+			defer fallback.Close()
+
+			srv := newFallbackTestServer(t, []config.ProviderConfig{
+				responsesReasoningProvider("primary", "a", primary.URL, []string{"low", "medium", "high", "xhigh", "max", "ultra"}),
+				responsesReasoningProvider("fallback", "b", fallback.URL, tc.fallbackEfforts),
+			}, []string{"fallback/b"})
+			for _, requested := range []struct{ suffix, wantPrimary string }{{"max", "max"}, {"ultra", "ultra"}} {
+				rec := postGenerate(t, srv, "a@"+requested.suffix, "generateContent")
+				if rec.Code != http.StatusOK {
+					t.Fatalf("request a@%s: status=%d body=%s", requested.suffix, rec.Code, rec.Body.String())
+				}
+				if got := primaryCalls[len(primaryCalls)-1].effort; got != requested.wantPrimary {
+					t.Errorf("primary effort for @%s=%q, want %q", requested.suffix, got, requested.wantPrimary)
+				}
+				if got := fallbackCalls[len(fallbackCalls)-1].effort; got != "xhigh" {
+					t.Errorf("fallback effort for @%s=%q, want xhigh", requested.suffix, got)
+				}
+				recent := srv.telemetry.Summary(5).RecentRequests
+				if len(recent) == 0 || recent[0].Effort != "xhigh" || recent[0].ModelRef != "fallback/b" {
+					t.Errorf("telemetry for @%s=%+v, want fallback/b at xhigh", requested.suffix, recent)
+				}
+			}
+		})
+	}
+}
+
+func TestBreakerPromotedResponsesFallbackClampsEffortAndRecordsTelemetry(t *testing.T) {
+	var primaryCalls, fallbackCalls []capturedResponsesEffort
+	primary := newResponsesEffortCapture(t, http.StatusOK, &primaryCalls)
+	defer primary.Close()
+	fallback := newResponsesEffortCapture(t, http.StatusOK, &fallbackCalls)
+	defer fallback.Close()
+	srv := newFallbackTestServer(t, []config.ProviderConfig{
+		responsesReasoningProvider("primary", "a", primary.URL, []string{"low", "high", "xhigh", "max", "ultra"}),
+		responsesReasoningProvider("fallback", "b", fallback.URL, []string{"low", "high", "xhigh"}),
+	}, []string{"fallback/b"})
+	tripBreaker(t, srv, "primary")
+
+	rec := postGenerate(t, srv, "a@ultra", "generateContent")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("request status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(primaryCalls) != 0 || len(fallbackCalls) != 1 || fallbackCalls[0].effort != "xhigh" {
+		t.Fatalf("breaker-promoted calls primary=%v fallback=%v; want fallback xhigh only", primaryCalls, fallbackCalls)
+	}
+	recent := srv.telemetry.Summary(5).RecentRequests
+	if len(recent) == 0 || recent[0].RouteReason != "breaker-failover" || recent[0].Effort != "xhigh" {
+		t.Fatalf("breaker-promoted telemetry=%+v, want breaker-failover at xhigh", recent)
+	}
+}
+
+func TestResponsesTelemetryOmitsEffortWhenThinkingDisabled(t *testing.T) {
+	var calls []capturedResponsesEffort
+	upstream := newResponsesEffortCapture(t, http.StatusOK, &calls)
+	defer upstream.Close()
+	provider := responsesProvider("p", "plain", upstream.URL)
+	provider.Models = []config.ModelConfig{
+		{ID: "plain", Alias: "plain", Name: "Plain", Enabled: true},
+		{ID: "disabled", Alias: "disabled", Name: "Disabled", Enabled: true, Reasoning: true, Thinking: config.ThinkingConfig{Mode: "off", Efforts: []string{"low", "high"}}},
+	}
+	srv := newFallbackTestServer(t, []config.ProviderConfig{provider}, nil)
+	for _, requested := range []string{"plain@high", "disabled@ultra"} {
+		rec := postGenerate(t, srv, requested, "generateContent")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("request %q: status=%d body=%s", requested, rec.Code, rec.Body.String())
+		}
+		recent := srv.telemetry.Summary(5).RecentRequests
+		if len(recent) == 0 || recent[0].Effort != "" {
+			t.Errorf("telemetry for %q=%+v, want empty effort", requested, recent)
+		}
+	}
+}
+
+func TestCatalogPrefixModelEffortPrecedence(t *testing.T) {
+	var gotModel, gotEffort string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode upstream request: %v", err)
+		}
+		gotModel, _ = body["model"].(string)
+		gotEffort = ""
+		if reasoning, ok := body["reasoning"].(map[string]any); ok {
+			gotEffort, _ = reasoning["effort"].(string)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"resp_1","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`)
+	}))
+	defer upstream.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.Antigravity.ModelPrefix = "custom/"
+	cfg.Routing.FallbackEnabled = false
+	cfg.Guardrails.MaxRetries = 0
+	thinking := config.ThinkingConfig{Mode: "anthropic-adaptive", DefaultLevel: "high", Efforts: []string{"low", "high", "ultra"}}
+	cfg.Providers = []config.ProviderConfig{{
+		ID: "p1", Name: "Provider", Enabled: true, API: "openai-responses", BaseURL: upstream.URL,
+		AuthType: "bearer", APIKey: config.NewSecret("test-key"), Models: []config.ModelConfig{
+			{ID: "first-model", Alias: "first-model", Name: "First Model", Enabled: true, Reasoning: true, Thinking: thinking},
+			{ID: "foo", Alias: "explicit-second", Name: "Explicit Second", Enabled: true, Reasoning: true, Thinking: thinking},
+			{ID: "literal@custom", Alias: "literal-custom", Name: "Literal Custom", Enabled: true},
+			{ID: "literal@ultra", Alias: "literal-ultra", Name: "Literal Ultra", Enabled: true},
+		},
+	}}
+	ts := newCatalogProxyServer(t, cfg)
+	for _, tc := range []struct {
+		requested string
+		model     string
+		effort    string
+	}{
+		{"custom/foo@ultra", "foo", "ultra"},
+		{"custom/first-model@ultra", "first-model", "ultra"},
+		{"literal@custom", "literal@custom", ""},
+		{"literal@ultra", "literal@ultra", ""},
+	} {
+		t.Run(tc.requested, func(t *testing.T) {
+			gotModel, gotEffort = "", ""
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/v1beta/models/"+tc.requested+":generateContent", strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`))
+			ts.Config.Handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("proxy status=%d body=%s", rec.Code, rec.Body.String())
+			}
+			if gotModel != tc.model || gotEffort != tc.effort {
+				t.Fatalf("request %q reached model=%q effort=%q; want model=%q effort=%q", tc.requested, gotModel, gotEffort, tc.model, tc.effort)
+			}
+		})
 	}
 }
 

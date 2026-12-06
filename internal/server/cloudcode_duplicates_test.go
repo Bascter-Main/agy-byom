@@ -71,15 +71,15 @@ func TestInjectBYOMDuplicateModelIDDisambiguated(t *testing.T) {
 	}
 }
 
-// Exhausting the 32 MODEL_PLACEHOLDER_M334..M365 slots must log a warning
-// instead of silently dropping models.
+// Exhausting all 328 available placeholder slots must log a warning instead
+// of silently dropping models.
 func TestInjectBYOMSlotCapWarns(t *testing.T) {
 	cfg := config.DefaultConfig()
 	p := config.ProviderConfig{
 		ID: "many", Name: "Many", Enabled: true,
 		API: "openai-compatible", BaseURL: "https://many.example.com",
 	}
-	for i := 0; i < 34; i++ {
+	for i := 0; i < 330; i++ {
 		p.Models = append(p.Models, config.ModelConfig{
 			ID: fmt.Sprintf("model-%02d", i), Alias: fmt.Sprintf("model-%02d", i), Enabled: true,
 		})
@@ -95,17 +95,76 @@ func TestInjectBYOMSlotCapWarns(t *testing.T) {
 	InjectBYOMModelsIntoCatalog(doc, cfg)
 
 	models := doc["models"].(map[string]any)
-	if len(models) != 32 {
-		t.Fatalf("expected exactly 32 injected entries, got %d", len(models))
+	if len(models) != 328 {
+		t.Fatalf("expected exactly 328 injected entries, got %d", len(models))
 	}
 	if !strings.Contains(logBuf.String(), "placeholder slots exhausted") {
 		t.Fatalf("expected slot-cap warning, got %q", logBuf.String())
 	}
-	// The dropped models are the last ones; the first 32 keep their entries.
+	// The dropped models are the last ones; the first 328 keep their entries.
 	if _, ok := models["byom/model-00"]; !ok {
 		t.Fatalf("first model lost its entry")
 	}
-	if _, ok := models["byom/model-33"]; ok {
+	if _, ok := models["byom/model-329"]; ok {
 		t.Fatalf("model beyond the cap unexpectedly present")
+	}
+}
+
+func TestInjectBYOMGroupedVariantKeysAvoidAliasCollisions(t *testing.T) {
+	for _, groupedFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("grouped-first-%t", groupedFirst), func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			grouped := config.ModelConfig{ID: "foo", Alias: "foo", Name: "Grouped Foo", Enabled: true, Reasoning: true,
+				Thinking: config.ThinkingConfig{Mode: "anthropic-adaptive", DefaultLevel: "max", Efforts: []string{"low", "max", "ultra"}}}
+			plain := config.ModelConfig{ID: "foo-max", Alias: "foo-max", Name: "Plain Foo Max", Enabled: true}
+			models := []config.ModelConfig{grouped, plain}
+			if !groupedFirst {
+				models = []config.ModelConfig{plain, grouped}
+			}
+			cfg.Providers = []config.ProviderConfig{{ID: "test", Name: "Test", Enabled: true, API: "openai-compatible", BaseURL: "https://example.invalid", Models: models}}
+			doc := map[string]any{"models": map[string]any{}, "groupedModels": map[string]any{"native": map[string]any{"displayName": "Native"}}, "agentModelSorts": []any{}}
+			InjectBYOMModelsIntoCatalog(doc, cfg)
+			catalog := doc["models"].(map[string]any)
+			groups := doc["groupedModels"].(map[string]any)
+			if len(catalog) != 4 || len(groups) != 2 {
+				t.Fatalf("catalog/group count = %d/%d, want 4/2: models=%v groups=%v", len(catalog), len(groups), catalog, groups)
+			}
+			var groupKey string
+			var group map[string]any
+			for key, raw := range groups {
+				candidate, _ := raw.(map[string]any)
+				if _, ok := candidate["supportedThinkingLevels"]; ok {
+					groupKey, group = key, candidate
+				}
+			}
+			if groupKey == "" {
+				t.Fatalf("injected thinking group missing: %v", groups)
+			}
+			if group["defaultThinkingSuffix"] != "max" {
+				t.Fatalf("group default = %v, want max", group["defaultThinkingSuffix"])
+			}
+			for _, suffix := range []string{"low", "max", "ultra"} {
+				entry, ok := catalog[groupKey+"-"+suffix].(map[string]any)
+				if !ok || entry["modelUrl"] != "gemini-api://foo@"+suffix {
+					t.Fatalf("missing/misdirected grouped %s variant under %s: %v", suffix, groupKey, entry)
+				}
+			}
+			plainFound := false
+			for key, raw := range catalog {
+				entry := raw.(map[string]any)
+				if entry["displayName"] == "Plain Foo Max" {
+					plainFound = true
+					if entry["modelUrl"] != "gemini-api://foo-max" || key == groupKey+"-max" {
+						t.Fatalf("plain alias collided or wire ID changed: key=%s entry=%v", key, entry)
+					}
+				}
+			}
+			if !plainFound {
+				t.Fatal("plain foo-max model missing")
+			}
+			if len(doc["agentModelSorts"].([]any)) == 0 {
+				t.Fatal("catalog variants missing from agentModelSorts")
+			}
+		})
 	}
 }
