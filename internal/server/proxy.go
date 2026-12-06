@@ -82,7 +82,10 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 
 	release, err := s.guard.Acquire()
 	if err != nil {
-		writeGeminiError(w, http.StatusTooManyRequests, err.Error())
+		// Local guardrail rejections look identical to upstream quota 429s
+		// otherwise; tag them so debug output is unambiguous.
+		w.Header().Set("Retry-After", "5")
+		writeGeminiError(w, http.StatusTooManyRequests, "[agy-byom local guardrail] "+err.Error())
 		return
 	}
 	defer release()
