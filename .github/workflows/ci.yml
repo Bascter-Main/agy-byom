@@ -45,9 +45,14 @@ jobs:
           node --check plugin/sidecars/byom_studio/main.mjs
       - name: Shell syntax
         if: runner.os != 'Windows'
+        shell: bash
         run: |
           bash -n install.sh
           bash -n get.sh
+      - name: Installer checksum regression
+        if: runner.os != 'Windows'
+        shell: bash
+        run: bash tests/get_checksum_test.sh
 
   cross-build:
     runs-on: ubuntu-latest
