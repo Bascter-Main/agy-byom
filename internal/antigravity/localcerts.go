@@ -2,6 +2,7 @@ package antigravity
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -14,6 +15,7 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"time"
@@ -272,4 +274,119 @@ func writeFileIfChanged(path string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	return replaceFile(tmpName, path)
+}
+
+// TrustStoreStatus is a read-only diagnostic of the macOS trust-store split:
+// SSL_CERT_FILE consumers trust only the PEM bundle, while Security.framework
+// clients (Safari, Chromium) trust the Keychain and ignore SSL_CERT_FILE
+// entirely. Roots that exist only in the Keychain (corporate/custom CAs, some
+// Apple-managed roots) are invisible to bundle consumers.
+type TrustStoreStatus struct {
+	Checked         bool     `json:"checked"`
+	Available       bool     `json:"available"`
+	BundlePath      string   `json:"bundlePath,omitempty"`
+	BundleCerts     int      `json:"bundleCerts"`
+	KeychainCerts   int      `json:"keychainCerts"`
+	MissingCerts    int      `json:"missingCerts"`
+	MissingSubjects int      `json:"missingSubjects"`
+	MissingSample   []string `json:"missingSample,omitempty"`
+	Note            string   `json:"note,omitempty"`
+}
+
+// runTrustStoreCmd is a test seam for the read-only `security` invocation.
+var runTrustStoreCmd = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return exec.CommandContext(ctx, name, args...).Output()
+}
+
+// InspectTrustStoreGap reports macOS Keychain CA certificates that are missing
+// from bundlePath (the SSL_CERT_FILE bundle). It only reads: `security
+// find-certificate -a -p` exports PEM without touching trust settings, and the
+// bundle is parsed, never written. On non-macOS systems, when the bundle is
+// absent, or when `security` is unavailable it returns Checked=false (or
+// Available=false) with a Note instead of failing.
+func InspectTrustStoreGap(bundlePath string) TrustStoreStatus {
+	st := TrustStoreStatus{BundlePath: bundlePath}
+	if runtime.GOOS != "darwin" {
+		st.Note = "Keychain trust-store comparison only applies to macOS"
+		return st
+	}
+	st.Checked = true
+	if bundlePath == "" {
+		st.Note = "no SSL_CERT_FILE bundle generated (no system CA bundle found)"
+		return st
+	}
+	bundleRaw, err := os.ReadFile(bundlePath)
+	if err != nil {
+		st.Note = "cannot read CA bundle: " + err.Error()
+		return st
+	}
+	bundleDERs := parsePEMCertificates(bundleRaw)
+	st.BundleCerts = len(bundleDERs)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var kcRaw []byte
+	for _, kc := range []string{
+		"/System/Library/Keychains/SystemRootCertificates.keychain",
+		"/Library/Keychains/System.keychain",
+	} {
+		out, err := runTrustStoreCmd(ctx, "security", "find-certificate", "-a", "-p", kc)
+		if err != nil {
+			continue
+		}
+		kcRaw = append(kcRaw, out...)
+	}
+	kcDERs := parsePEMCertificates(kcRaw)
+	if len(kcDERs) == 0 {
+		st.Note = "security find-certificate returned no certificates (unavailable or restricted)"
+		return st
+	}
+	st.Available = true
+	st.KeychainCerts = len(kcDERs)
+	inBundle := make(map[string]bool, len(bundleDERs))
+	bundleSubjects := make(map[string]bool, len(bundleDERs))
+	for _, der := range bundleDERs {
+		inBundle[string(der)] = true
+		if cert, err := x509.ParseCertificate(der); err == nil {
+			bundleSubjects[cert.Subject.String()] = true
+		}
+	}
+	seen := make(map[string]bool, len(kcDERs))
+	var missingSubjects []string
+	for _, der := range kcDERs {
+		if inBundle[string(der)] || seen[string(der)] {
+			continue
+		}
+		seen[string(der)] = true
+		st.MissingCerts++
+		cert, err := x509.ParseCertificate(der)
+		// Only CA certificates matter for chain building; leaf identities in
+		// the System keychain are expected to be absent from any CA bundle.
+		if err != nil || !cert.IsCA || bundleSubjects[cert.Subject.String()] {
+			continue
+		}
+		st.MissingSubjects++
+		if len(missingSubjects) < 10 {
+			missingSubjects = append(missingSubjects, cert.Subject.String())
+		}
+	}
+	st.MissingSample = missingSubjects
+	if st.MissingSubjects > 0 {
+		st.Note = "Keychain-only CA certificates are not trusted by SSL_CERT_FILE consumers; corporate/custom CAs added to Keychain must also be added to the PEM bundle"
+	}
+	return st
+}
+
+// parsePEMCertificates extracts every CERTIFICATE block's DER bytes from raw.
+func parsePEMCertificates(raw []byte) [][]byte {
+	var ders [][]byte
+	for {
+		block, rest := pem.Decode(raw)
+		if block == nil {
+			return ders
+		}
+		if block.Type == "CERTIFICATE" {
+			ders = append(ders, block.Bytes)
+		}
+		raw = rest
+	}
 }

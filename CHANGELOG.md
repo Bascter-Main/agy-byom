@@ -27,6 +27,14 @@ All notable changes to **agy-byom** are documented here. Format follows
   rejected on all guarded routes.
 
 ### Fixed
+- **Shell-hook upgrades and zsh coverage are now explicit.** `agy-byom install`
+  and `sync-antigravity` always regenerate `env.sh`, but a gateway left running
+  across a binary upgrade kept the previously generated hook (v1.4.0 hooks
+  predate Antigravity IDE 2.9 routing); the cross-platform guide now says to
+  re-run `agy-byom install` after upgrading. Docs also document the known
+  limitation that non-login non-interactive `zsh -c` children are not scrubbed,
+  and new tests exercise the real zsh RC delivery path, non-empty `$ZDOTDIR`,
+  and space-containing install paths (macOS `Application Support`).
 - **Forced token refresh after an upstream 401 was skipped** while the
   provider's `earliest_refresh_at` was in the future, so the gateway retried
   with the rejected token and benched a healthy ChatGPT account. A forced

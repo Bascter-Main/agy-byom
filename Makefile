@@ -15,6 +15,7 @@ check:
 	go vet ./...
 	node --check plugin/sidecars/byom_studio/main.mjs
 	bash -n install.sh get.sh
+	bash tests/get_checksum_test.sh
 
 setup:
 	bash ./install.sh
@@ -40,7 +41,8 @@ cross: sync-plugin
 	GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o $(DIST_DIR)/$(BINARY)-darwin-arm64  ./cmd/agy-byom
 	GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o $(DIST_DIR)/$(BINARY)-darwin-amd64  ./cmd/agy-byom
 	GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o $(DIST_DIR)/$(BINARY)-windows-amd64.exe ./cmd/agy-byom
-	cd $(DIST_DIR) && sha256sum $(BINARY)-* > SHA256SUMS.txt
+# sha256sum is absent on stock macOS; shasum -a 256 emits the same format.
+	cd $(DIST_DIR) && { command -v sha256sum >/dev/null 2>&1 && sha256sum $(BINARY)-* || shasum -a 256 $(BINARY)-*; } > SHA256SUMS.txt
 	@ls -lh $(DIST_DIR)
 
 clean:

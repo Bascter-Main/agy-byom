@@ -52,12 +52,7 @@ func UninstallService() (string, error) {
 		_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
 		return "Removed systemd --user unit: " + unitPath, nil
 	case "darwin":
-		plistPath := filepath.Join(home, "Library", "LaunchAgents", "io.agy.byom.plist")
-		uid := strconv.Itoa(os.Getuid())
-		_ = exec.Command("launchctl", "bootout", "gui/"+uid, plistPath).Run()
-		_ = exec.Command("launchctl", "unload", plistPath).Run()
-		_ = os.Remove(plistPath)
-		return "Removed LaunchAgent: " + plistPath, nil
+		return uninstallLaunchAgent(filepath.Join(home, "Library", "LaunchAgents", "io.agy.byom.plist"))
 	case "windows":
 		appData := os.Getenv("APPDATA")
 		vbsPath := filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "agy-byom.vbs")
@@ -65,6 +60,120 @@ func UninstallService() (string, error) {
 		return "Removed Windows Startup launcher: " + vbsPath + " (stop any running agy-byom.exe from Task Manager if needed)", nil
 	default:
 		return "", fmt.Errorf("unsupported OS %q", runtime.GOOS)
+	}
+}
+
+// uninstallLaunchAgent boots the agent out of the GUI domain, removes the
+// plist, and surfaces failures instead of reporting a removal that did not
+// happen. Teardown errors are tolerated only when the job is already gone;
+// if the job is still loaded after teardown, the plist is kept so the user
+// can retry (bootout needs the plist path).
+func uninstallLaunchAgent(plistPath string) (string, error) {
+	uid := strconv.Itoa(os.Getuid())
+	bootOut, bootErr := runServiceCmd("launchctl", "bootout", "gui/"+uid, plistPath)
+	loadOut, loadErr := runServiceCmd("launchctl", "unload", plistPath)
+	if _, printErr := runServiceCmd("launchctl", "print", "gui/"+uid+"/io.agy.byom"); printErr == nil {
+		return "", fmt.Errorf(
+			"LaunchAgent io.agy.byom is still loaded (bootout: %v: %s; unload: %v: %s); kept plist at %s; retry from a logged-in macOS GUI session or run \"launchctl bootout gui/%s %s\" manually",
+			bootErr, formatServiceCmdOutput(bootOut), loadErr, formatServiceCmdOutput(loadOut), plistPath, uid, plistPath,
+		)
+	}
+	if err := os.Remove(plistPath); err != nil && !os.IsNotExist(err) {
+		return "", fmt.Errorf("LaunchAgent stopped, but removing %s failed: %w", plistPath, err)
+	}
+	return "Removed LaunchAgent: " + plistPath, nil
+}
+
+// LaunchAgentStatus is a read-only snapshot of the io.agy.byom LaunchAgent
+// for `doctor`. It never loads, unloads, or otherwise mutates launchd state.
+type LaunchAgentStatus struct {
+	PlistPath    string `json:"plistPath"`
+	PlistExists  bool   `json:"plistExists"`
+	PlistValid   bool   `json:"plistValid"`
+	PlistError   string `json:"plistError,omitempty"`
+	Loaded       bool   `json:"loaded"`
+	State        string `json:"state,omitempty"`
+	PID          int    `json:"pid,omitempty"`
+	Runs         int    `json:"runs,omitempty"`
+	LastExitCode int    `json:"lastExitCode"`
+	KeepAlive    bool   `json:"keepAlive"`
+	RunAtLoad    bool   `json:"runAtLoad"`
+	LogPath      string `json:"logPath,omitempty"`
+	LogSizeBytes int64  `json:"logSizeBytes,omitempty"`
+	PrintError   string `json:"printError,omitempty"`
+	Note         string `json:"note,omitempty"`
+}
+
+// GetLaunchAgentStatus inspects the on-disk plist and `launchctl print`
+// output. plutil is used for linting when available; otherwise the check is
+// skipped (PlistValid stays false with an explanatory PlistError) so the
+// function also behaves sanely on non-macOS hosts and minimal systems.
+func GetLaunchAgentStatus() LaunchAgentStatus {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return LaunchAgentStatus{Note: err.Error()}
+	}
+	return launchAgentStatus(filepath.Join(home, "Library", "LaunchAgents", "io.agy.byom.plist"))
+}
+
+func launchAgentStatus(plistPath string) LaunchAgentStatus {
+	st := LaunchAgentStatus{PlistPath: plistPath}
+	if _, err := os.Stat(plistPath); err == nil {
+		st.PlistExists = true
+		if _, lookErr := exec.LookPath("plutil"); lookErr != nil {
+			st.PlistError = "plutil not available; lint skipped"
+		} else if out, lintErr := runServiceCmd("plutil", "-lint", plistPath); lintErr != nil {
+			st.PlistError = formatServiceCmdOutput(out)
+		} else {
+			st.PlistValid = true
+		}
+	}
+	uid := strconv.Itoa(os.Getuid())
+	out, err := runServiceCmd("launchctl", "print", "gui/"+uid+"/io.agy.byom")
+	if err != nil {
+		st.PrintError = formatServiceCmdOutput(out)
+		return st
+	}
+	st.Loaded = true
+	parseLaunchctlPrint(string(out), &st)
+	if st.LogPath != "" {
+		if info, statErr := os.Stat(st.LogPath); statErr == nil {
+			st.LogSizeBytes = info.Size()
+		}
+	}
+	return st
+}
+
+// parseLaunchctlPrint extracts the fields doctor reports from
+// `launchctl print gui/<uid>/io.agy.byom` output.
+func parseLaunchctlPrint(out string, st *LaunchAgentStatus) {
+	for _, line := range strings.Split(out, "\n") {
+		key, val, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		key, val = strings.TrimSpace(key), strings.TrimSpace(val)
+		switch key {
+		case "state":
+			st.State = val
+		case "pid":
+			st.PID, _ = strconv.Atoi(val)
+		case "runs":
+			st.Runs, _ = strconv.Atoi(val)
+		case "last exit code":
+			st.LastExitCode, _ = strconv.Atoi(val)
+		case "stdout path":
+			st.LogPath = val
+		case "properties":
+			for _, p := range strings.Split(val, "|") {
+				switch strings.TrimSpace(p) {
+				case "keepalive":
+					st.KeepAlive = true
+				case "runatload":
+					st.RunAtLoad = true
+				}
+			}
+		}
 	}
 }
 
@@ -160,7 +269,9 @@ func installLaunchAgent(absBin string) (string, error) {
 	logPath := filepath.Join(logDir, "agy-byom.log")
 	plistPath := filepath.Join(dir, "io.agy.byom.plist")
 	content := buildLaunchAgentPlist(absBin, logPath)
-	if err := os.WriteFile(plistPath, []byte(content), 0o644); err != nil {
+	// Atomic replace so a crash mid-write can never leave a truncated plist
+	// that launchd silently refuses to load at next login.
+	if err := writeFileAtomicPreserveMode(plistPath, []byte(content), 0o644); err != nil {
 		return "", err
 	}
 	uid := strconv.Itoa(os.Getuid())

@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -346,6 +347,15 @@ func cmdDoctor(args []string) error {
 	dangling := danglingRoutingRefs(cfg)
 	plugin := installedPluginStatus()
 	st := antigravity.GetSyncStatus(cfg)
+	trust := inspectDoctorTrustStore(store.Path())
+
+	// Read-only launchd health on macOS: doctor must be able to tell a
+	// supervised LaunchAgent apart from an ephemeral `agy-byom serve`.
+	var launchd *antigravity.LaunchAgentStatus
+	if runtime.GOOS == "darwin" {
+		la := antigravity.GetLaunchAgentStatus()
+		launchd = &la
+	}
 
 	siwc := auth.NewSIWCManager(auth.DefaultChatGPTAccountsPath(filepath.Dir(store.Path())), nil)
 	chatgptAccounts, _ := siwc.List()
@@ -384,7 +394,9 @@ func cmdDoctor(args []string) error {
 			"antigravity":     st,
 			"plugin":          plugin,
 			"chatgptAccounts": chatgptAccounts,
+			"trustStore":      trust,
 			"gatewayOnline":   gatewayOnline,
+			"launchd":         launchd,
 			"endpoint":        base,
 			"probes":          probes,
 			"warnings":        dangling,
@@ -412,6 +424,22 @@ func cmdDoctor(args []string) error {
 	for _, w := range dangling {
 		fmt.Printf("  ! %s\n", w)
 	}
+	if launchd != nil {
+		switch {
+		case !launchd.PlistExists:
+			fmt.Println("[LaunchAgent]      - Not installed (gateway will not survive logout/reboot; run `agy-byom install`)")
+		case !launchd.Loaded:
+			fmt.Printf("[LaunchAgent]      ✗ Plist at %s but job not loaded (%s)\n", launchd.PlistPath, launchd.PrintError)
+		default:
+			fmt.Printf("[LaunchAgent]      ✓ %s (pid=%d, runs=%d, lastExit=%d, keepAlive=%v)\n", launchd.State, launchd.PID, launchd.Runs, launchd.LastExitCode, launchd.KeepAlive)
+			if !launchd.PlistValid {
+				fmt.Printf("  ! Plist failed lint: %s\n", launchd.PlistError)
+			}
+			if launchd.LogPath != "" {
+				fmt.Printf("  Log: %s (%d bytes, no rotation)\n", launchd.LogPath, launchd.LogSizeBytes)
+			}
+		}
+	}
 	fmt.Printf("[Antigravity Plugin] %s\n", plugin.Summary())
 	fmt.Printf("[ChatGPT OAuth]    %d account(s) saved\n", len(chatgptAccounts))
 	fmt.Printf("[Antigravity App]  %s (inSync=%v, synced=%d, pending=%d)\n", st.SettingsPath, st.InSync, len(st.SyncedKeys), len(st.PendingKeys))
@@ -423,6 +451,15 @@ func cmdDoctor(args []string) error {
 		}
 	} else {
 		fmt.Println("[Antigravity IDE]  - Not detected (App 2.0 / CLI integration only)")
+	}
+	if trust.Checked && trust.Available {
+		fmt.Printf("[Trust Store]      bundle=%d certs, keychain=%d certs, keychain-only CAs=%d\n", trust.BundleCerts, trust.KeychainCerts, trust.MissingSubjects)
+		for _, s := range trust.MissingSample {
+			fmt.Printf("  ! Keychain-only CA not in SSL_CERT_FILE bundle: %s\n", s)
+		}
+		if trust.Note != "" {
+			fmt.Printf("  ! %s\n", trust.Note)
+		}
 	}
 
 	if gatewayOnline {
@@ -441,6 +478,20 @@ func cmdDoctor(args []string) error {
 		return errSilent
 	}
 	return nil
+}
+
+// inspectDoctorTrustStore locates the local TLS bundle the same way the
+// gateway does (main.go: `LoadDualTLSConfig(filepath.Dir(store.Path()))`,
+// with AGY_BYOM_CONFIG_DIR taking precedence inside config.DefaultConfigDir)
+// and runs the read-only macOS Keychain-vs-bundle comparison. Informational
+// only: it never affects the doctor exit status.
+func inspectDoctorTrustStore(storePath string) antigravity.TrustStoreStatus {
+	cfgDir := strings.TrimSpace(os.Getenv("AGY_BYOM_CONFIG_DIR"))
+	if cfgDir == "" {
+		cfgDir = filepath.Dir(storePath)
+	}
+	bundle := filepath.Join(antigravity.DefaultCertsDir(cfgDir), "ca-bundle.pem")
+	return antigravity.InspectTrustStoreGap(bundle)
 }
 
 // probeProviderModel asks the running gateway to probe one model and always

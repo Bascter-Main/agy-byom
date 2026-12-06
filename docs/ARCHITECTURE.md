@@ -39,11 +39,13 @@ Antigravity ships as three separate products; `ApplySync` enables all detected o
 
 | Surface | Mechanism | Files touched |
 |---|---|---|
-| **Desktop App 2.0** | Fail-safe shell env hook injects `CLOUD_CODE_URL` / `GOOGLE_GEMINI_BASE_URL` / `AICODE_ENDPOINT_URL` only when `ANTIGRAVITY_RESOLVING_ENVIRONMENT=1` and `/healthz` responds; scrubs them in child terminals | `env.sh` + login/interactive RC marker block (`envhook.go`) |
+| **Desktop App 2.0 / IDE env resolution** | Fail-safe shell env hook injects `CLOUD_CODE_URL` / `GOOGLE_GEMINI_BASE_URL` / `AICODE_ENDPOINT_URL` only when `ANTIGRAVITY_RESOLVING_ENVIRONMENT=1`, or `VSCODE_RESOLVING_ENVIRONMENT=1` with an Antigravity IDE code-cache/NLS path (IDE 2.9+; other VS Code forks stay untouched), and `/healthz` responds; scrubs them in child shells that source the hooked RC files — non-login non-interactive children (`zsh -c`) are not covered (see `docs/TROUBLESHOOTING_MACOS.md`) | `env.sh` + login/interactive RC marker block (`envhook.go`) |
 | **CLI (`agy`)** | `customModelsConfig.customModels` entries with `gemini-api://http://127.0.0.1:<port>/models/<id>` names | `~/.gemini/antigravity-cli/settings.json` (`settings.go`) |
 | **Antigravity IDE** (VS Code-based editor) | Two documented user settings merged into the IDE `settings.json`: `jetski.cloudCodeUrl` → gateway (catalog + executor roles flow through the same CloudCode injection as App 2.0), and `codeiumDev.languageServerEnv` → `GEMINI_API_KEY=agy-byom-local` + `GOOGLE_GEMINI_BASE_URL` so the IDE language server's `gemini-api://` client reaches the gateway | `~/.config/Antigravity IDE/User/settings.json` (Linux), `%APPDATA%\Antigravity IDE\User\settings.json` (Windows), `~/Library/Application Support/Antigravity IDE/User/settings.json` (macOS) (`idesettings.go`) |
 
 IDE sync safety rules: every unrelated settings key is preserved (JSONC comments/trailing commas are parsed, values round-tripped); a one-time `0600` `.agy-byom.bak` backup is kept; a real user-provided `GEMINI_API_KEY` or non-loopback `GOOGLE_GEMINI_BASE_URL` is never overwritten or removed; an unparseable file is left byte-identical and reported. OAuth tokens live in the IDE's state database and are never read or written. Restart the IDE once after applying so the language server picks up the new endpoint and env.
+
+Shell-hook scope: the env hook is delivered through login/interactive RC files only (`$ZDOTDIR/.zlogin` + `.zshrc` for zsh). Non-login non-interactive children (`zsh -c`, task runners) never source those files and therefore never run the scrub; they inherit whatever env their parent had. The injected `JETSKI_MCP_ENV_RESTORE_PREFIX`/`JETSKI_MCP_ENV_RESTORE_VARS` pair lets the Antigravity MCP launcher restore originals for the processes it spawns. Hook files are regenerated on every `ApplySync` (install / sync-antigravity / config change), so a binary upgrade takes effect on the next sync — a long-running gateway from before the upgrade keeps the old generated `env.sh` until then.
 
 ### C. Prompt Cache Behavior (what is and is not touched)
 
@@ -60,7 +62,7 @@ There are three distinct "cache" concepts; agy-byom only manages the third:
 ## 2. Antigravity Plugin & BYOM Studio (`plugin/`)
 
 The bundled Antigravity plugin gives you an all-in-one **BYOM Studio** control plane directly inside Antigravity IDE alongside agent observability tools:
-- **BYOM Studio Sidecar (`plugin/sidecars/byom_studio/`)**: host-themed 3-tab UI tailored for the Antigravity side pane (`Models`, `Connect`, `More` → `Usage` / `Activity` / `Routing` / `Integration`) — configure any custom provider and API dialect (`anthropic-messages`, `openai-compatible`, `openai-responses`, or ChatGPT OAuth), toggle models with immediate sync, manage custom headers & thinking parameters behind progressive disclosure, tune guardrails, sync `settings.json`, and monitor live telemetry without opening an external browser.
+- **BYOM Studio Sidecar (`plugin/sidecars/byom_studio/`)**: host-themed 5-tab UI tailored for the Antigravity side pane (`Models`, `Usage`, `Connect`, `More` → `Activity` / `Routing` / `Integration`, `Advanced`) — configure any custom provider and API dialect (`anthropic-messages`, `openai-compatible`, `openai-responses`, or ChatGPT OAuth), toggle models with immediate sync, manage custom headers & thinking parameters behind progressive disclosure, tune guardrails, sync `settings.json`, and monitor live telemetry without opening an external browser.
 - **MCP Server (`plugin/mcp_config.json`)**: exposes read-only tools `byom_status`, `byom_stats`, and `byom_routes` for agents.
 - **No lifecycle hooks**: plugin versions ≤ 1.0.0 shipped a `SessionStart` status-banner hook, but the Antigravity IDE language server (2.5.x) panics (`type mismatch: cannot convert string to message` in its proto scrubber) when a hook returns an `injectSteps` payload — killing the chat session ("Failed to fetch"). The plugin no longer registers any hooks; `install-plugin` removes stale `hooks.json` from older installs, and `agy-byom hook session-start` is a `{}` no-op for backward compatibility. Status lives in the Studio UI and MCP tools.
 
@@ -75,6 +77,12 @@ The bundled Antigravity plugin gives you an all-in-one **BYOM Studio** control p
 | Outbound SSRF | Remote URLs require `https://`; cloud metadata / link-local hosts blocked; `CheckRedirect` re-validates every hop, blocks pivots to loopback/private IPs, and strips credentials cross-host | `internal/config/validate.go`, `server.go` |
 | Secret Hygiene | `SecretString` masks API keys; `ProviderConfig.MarshalJSON` masks all `CustomHeaders`; `0600` vault in `0700` dir with atomic writes and symlink rejection | `internal/config/secret.go`, `types.go`, `store.go` |
 | Telemetry Privacy | Prompts are never persisted; `sanitizeTelemetryError` redacts/strips upstream HTTP 4xx/5xx body echoes before saving `metrics.json` | `internal/server/proxy.go`, `internal/telemetry/store.go` |
+
+### Local loopback TLS & the macOS trust-store split
+
+`internal/server/tls.go` multiplexes plain HTTP and TLS (ALPN `h2` + `http/1.1`, min TLS 1.2) on the single loopback port by peeking the first byte (`0x16` ⇒ TLS). `internal/antigravity/localcerts.go` generates an ECDSA P-256 local CA (10y, `pathlen:0`) and a server leaf (825d, SANs `127.0.0.1`, `::1`, `localhost`), then builds `ca-bundle.pem` = system PEM bundle + local CA; the desktop hook exports it as `SSL_CERT_FILE` so Antigravity's gRPC clients trust local TLS without disabling system CAs.
+
+On macOS the system bundle is `/etc/ssl/cert.pem` — a static PEM snapshot, **not** the Keychain. Security.framework clients (Safari, Chromium) trust the Keychain and ignore `SSL_CERT_FILE` entirely, so the two trust stores diverge: Keychain-only CAs (corporate/MDM-added, and some Apple-managed roots) are untrusted by bundle consumers, and the local CA is untrusted by Keychain consumers (by design — it is never installed into the Keychain). `doctor` surfaces the gap read-only (`InspectTrustStoreGap`, `security find-certificate -a -p`); see `docs/CROSS_PLATFORM.md` for the operator workaround.
 
 ---
 

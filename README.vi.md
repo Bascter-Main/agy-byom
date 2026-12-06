@@ -30,14 +30,14 @@ Mục 6 trong điều khoản quy định về Acceptable Use, Abuse và Third-P
 - Bạn luôn làm việc trong đúng Google Antigravity App 2.0, IDE hoặc CLI chính chủ. Các file `Antigravity.app`, `app.asar` hay `language_server` không bao giờ bị patch, nên app vẫn tự cập nhật bình thường.
 - `agy-byom` không đọc, không lưu và không xuất OAuth token Google của bạn. Request tới Gemini hoặc Claude gốc đi thẳng theo phiên đăng nhập chính chủ của Antigravity.
 - Thay vì lấy quota Google ra ngoài dùng, `agy-byom` đưa tài nguyên bên ngoài của chính bạn vào trong Antigravity (API key riêng, GPU chạy local hoặc tài khoản ChatGPT của bạn), nên thực tế còn giảm tải cho quota Google.
-- Gateway chỉ lắng nghe nội bộ tại `127.0.0.1:24180`, không đẩy prompt qua máy chủ trung gian. File lưu key đặt quyền `0600`, không ghi log nội dung prompt ra đĩa, và lệnh `agy-byom uninstall` trả nguyên trạng cấu hình từ bản sao lưu `.agy-byom.bak`.
+- Gateway chỉ lắng nghe nội bộ tại `127.0.0.1:24180`, không đẩy prompt qua máy chủ trung gian. File lưu key đặt quyền `0600`, không ghi log nội dung prompt ra đĩa, và lệnh `agy-byom uninstall` gỡ sạch mọi thiết lập do chính nó thêm vào (bản sao lưu `.agy-byom.bak` tạo một lần vẫn được giữ cạnh mỗi file đã sửa).
 
 ## Các tính năng chính
 
 - Dịch giao thức Gemini của Antigravity sang Anthropic Messages (`/v1/messages` hỗ trợ prompt cache trượt và adaptive thinking), OpenAI Chat Completions (`/v1/chat/completions`) và OpenAI Responses API (`/v1/responses`).
 - Quản lý pool nhiều tài khoản ChatGPT qua Codex OAuth (dùng được trên gói Free, Plus và Pro) hoặc nhập từ `~/.codex/auth.json`. Hỗ trợ xoay vòng Fill-First hoặc Round-Robin (có sticky window để giữ prompt cache), tự đặt cooldown khi gặp HTTP 429 và xem thanh % quota còn lại kèm thời gian reset của từng tài khoản ngay trong tab `Usage`.
 - Chọn model BYOM cho cả vai trò Orchestrator lẫn Executor (hoặc ghép chung với Gemini/Claude gốc) và chạy trong `/swarm`. Dữ liệu replay nằm trong `ReplayCache` có giới hạn bộ nhớ phía server thay vì nhét vào trường `thoughtSignature` của Gemini, tránh lỗi `HTTP 400 INVALID_THOUGHT_SIGNATURE` khi đổi model giữa phiên.
-- Giao diện sidecar BYOM Studio gồm 4 tab (`Models`, `Usage`, `Connect`, `More`) ăn trực tiếp theo theme Sáng/Tối của Antigravity. Gạt công tắc trong `Models` sẽ lưu và áp dụng ngay; tab `Usage` tách số liệu request, tỉ lệ trúng cache, độ trễ, token theo từng provider và từng tài khoản ChatGPT.
+- Giao diện sidecar BYOM Studio gồm 5 tab (`Models`, `Usage`, `Connect`, `More`, `Advanced`) ăn trực tiếp theo theme Sáng/Tối của Antigravity. Gạt công tắc trong `Models` sẽ lưu và áp dụng ngay; tab `Usage` tách số liệu request, tỉ lệ trúng cache, độ trễ, token theo từng provider và từng tài khoản ChatGPT.
 - Tự quét Ollama, LM Studio, vLLM và llama.cpp đang chạy trên localhost, chạy bài kiểm tra gọi tool thật (`Test tools` hoặc `agy-byom test-tools --json`), và cung cấp bộ MCP tool chỉ đọc (`byom_status`, `byom_stats`, `byom_routes`).
 
 ## Hình ảnh thực tế
@@ -76,10 +76,24 @@ Dùng trực tiếp model BYOM (như `byom/gpt-6-luna`) trong `/swarm` song song
 
 ## Cài đặt
 
-**Linux / macOS:**
+**Linux:**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.sh | bash
+```
+
+**macOS:**
+
+> **Lỗi đã biết:** trên máy Mac nguyên bản (không cài `coreutils` qua Homebrew), script cài đặt ở các bản phát hành đến v1.4.0 sẽ dừng âm thầm ngay sau dòng `==> Installing agy-byom …` — máy thiếu `sha256sum` nên script thoát trước khi kịp dùng phương án dự phòng `shasum`, và không có gì được cài. Trong khi chờ bản phát hành sửa lỗi installer, hãy dùng cách **Tự build từ mã nguồn** bên dưới (cần Go 1.26+), hoặc chạy one-liner với `AGY_BYOM_SKIP_CHECKSUM=1` (bỏ qua kiểm tra toàn vẹn — không khuyến khích). Xem [hướng dẫn xử lý sự cố macOS](docs/TROUBLESHOOTING_MACOS.md).
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.sh | bash
+```
+
+Sau khi cài, hãy bảo đảm `~/.local/bin` nằm trong `PATH` — macOS mặc định không có thư mục này. Với zsh (shell mặc định):
+
+```bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc
 ```
 
 **Windows (PowerShell):**
@@ -88,7 +102,7 @@ curl -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.sh | b
 irm https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.ps1 | iex
 ```
 
-Script cài đặt sẽ tải bản [release mới nhất](https://github.com/minhdevtry/agy-byom/releases/latest), đối chiếu mã băm SHA-256 với `SHA256SUMS.txt` (tự dừng nếu lệch checksum trừ khi đặt `AGY_BYOM_SKIP_CHECKSUM=1`), cài dịch vụ nền người dùng (`systemd --user` trên Linux, `LaunchAgent` trên macOS, Startup trên Windows), cài plugin BYOM Studio và đồng bộ cho Antigravity App 2.0, IDE và CLI.
+Script cài đặt sẽ tải bản [release mới nhất](https://github.com/minhdevtry/agy-byom/releases/latest), đối chiếu mã băm SHA-256 với `SHA256SUMS.txt` (tự dừng nếu lệch checksum trừ khi đặt `AGY_BYOM_SKIP_CHECKSUM=1`), cài dịch vụ nền người dùng (`systemd --user` trên Linux, `LaunchAgent` trên macOS, Startup trên Windows), cài plugin BYOM Studio và đồng bộ cho Antigravity App 2.0, IDE và CLI. Trên macOS, xem [docs/TROUBLESHOOTING_MACOS.md](docs/TROUBLESHOOTING_MACOS.md) nếu có gì bất thường (dịch vụ nền, shell hook, chứng chỉ TLS nội bộ).
 
 <details>
 <summary>Tự build từ mã nguồn (cần Go 1.26+)</summary>
@@ -142,6 +156,7 @@ agy-byom chatgpt login
 agy-byom chatgpt models --add --sync
 
 # Kiểm tra trạng thái gateway, đồng bộ và probe trực tiếp từng provider
+# (Lưu ý macOS: doctor chưa kiểm tra bản thân LaunchAgent)
 agy-byom doctor --json
 ```
 
@@ -158,7 +173,7 @@ Các giá trị `--preset` hỗ trợ sẵn: `anthropic`, `openai`, `openai-resp
 | `agy-byom chatgpt <login\|status\|models\|use\|logout>` | Quản lý tài khoản ChatGPT OAuth, pool xoay vòng và model |
 | `agy-byom agy [--model ...]` | Chạy phiên `agy` CLI tách biệt đi qua `agy-byom` |
 | `agy-byom sync-antigravity [--remove] [--unlock-orchestrator]` | Áp dụng hoặc gỡ tích hợp khỏi App 2.0, IDE và CLI; tùy chọn mở khóa chế độ Orchestrator |
-| `agy-byom status` / `doctor [--json]` | Xem trạng thái chạy, trạng thái đồng bộ và kết quả probe |
+| `agy-byom status` / `doctor [--json]` | Xem trạng thái chạy, trạng thái đồng bộ và kết quả probe (macOS: chưa kiểm tra LaunchAgent — xem [xử lý sự cố](docs/TROUBLESHOOTING_MACOS.md)) |
 | `agy-byom install` / `uninstall [--purge]` | Cài đặt hoặc gỡ sạch dịch vụ nền và các tích hợp |
 | `agy-byom install-plugin` | Cài hoặc cập nhật plugin BYOM Studio cho Antigravity |
 | `agy-byom mcp` | Chạy MCP server stdio chỉ đọc (`byom_status`, `byom_stats`, `byom_routes`) |
@@ -171,7 +186,7 @@ Bật bằng một trong các cách:
 
 - **BYOM Studio** → tab *Advanced* → bật **Unlock Orchestrator mode (free tiers)** → *Save & Apply*, rồi khởi động lại Antigravity.
 - **CLI**: `agy-byom sync-antigravity --unlock-orchestrator` (dùng `--unlock-orchestrator=false` để tắt; cũng có trên `agy-byom install`).
-- **Config**: đặt `antigravity.unlockOrchestrator: true` trong `~/.config/agy-byom/config.json`.
+- **Config**: đặt `antigravity.unlockOrchestrator: true` trong file cấu hình — `~/.config/agy-byom/config.json` trên Linux, `~/Library/Application Support/agy-byom/config.json` trên macOS.
 
 Khi bật:
 
