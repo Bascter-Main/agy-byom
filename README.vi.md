@@ -233,7 +233,7 @@ agy-byom doctor --json      # masks every API key and token
 agy-byom check-update
 ```
 
-Thu thập hệ điều hành và kiến trúc, kết quả `agy-byom --version`, bạn đang dùng Antigravity Desktop App hay IDE, kết quả `doctor --json`, lỗi chính xác (payload **Copy debug info** trong BYOM Studio là lựa chọn tốt nhất), và các bước tái hiện lỗi. Hãy loại bỏ API key, OAuth token, cookie, địa chỉ email cá nhân và hostname nội bộ trước khi chia sẻ.
+Thu thập hệ điều hành và kiến trúc, kết quả `agy-byom --version`, bạn đang dùng Antigravity Desktop App hay IDE, nguồn cài đặt (`build.origin`: `release` hay `source`, từ `doctor --json`), kết quả `doctor --json`, lỗi chính xác (payload **Copy debug info** trong BYOM Studio là lựa chọn tốt nhất), và các bước tái hiện lỗi. Hãy loại bỏ API key, OAuth token, cookie, địa chỉ email cá nhân và hostname nội bộ trước khi chia sẻ.
 
 Sau đó gửi issue:
 
@@ -242,6 +242,9 @@ Sau đó gửi issue:
   gh issue create --repo minhdevtry/agy-byom --title "<title>" --body "<body>"
   ```
 - **Không có `gh`** — dùng [mẫu báo lỗi](https://github.com/minhdevtry/agy-byom/issues/new?template=bug_report.md).
+- **Không có GitHub / không có git (gửi qua email)** — gửi tới **`minhdevtry+bug@gmail.com`** với `agy-byom` trong tiêu đề (ví dụ `[agy-byom][bug] <tóm tắt> (v<phiên bản>, <os>/<arch>)`) và dòng `Repository: minhdevtry/agy-byom` ở đầu nội dung.
+
+Không cần thiết lập môi trường lập trình: agent `agy-byom` của Antigravity có thể tự kiểm tra hệ điều hành, phiên bản và nguồn cài đặt (`release` hay `source`), hỏi thêm chi tiết cần thiết, loại bỏ thông tin bí mật, rồi soạn sẵn một `gh` issue hoặc email gửi tới `minhdevtry+bug@gmail.com` để bạn duyệt trước khi gửi.
 
 **Pull request:**
 

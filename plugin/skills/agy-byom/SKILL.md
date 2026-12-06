@@ -1,6 +1,6 @@
 ---
 name: agy-byom
-description: Configure, monitor, update, and diagnose the local agy-byom gateway for custom BYOM/BYOK models, local LLMs, and ChatGPT subscriptions in Google Antigravity. Use for provider setup, gateway health, cache hit rate, latency, routing, version and update checks, and filing a GitHub issue for a persistent bug.
+description: Configure, monitor, update, and diagnose the local agy-byom gateway for custom BYOM/BYOK models, local LLMs, and ChatGPT subscriptions in Google Antigravity. Use for provider setup, gateway health, cache hit rate, latency, routing, version and update checks, and filing a bug report (GitHub issue or email) for a persistent bug.
 ---
 
 # agy-byom Agent Playbook
@@ -41,28 +41,37 @@ When shell access is available, all common setup and diagnostics tasks run clean
   - Windows: `irm https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.ps1 | iex`
 - `agy-byom check-update` forces an on-demand check; `AGY_BYOM_NO_UPDATE_CHECK=1` turns the check off entirely.
 
-## 5. Troubleshooting & Filing a GitHub Issue
+## 5. Troubleshooting & Filing a Bug Report
 
-**Step 1 — Check the version before diagnosing.** Read `update.updateAvailable` from `byom_status`, and run `agy-byom --version` plus `agy-byom doctor --json`. When an update is available, say so and recommend updating first: an outdated build is the cheapest fix.
+**Step 1 — Confirm it is an `agy-byom` bug.** File only for gateway/proxy/translator errors, Antigravity sync/hook breakage, plugin/sidecar/MCP bugs, install/update failures, routing/circuit-breaker bugs, or native-model interference. When the root cause is user-side or external — provider API credits exhausted or billing limit, invalid/expired API key, upstream provider outage, local internet disconnect — explain the cause and its fix instead of filing. Done when the failure is attributed to `agy-byom` itself.
 
-**Step 2 — Collect a redacted diagnostic summary.** Include all of:
+**Step 2 — Check for updates first.** Read `update.updateAvailable` from `byom_status`, or run `agy-byom check-update --json`. When a newer release exists, recommend updating and retesting before filing: an outdated build is the cheapest fix.
+
+**Step 3 — Auto-investigate environment & install origin.** Collect on your own, without asking the user:
 
 - OS and architecture (e.g. `macOS 14.7 arm64`, `Ubuntu 24.04 x86_64`)
-- `agy-byom --version` output
 - Whether the user runs the Antigravity **Desktop App** or the Antigravity **IDE**
-- `agy-byom doctor --json` output
+- `agy-byom --version`
+- `agy-byom doctor --json` (masks secrets), including `build.origin` (`release` vs `source`), `build.vcsRevision`, and `build.vcsModified`
 - The relevant `byom_stats` / `byom_routes` output for the failing request
 - The exact error text — the Studio **Copy debug info** payload when available
-- Steps to reproduce
 
-Before anything leaves the machine, strip API keys, OAuth tokens, cookies, personal email addresses, and private hostnames or paths.
+**Release vs self-built:** when `build.origin == "source"`, `build.vcsModified == true`, or a local repo clone is found, inspect the source: `git rev-parse HEAD`, `git status --short`, `git log --oneline origin/main..HEAD`, and a redacted `git diff`. Analyze and explicitly explain **why** this machine's code differs from upstream (local patch, agent workaround, uncommitted edits) — the local modification may itself be the bug.
 
-**Step 3 — File it, with the user's confirmation.** When the `gh` CLI and git are available, draft a clear title and body, show both to the user, and file only after the user confirms:
+**Step 4 — Ask the user, redact, get approval.** Ask the user to describe the exact scenario in detail: what they were doing, which model/provider failed, when it started, consistent vs intermittent, and any **Copy debug info** payload. Before anything leaves the machine, strip API keys, OAuth tokens, cookies, unrelated personal email addresses, and private hostnames or paths. Present the full drafted report and let the user review, edit, and explicitly approve it before sending.
 
-```bash
-gh issue create --repo minhdevtry/agy-byom --title "<title>" --body "<body>"
-```
+**Step 5 — Route delivery.**
 
-Without `gh`, hand the user the same title and body to paste into the [bug report template](https://github.com/minhdevtry/agy-byom/issues/new?template=bug_report.md).
+- **Priority 1 — `gh` CLI** (installed and authenticated per `gh auth status`): file directly after approval:
+  ```bash
+  gh issue create --repo minhdevtry/agy-byom --title "<title>" --body "<body>"
+  ```
+  With git but no `gh`, hand the user the same title and body for the [bug report template](https://github.com/minhdevtry/agy-byom/issues/new?template=bug_report.md).
+- **Priority 2 — Email fallback** (no `git`/`gh`, or a non-dev user): package an email:
+  - **To:** `minhdevtry+bug@gmail.com`
+  - **Subject:** `[agy-byom][bug] <short summary> (v<version>, <os>/<arch>)`
+  - **Body:** first line `Repository: minhdevtry/agy-byom`, then User Scenario; Environment & Install Origin (OS/arch, App vs IDE, version, `release` vs `source`, plus redacted `git diff` and the reason analysis when modified); Redacted Diagnostics (`doctor --json`, `byom_status`/`byom_stats`, exact error / debug info); Steps to Reproduce.
 
-Done means: the issue is filed — or handed over as ready-to-paste text — with a redacted diagnostic summary and reproducible steps, and the user knows what happens next.
+  When an email/Gmail tool is connected in Antigravity, offer to send or draft it through that tool after explicit user confirmation; otherwise output the ready-to-copy To / Subject / Body, and offer to save a local redacted `.txt` file when the body is long.
+
+Done means: the issue is filed — or the email is sent, drafted, or handed over as ready-to-copy text — with a redacted diagnostic summary and reproducible steps, after explicit user approval, and the user knows what happens next.
