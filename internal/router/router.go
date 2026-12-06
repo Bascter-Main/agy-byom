@@ -14,6 +14,7 @@ type ResolvedTarget struct {
 	Ref            string // "provider/model"
 	Reason         string // "direct", "tier:flash", "background-guard", "multimodal-reroute", "default", "fallback"
 	EffortOverride string
+	SubagentMode   string
 }
 
 type Plan struct {
@@ -45,6 +46,22 @@ func Resolve(cfg config.Config, requestedModel string, sig protocol.RequestSigna
 				t.EffortOverride = "minimal"
 			}
 			primary = &t
+		}
+	}
+
+	subagentMode := NormalizeSubagentMode(sig.SubagentMode)
+	var subagentEffort string
+	if primary == nil {
+		if route, ok := ResolveSubagentRoute(cfg, subagentMode); ok {
+			subagentEffort = route.Effort
+			if route.Model != "" {
+				if target, found := lookupTarget(catalog, route.Model); found {
+					t := target
+					t.Reason = "subagent:" + subagentMode
+					t.EffortOverride = route.Effort
+					primary = &t
+				}
+			}
 		}
 	}
 
@@ -134,18 +151,23 @@ func Resolve(cfg config.Config, requestedModel string, sig protocol.RequestSigna
 		return Plan{}, fmt.Errorf("could not resolve target model for %q", requestedModel)
 	}
 
+	if subagentEffort != "" && primary.EffortOverride == "" {
+		primary.EffortOverride = subagentEffort
+	}
+
 	// 5. Multimodal auto-routing: if request has image/video and primary lacks it,
-	// transparently reroute to the configured multimodal model (e.g., qwen4-max).
+	// transparently reroute to a capable target, preferring configured fallbacks.
 	needsImage := sig.HasImage && !primary.Model.SupportsMedia("image")
 	needsVideo := sig.HasVideo && !primary.Model.SupportsMedia("video")
 	if cfg.Routing.MultimodalAutoRoute && (needsImage || needsVideo) {
-		if mm, ok := lookupTarget(catalog, cfg.Routing.MultimodalModel); ok {
-			if (!sig.HasImage || mm.Model.SupportsMedia("image")) && (!sig.HasVideo || mm.Model.SupportsMedia("video")) {
-				mm.Reason = "multimodal-reroute"
-				primary = &mm
-			}
+		allowFallbackSearch := strings.HasPrefix(primary.Reason, "subagent:") && cfg.Routing.FallbackEnabled
+		if mm, ok := findMultimodalTarget(cfg, catalog, sig, guard, allowFallbackSearch); ok {
+			mm.EffortOverride = primary.EffortOverride
+			primary = &mm
 		}
 	}
+
+	primary.SubagentMode = subagentMode
 
 	// 6. Build fallback list
 	var fallbacks []ResolvedTarget
@@ -194,6 +216,13 @@ func Resolve(cfg config.Config, requestedModel string, sig protocol.RequestSigna
 		}
 	}
 
+	for i := range fallbacks {
+		fallbacks[i].SubagentMode = subagentMode
+		if fallbacks[i].EffortOverride == "" {
+			fallbacks[i].EffortOverride = primary.EffortOverride
+		}
+	}
+
 	// If primary provider's circuit breaker is currently open and a healthy fallback exists,
 	// promote the first healthy fallback immediately to avoid wasting latency.
 	if guard != nil && !guard.AllowProvider(primary.Provider.ID) && len(fallbacks) > 0 {
@@ -213,6 +242,78 @@ func Resolve(cfg config.Config, requestedModel string, sig protocol.RequestSigna
 		Primary:   *primary,
 		Fallbacks: fallbacks,
 	}, nil
+}
+
+func findMultimodalTarget(cfg config.Config, catalog map[string]ResolvedTarget, sig protocol.RequestSignals, guard *Guard, allowFallbackSearch bool) (ResolvedTarget, bool) {
+	capable := func(target ResolvedTarget) bool {
+		return (!sig.HasImage || target.Model.SupportsMedia("image")) &&
+			(!sig.HasVideo || target.Model.SupportsMedia("video"))
+	}
+
+	// Preserve the configured multimodal target for every request. Broader
+	// fallback scanning is opt-in to an explicit subagent route and the existing
+	// fallback policy; ordinary traffic keeps its configured route otherwise.
+	if target, ok := lookupTarget(catalog, cfg.Routing.MultimodalModel); ok && capable(target) {
+		target.Reason = "multimodal-reroute"
+		return target, true
+	}
+	if !allowFallbackSearch {
+		return ResolvedTarget{}, false
+	}
+
+	providerOpen := make(map[string]bool)
+	if guard != nil {
+		providerIDs := make([]string, 0, len(cfg.Providers))
+		seenProviders := make(map[string]bool, len(cfg.Providers))
+		for _, provider := range cfg.Providers {
+			if !seenProviders[provider.ID] {
+				providerIDs = append(providerIDs, provider.ID)
+				seenProviders[provider.ID] = true
+			}
+		}
+		for _, health := range guard.Snapshot(providerIDs) {
+			providerOpen[health.ProviderID] = health.State == BreakerOpen
+		}
+	}
+	seenTargets := make(map[string]bool)
+	var backup ResolvedTarget
+	hasBackup := false
+	consider := func(ref string) (ResolvedTarget, bool) {
+		target, ok := lookupTarget(catalog, ref)
+		if !ok || seenTargets[target.Ref] || !capable(target) {
+			return ResolvedTarget{}, false
+		}
+		seenTargets[target.Ref] = true
+		target.Reason = "multimodal-reroute"
+		if guard == nil || !providerOpen[target.Provider.ID] {
+			return target, true
+		}
+		if !hasBackup {
+			backup = target
+			hasBackup = true
+		}
+		return ResolvedTarget{}, false
+	}
+
+	for _, ref := range cfg.Routing.FallbackOrder {
+		if target, ok := consider(ref); ok {
+			return target, true
+		}
+	}
+	for _, provider := range cfg.Providers {
+		if !provider.Enabled {
+			continue
+		}
+		for _, model := range provider.Models {
+			if !model.Enabled {
+				continue
+			}
+			if target, ok := consider(provider.ID + "/" + model.ID); ok {
+				return target, true
+			}
+		}
+	}
+	return backup, hasBackup
 }
 
 func buildCatalog(cfg config.Config) map[string]ResolvedTarget {
@@ -309,6 +410,37 @@ func IsConfiguredModel(cfg config.Config, requestedModel string) bool {
 		}
 	}
 	return false
+}
+
+func ResolveSubagentRoute(cfg config.Config, mode string) (config.SubagentRouteConfig, bool) {
+	if !cfg.Routing.SubagentRoutingActive() {
+		return config.SubagentRouteConfig{}, false
+	}
+	mode = NormalizeSubagentMode(mode)
+	route, ok := cfg.Routing.SubagentRoutes[mode]
+	if !ok {
+		for key, candidate := range cfg.Routing.SubagentRoutes {
+			if NormalizeSubagentMode(key) == mode {
+				route, ok = candidate, true
+				break
+			}
+		}
+	}
+	route.Effort = strings.ToLower(strings.TrimSpace(route.Effort))
+	if !config.IsSubagentEffortSupported(route.Effort) {
+		// A legacy value remains visible in Studio but is not sent upstream.
+		route.Effort = ""
+	}
+	return route, ok && (route.Model != "" || route.Effort != "")
+}
+
+// NormalizeSubagentMode returns the canonical routing key for a subagent mode.
+func NormalizeSubagentMode(mode string) string {
+	mode = strings.ReplaceAll(strings.ToLower(strings.TrimSpace(mode)), "_", "-")
+	if mode == "custom" {
+		return "self"
+	}
+	return mode
 }
 
 func lookupTarget(catalog map[string]ResolvedTarget, key string) (ResolvedTarget, bool) {

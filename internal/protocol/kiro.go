@@ -169,7 +169,9 @@ func KiroToolNames(req *AnthropicRequest) map[string]string {
 
 // KiroThinkingBudget is how long a model thinking aloud may think.
 func KiroThinkingBudget(effort string) int {
-	switch effort {
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case "minimal":
+		return 4000
 	case "low":
 		return 10000
 	case "high":

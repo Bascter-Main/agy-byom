@@ -225,3 +225,281 @@ func TestBuildCatalogMatchesModelsPrefixID(t *testing.T) {
 		t.Fatalf("expected direct route to models/gemini-3.8-flash, got %s (%s)", plan.Primary.Ref, plan.Primary.Reason)
 	}
 }
+
+func TestSubagentRoutingDisabledIgnoresSubagentRoutes(t *testing.T) {
+	cfg := testConfig()
+	disabled := false
+	cfg.Routing.SubagentRoutingEnabled = &disabled
+	cfg.Routing.SubagentRoutes["research"] = config.SubagentRouteConfig{Model: "qwen/qwen4-max", Effort: "max"}
+	sig := protocol.RequestSignals{SubagentMode: "research", SystemPreview: "Research subagent", LastUserPreview: "Investigate this"}
+
+	plan, err := Resolve(cfg, "minimax-m3.1-flash", sig, NewGuard(cfg.Guardrails))
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if plan.Primary.Ref != "minimax/MiniMax-M3.1-Flash" || plan.Primary.Reason != "direct" || plan.Primary.EffortOverride != "" {
+		t.Fatalf("disabled subagent routing overrode direct model: %+v", plan.Primary)
+	}
+}
+
+func TestNativeGeminiRefIsNotSpecialSubagentRoute(t *testing.T) {
+	cfg := testConfig()
+	cfg.Routing.SubagentRoutes["browser"] = config.SubagentRouteConfig{Model: "native/gemini", Effort: "medium"}
+	cfg.Providers = append(cfg.Providers, config.ProviderConfig{
+		ID: "google", Name: "Google provider", Enabled: true, API: "openai-compatible",
+		BaseURL: "https://generativelanguage.googleapis.com/v1beta/openai",
+		Models:  []config.ModelConfig{{ID: "gemini-2.5-flash", Alias: "gemini-2.5-flash", Enabled: true}},
+	})
+	sig := protocol.RequestSignals{SubagentMode: "browser"}
+	plan, err := Resolve(cfg, "minimax-m3.1-flash", sig, NewGuard(cfg.Guardrails))
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if plan.Primary.Ref != "minimax/MiniMax-M3.1-Flash" || plan.Primary.Reason != "direct" {
+		t.Fatalf("legacy native/gemini route unexpectedly intercepted the request: %+v", plan.Primary)
+	}
+}
+
+func TestSubagentRouteOverridesRequestedParentModel(t *testing.T) {
+	cfg := testConfig()
+	cfg.Routing.SubagentRoutes = map[string]config.SubagentRouteConfig{
+		"browser": {Model: "qwen/qwen4-max", Effort: "max"},
+	}
+	guard := NewGuard(cfg.Guardrails)
+
+	plan, err := Resolve(cfg, "gemini-3-flash", protocol.RequestSignals{SubagentMode: "browser"}, guard)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if plan.Primary.Ref != "qwen/qwen4-max" || plan.Primary.Reason != "subagent:browser" || plan.Primary.EffortOverride != "max" {
+		t.Fatalf("browser route did not override requested tier model: %+v", plan.Primary)
+	}
+}
+
+func TestSubagentEffortSurvivesMultimodalReroute(t *testing.T) {
+	cfg := testConfig()
+	cfg.Routing.SubagentRoutes = map[string]config.SubagentRouteConfig{
+		"browser": {Model: "minimax/MiniMax-M3.1-Flash", Effort: "max"},
+	}
+	plan, err := Resolve(cfg, "minimax-m3.1-flash", protocol.RequestSignals{
+		SubagentMode: "browser",
+		HasImage:     true,
+	}, NewGuard(cfg.Guardrails))
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if plan.Primary.Reason != "multimodal-reroute" || plan.Primary.Ref != "qwen/qwen4-max" || plan.Primary.EffortOverride != "max" {
+		t.Fatalf("multimodal target lost the configured subagent effort: %+v", plan.Primary)
+	}
+}
+
+func TestMultimodalAutoRouteFindsCapableFallbackWhenMultimodalModelUnset(t *testing.T) {
+	cfg := testConfig()
+	cfg.Routing.MultimodalModel = ""
+	cfg.Routing.MultimodalAutoRoute = true
+	cfg.Routing.FallbackEnabled = true
+	cfg.Routing.FallbackOrder = []string{"qwen/qwen4-max"}
+	cfg.Routing.SubagentRoutes = map[string]config.SubagentRouteConfig{
+		"browser": {Model: "minimax/MiniMax-M3.1-Flash", Effort: "high"},
+	}
+
+	plan, err := Resolve(cfg, "minimax-m3.1-flash", protocol.RequestSignals{
+		SubagentMode: "browser",
+		HasImage:     true,
+	}, NewGuard(cfg.Guardrails))
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if plan.Primary.Reason != "multimodal-reroute" || plan.Primary.Ref != "qwen/qwen4-max" {
+		t.Fatalf("expected image-capable fallback reroute to qwen/qwen4-max, got %+v", plan.Primary)
+	}
+	if plan.Primary.EffortOverride != "high" || plan.Primary.SubagentMode != "browser" {
+		t.Fatalf("multimodal reroute lost subagent effort or mode: %+v", plan.Primary)
+	}
+}
+
+func TestOrdinaryMultimodalRequestsDoNotScanProvidersWithoutFallback(t *testing.T) {
+	for _, disabledSubagentRouting := range []bool{false, true} {
+		cfg := testConfig()
+		cfg.Routing.MultimodalModel = ""
+		cfg.Routing.MultimodalAutoRoute = true
+		cfg.Routing.FallbackEnabled = false
+		if disabledSubagentRouting {
+			disabled := false
+			cfg.Routing.SubagentRoutingEnabled = &disabled
+			cfg.Routing.SubagentRoutes["research"] = config.SubagentRouteConfig{Model: "qwen/qwen4-max", Effort: "max"}
+		}
+		sig := protocol.RequestSignals{HasImage: true}
+		if disabledSubagentRouting {
+			sig.SubagentMode = "research"
+		}
+		plan, err := Resolve(cfg, "minimax-m3.1-flash", sig, NewGuard(cfg.Guardrails))
+		if err != nil {
+			t.Fatalf("Resolve(disabled=%t): %v", disabledSubagentRouting, err)
+		}
+		if plan.Primary.Ref != "minimax/MiniMax-M3.1-Flash" || plan.Primary.Reason != "direct" {
+			t.Fatalf("ordinary request was broadly rerouted (disabled=%t): %+v", disabledSubagentRouting, plan.Primary)
+		}
+	}
+}
+
+func TestSubagentMultimodalRouteDoesNotScanFallbacksWhenDisabled(t *testing.T) {
+	cfg := testConfig()
+	cfg.Routing.MultimodalModel = ""
+	cfg.Routing.MultimodalAutoRoute = true
+	cfg.Routing.FallbackEnabled = false
+	cfg.Routing.FallbackOrder = []string{"qwen/qwen4-max"}
+	cfg.Routing.SubagentRoutes["browser"] = config.SubagentRouteConfig{Model: "minimax/MiniMax-M3.1-Flash", Effort: "high"}
+	plan, err := Resolve(cfg, "minimax-m3.1-flash", protocol.RequestSignals{SubagentMode: "browser", HasImage: true}, NewGuard(cfg.Guardrails))
+	if err != nil {
+		t.Fatalf("Resolve browser: %v", err)
+	}
+	if plan.Primary.Ref != "minimax/MiniMax-M3.1-Flash" || plan.Primary.Reason != "subagent:browser" || plan.Primary.EffortOverride != "high" {
+		t.Fatalf("disabled multimodal fallback scan changed subagent target: %+v", plan.Primary)
+	}
+}
+
+func TestSubagentEffortSurvivesFallback(t *testing.T) {
+	cfg := testConfig()
+	cfg.Routing.SubagentRoutes = map[string]config.SubagentRouteConfig{
+		"research": {Model: "minimax/MiniMax-M3.1-Flash", Effort: "high"},
+	}
+	cfg.Routing.FallbackEnabled = true
+	cfg.Routing.FallbackOrder = []string{"qwen/qwen4-max"}
+
+	plan, err := Resolve(cfg, "minimax-m3.1-flash", protocol.RequestSignals{SubagentMode: "research"}, NewGuard(cfg.Guardrails))
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if len(plan.Fallbacks) == 0 || plan.Fallbacks[0].EffortOverride != "high" {
+		t.Fatalf("fallback target lost the configured subagent effort: %+v", plan.Fallbacks)
+	}
+}
+
+func TestSubagentEffortSurvivesBreakerFailover(t *testing.T) {
+	cfg := testConfig()
+	cfg.Routing.SubagentRoutes = map[string]config.SubagentRouteConfig{
+		"research": {Model: "minimax/MiniMax-M3.1-Flash", Effort: "high"},
+	}
+	cfg.Routing.FallbackEnabled = true
+	cfg.Routing.FallbackOrder = []string{"qwen/qwen4-max"}
+	guard := NewGuard(cfg.Guardrails)
+	for i := 0; i < cfg.Guardrails.BreakerFailureLimit; i++ {
+		guard.RecordFailure("minimax", "503 upstream")
+	}
+
+	plan, err := Resolve(cfg, "minimax-m3.1-flash", protocol.RequestSignals{SubagentMode: "research"}, guard)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if plan.Primary.Reason != "breaker-failover" || plan.Primary.Ref != "qwen/qwen4-max" || plan.Primary.EffortOverride != "high" {
+		t.Fatalf("breaker failover lost the configured subagent effort: %+v", plan.Primary)
+	}
+}
+
+func TestSubagentRouteAcceptsUnderscoreModeAlias(t *testing.T) {
+	cfg := testConfig()
+	cfg.Routing.SubagentRoutes = map[string]config.SubagentRouteConfig{
+		"run-workflow": {Model: "qwen/qwen4-max", Effort: "max"},
+	}
+	plan, err := Resolve(cfg, "minimax-m3.1-flash", protocol.RequestSignals{SubagentMode: "run_workflow"}, NewGuard(cfg.Guardrails))
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if plan.Primary.Ref != "qwen/qwen4-max" || plan.Primary.EffortOverride != "max" {
+		t.Fatalf("underscore mode alias was not routed: %+v", plan.Primary)
+	}
+}
+
+func TestSubagentRouteSelfFallbackAndEffortOnly(t *testing.T) {
+	cfg := testConfig()
+	cfg.Routing.SubagentRoutes = map[string]config.SubagentRouteConfig{
+		"self":     {Model: "qwen/qwen4-max", Effort: "high"},
+		"research": {Effort: "max"},
+		"browser":  {},
+	}
+	guard := NewGuard(cfg.Guardrails)
+
+	for _, mode := range []string{"self", "custom"} {
+		plan, err := Resolve(cfg, "minimax-m3.1-flash", protocol.RequestSignals{SubagentMode: mode}, guard)
+		if err != nil {
+			t.Fatalf("Resolve(%s): %v", mode, err)
+		}
+		if plan.Primary.Ref != "qwen/qwen4-max" || plan.Primary.EffortOverride != "high" {
+			t.Fatalf("%s did not use self route: %+v", mode, plan.Primary)
+		}
+	}
+
+	plan, err := Resolve(cfg, "minimax-m3.1-flash", protocol.RequestSignals{SubagentMode: "research"}, guard)
+	if err != nil {
+		t.Fatalf("Resolve research: %v", err)
+	}
+	if plan.Primary.Ref != "minimax/MiniMax-M3.1-Flash" || plan.Primary.EffortOverride != "max" {
+		t.Fatalf("effort-only route changed parent model or omitted effort: %+v", plan.Primary)
+	}
+
+	plan, err = Resolve(cfg, "gemini-3-flash", protocol.RequestSignals{SubagentMode: "browser"}, guard)
+	if err != nil {
+		t.Fatalf("Resolve empty browser route: %v", err)
+	}
+	if plan.Primary.Ref != "minimax/MiniMax-M3.1-Flash" || plan.Primary.Reason != "tier:flash" || plan.Primary.EffortOverride != "" {
+		t.Fatalf("empty route changed normal tier routing: %+v", plan.Primary)
+	}
+}
+
+func TestBackgroundGuardTakesPrecedenceOverSubagentModelRoute(t *testing.T) {
+	cfg := testConfig()
+	cfg.Routing.SubagentRoutes = map[string]config.SubagentRouteConfig{
+		"browser": {Model: "qwen/qwen4-max", Effort: "max"},
+	}
+
+	plan, err := Resolve(cfg, "qwen4-max", protocol.RequestSignals{
+		SubagentMode:  "browser",
+		SystemPreview: "Generate a short title for this conversation",
+	}, NewGuard(cfg.Guardrails))
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if plan.Primary.Ref != "minimax/MiniMax-M3.1-Flash" || plan.Primary.Reason != "background-guard" || plan.Primary.EffortOverride != "minimal" {
+		t.Fatalf("subagent route overrode background guard: %+v", plan.Primary)
+	}
+}
+
+func TestSubagentEffortSurvivesMissingOrDisabledRouteModel(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		model       string
+		disableQwen bool
+	}{
+		{name: "missing", model: "missing/model"},
+		{name: "disabled", model: "qwen/qwen4-max", disableQwen: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfig()
+			if tc.disableQwen {
+				cfg.Providers[1].Models[0].Enabled = false
+			}
+			cfg.Routing.SubagentRoutes = map[string]config.SubagentRouteConfig{
+				"research": {Model: tc.model, Effort: "max"},
+			}
+			plan, err := Resolve(cfg, "minimax-m3.1-flash", protocol.RequestSignals{SubagentMode: "research"}, NewGuard(cfg.Guardrails))
+			if err != nil {
+				t.Fatalf("Resolve: %v", err)
+			}
+			if plan.Primary.Ref != "minimax/MiniMax-M3.1-Flash" || plan.Primary.EffortOverride != "max" {
+				t.Fatalf("parent target did not retain route effort: %+v", plan.Primary)
+			}
+		})
+	}
+}
+
+func TestSubagentRoutingIgnoresUnsupportedLegacyEffort(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Routing.SubagentRoutes = map[string]config.SubagentRouteConfig{
+		"research": {Model: "p/m", Effort: "ultra"},
+	}
+	got, ok := ResolveSubagentRoute(cfg, "research")
+	if !ok || got.Model != "p/m" || got.Effort != "" {
+		t.Fatalf("legacy effort should not apply, got %+v (ok=%t)", got, ok)
+	}
+}

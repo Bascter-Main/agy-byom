@@ -24,6 +24,10 @@ var allowedAuthTypes = map[string]bool{
 
 // ValidateConfig checks all structural and security invariants before persisting.
 func ValidateConfig(cfg *Config) error {
+	return validateConfig(cfg, true)
+}
+
+func validateConfig(cfg *Config, strictSubagentEfforts bool) error {
 	if cfg == nil {
 		return errors.New("config is nil")
 	}
@@ -131,6 +135,43 @@ func ValidateConfig(cfg *Config) error {
 			}
 		}
 	}
+
+	knownSubagentModes := map[string]bool{
+		"research": true, "browser": true, "self": true, "swarm": true,
+		"image-generator": true, "run-workflow": true, "teamwork": true,
+		"boost": true, "find-skills": true,
+	}
+	normalizedSubagentRoutes := make(map[string]SubagentRouteConfig, len(cfg.Routing.SubagentRoutes))
+	seenSubagentModes := make(map[string]bool, len(cfg.Routing.SubagentRoutes))
+	for mode, route := range cfg.Routing.SubagentRoutes {
+		if strings.TrimSpace(mode) == "" {
+			return errors.New("routing.subagentRoutes mode is required")
+		}
+		canonical := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(mode)), "_", "-")
+		if canonical == "custom" {
+			canonical = "self"
+		}
+		key := mode
+		if knownSubagentModes[canonical] {
+			key = canonical
+		}
+		if seenSubagentModes[key] {
+			return fmt.Errorf("duplicate routing.subagentRoutes mode %q", key)
+		}
+		seenSubagentModes[key] = true
+		if knownSubagentModes[canonical] {
+			route.Model = strings.TrimSpace(route.Model)
+			route.Effort = strings.ToLower(strings.TrimSpace(route.Effort))
+			if strictSubagentEfforts && !IsSubagentEffortSupported(route.Effort) {
+				return fmt.Errorf("routing.subagentRoutes[%q].effort has unsupported value %q", key, route.Effort)
+			}
+			if route.Model == "" && route.Effort == "" {
+				continue
+			}
+		}
+		normalizedSubagentRoutes[key] = route
+	}
+	cfg.Routing.SubagentRoutes = normalizedSubagentRoutes
 
 	if cfg.Guardrails.MaxRequestsPerMinute < 0 {
 		return errors.New("guardrails.maxRequestsPerMinute cannot be negative")

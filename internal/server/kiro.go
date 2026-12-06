@@ -80,9 +80,16 @@ func kiroFailure(status int, body []byte) (int, string) {
 	return status, msg
 }
 
+func formatKiroEffort(thinking bool, effort string) string {
+	if !thinking {
+		return ""
+	}
+	return fmt.Sprintf("%s (%d tokens)", effort, protocol.KiroThinkingBudget(effort))
+}
+
 // kiroRequestFor builds the Kiro body for a translated Anthropic request.
-func kiroRequestFor(target router.ResolvedTarget, aReq *protocol.AnthropicRequest, profile string) (body []byte, thinking bool, names map[string]string, err error) {
-	effort := target.EffortOverride
+func kiroRequestFor(target router.ResolvedTarget, aReq *protocol.AnthropicRequest, profile string) (body []byte, thinking bool, names map[string]string, effort string, err error) {
+	effort = strings.ToLower(strings.TrimSpace(target.EffortOverride))
 	if effort == "" && aReq.OutputConfig != nil {
 		effort = strings.ToLower(strings.TrimSpace(aReq.OutputConfig.Effort))
 	}
@@ -100,10 +107,14 @@ func kiroRequestFor(target router.ResolvedTarget, aReq *protocol.AnthropicReques
 	}
 	m := strings.ToLower(target.Model.ID)
 	claudeOrAuto := strings.Contains(m, "claude") || m == "auto"
-	thinking = claudeOrAuto && ((aReq.Thinking != nil && aReq.Thinking.Type != "disabled") || (effort != "" && effort != "low"))
+	thinking = claudeOrAuto && effort != "off" &&
+		((aReq.Thinking != nil && aReq.Thinking.Type != "disabled") || (effort != "" && effort != "low" && effort != "minimal"))
+	if thinking && effort == "" {
+		effort = "medium"
+	}
 	names = protocol.KiroToolNames(aReq)
 	body, err = protocol.BuildKiroRequest(aReq, target.Model.ID, profile, thinking, effort)
-	return body, thinking, names, err
+	return body, thinking, names, effort, err
 }
 
 func (s *Server) executeKiroTarget(
@@ -113,6 +124,7 @@ func (s *Server) executeKiroTarget(
 	target router.ResolvedTarget,
 	isStream bool,
 	wantSSE bool,
+	actualEffort *string,
 	approxTokens ...int,
 ) (int, int64, protocol.UsageSnapshot, error) {
 	var approxInputTokens int
@@ -136,7 +148,10 @@ func (s *Server) executeKiroTarget(
 	if err != nil {
 		return http.StatusUnauthorized, 0, protocol.UsageSnapshot{}, fmt.Errorf("Kiro: %w", err)
 	}
-	body, thinking, names, err := kiroRequestFor(target, aReq, a.Profile)
+	body, thinking, names, effort, err := kiroRequestFor(target, aReq, a.Profile)
+	if actualEffort != nil {
+		*actualEffort = formatKiroEffort(thinking, effort)
+	}
 	if err != nil {
 		return http.StatusBadRequest, 0, protocol.UsageSnapshot{}, err
 	}
@@ -147,7 +162,10 @@ func (s *Server) executeKiroTarget(
 		_ = res.Body.Close()
 		a, err = auth.KiroAuthFor(ctx, apiKey, true)
 		if err == nil {
-			body, thinking, names, err = kiroRequestFor(target, aReq, a.Profile)
+			body, thinking, names, effort, err = kiroRequestFor(target, aReq, a.Profile)
+			if actualEffort != nil {
+				*actualEffort = formatKiroEffort(thinking, effort)
+			}
 			if err == nil {
 				res, err = s.kiroSend(ctx, a, body)
 			}
