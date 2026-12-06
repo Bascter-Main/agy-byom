@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -719,4 +720,85 @@ func portOf(t *testing.T, url string) int {
 		t.Fatal(err)
 	}
 	return n
+}
+
+// --- doctor build identity ---
+
+// TestDoctorJSONIncludesBuildInfo pins the doctor --json contract used by bug
+// reports: the build object must always carry origin, os, arch and version so
+// official release binaries are distinguishable from self-built ones.
+func TestDoctorJSONIncludesBuildInfo(t *testing.T) {
+	home := cliEnv(t)
+	cfgPath := writeVault(t, home, closedGatewayPort(t), nil)
+
+	stdout, _, err := runCLI(t, func() error { return cmdDoctor([]string{"--config", cfgPath, "--json"}) })
+	if err == nil {
+		t.Fatal("doctor must fail when the gateway is offline")
+	}
+	var out struct {
+		Build struct {
+			Version string `json:"version"`
+			Origin  string `json:"origin"`
+			OS      string `json:"os"`
+			Arch    string `json:"arch"`
+		} `json:"build"`
+	}
+	if jerr := json.Unmarshal([]byte(stdout), &out); jerr != nil {
+		t.Fatalf("doctor --json: %v (%s)", jerr, stdout)
+	}
+	if out.Build.Version != "v"+version.Version {
+		t.Fatalf("build.version = %q, want v%s", out.Build.Version, version.Version)
+	}
+	if out.Build.Origin != "source" {
+		t.Fatalf("build.origin = %q, want source for a test binary", out.Build.Origin)
+	}
+	if out.Build.OS != runtime.GOOS || out.Build.Arch != runtime.GOARCH {
+		t.Fatalf("build os/arch = %s/%s, want %s/%s", out.Build.OS, out.Build.Arch, runtime.GOOS, runtime.GOARCH)
+	}
+}
+
+func TestDoctorHumanPrintsBuildLine(t *testing.T) {
+	home := cliEnv(t)
+	cfgPath := writeVault(t, home, closedGatewayPort(t), nil)
+
+	stdout, _, err := runCLI(t, func() error { return cmdDoctor([]string{"--config", cfgPath}) })
+	if err == nil {
+		t.Fatal("doctor must fail when the gateway is offline")
+	}
+	want := "[Build]            v" + version.Version + " (source, " + runtime.GOOS + "/" + runtime.GOARCH
+	if !strings.Contains(stdout, want) {
+		t.Fatalf("human doctor missing build line %q: %s", want, stdout)
+	}
+}
+
+func TestBuildLineFormatsIdentity(t *testing.T) {
+	dirty := true
+	cases := []struct {
+		name string
+		bi   version.BuildInfo
+		want string
+	}{
+		{
+			name: "source with revision",
+			bi:   version.BuildInfo{Version: "v1.4.2", Origin: "source", OS: "linux", Arch: "amd64", VCSRevision: "99d4b41c0ffee"},
+			want: "v1.4.2 (source, linux/amd64, rev 99d4b41)",
+		},
+		{
+			name: "release without VCS data",
+			bi:   version.BuildInfo{Version: "v1.4.2", Origin: "release", OS: "darwin", Arch: "arm64"},
+			want: "v1.4.2 (release, darwin/arm64)",
+		},
+		{
+			name: "dirty source build",
+			bi:   version.BuildInfo{Version: "v1.4.2", Origin: "source", OS: "linux", Arch: "amd64", VCSRevision: "abc1234def", VCSModified: &dirty},
+			want: "v1.4.2 (source, linux/amd64, rev abc1234, dirty)",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := buildLine(tc.bi); got != tc.want {
+				t.Fatalf("buildLine = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }

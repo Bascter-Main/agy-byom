@@ -515,6 +515,7 @@ func cmdDoctor(args []string) error {
 	if *jsonOut {
 		out := map[string]any{
 			"version":         version.Version,
+			"build":           version.CurrentBuildInfo(),
 			"configPath":      store.Path(),
 			"configExists":    store.Exists(),
 			"providers":       len(cfg.Providers),
@@ -546,6 +547,7 @@ func cmdDoctor(args []string) error {
 
 	fmt.Println("agy-byom Doctor Diagnostics")
 	fmt.Println("===========================")
+	fmt.Printf("[Build]            %s\n", buildLine(version.CurrentBuildInfo()))
 	fmt.Printf("[Config Vault]     %s (exists=%v, providers=%d)\n", store.Path(), store.Exists(), len(cfg.Providers))
 	if valErr != nil {
 		fmt.Printf("  ✗ Validation error: %v\n", valErr)
@@ -595,6 +597,25 @@ func cmdDoctor(args []string) error {
 		return errSilent
 	}
 	return nil
+}
+
+// buildLine renders the concise build identity for human `doctor` output,
+// e.g. "v1.4.2 (source, linux/amd64, rev 99d4b41)". The revision is shortened
+// to 7 chars and ", dirty" is appended only for a modified checkout; unknown
+// VCS data is omitted, never fabricated.
+func buildLine(bi version.BuildInfo) string {
+	parts := []string{bi.Origin, bi.OS + "/" + bi.Arch}
+	if bi.VCSRevision != "" {
+		rev := bi.VCSRevision
+		if len(rev) > 7 {
+			rev = rev[:7]
+		}
+		parts = append(parts, "rev "+rev)
+	}
+	if bi.VCSModified != nil && *bi.VCSModified {
+		parts = append(parts, "dirty")
+	}
+	return bi.Version + " (" + strings.Join(parts, ", ") + ")"
 }
 
 // doctorTrustStoreBundlePath returns the SSL_CERT_FILE bundle the gateway

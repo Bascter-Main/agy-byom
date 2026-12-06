@@ -1,6 +1,11 @@
 BINARY := agy-byom
 DIST_DIR := dist
 
+# How the binary self-identifies in `doctor` build info: "source" for local
+# builds; the release workflow overrides it with BUILD_ORIGIN=release.
+BUILD_ORIGIN ?= source
+LDFLAGS := -s -w -X agy-byom/internal/version.BuildOrigin=$(BUILD_ORIGIN)
+
 .PHONY: all build test check clean cross install-local setup sync-plugin
 
 all: test build
@@ -27,7 +32,7 @@ sync-plugin:
 	cp -r plugin/. internal/plugin/dist/
 
 build: sync-plugin
-	go build -trimpath -ldflags="-s -w" -o $(BINARY) ./cmd/agy-byom
+	go build -trimpath -ldflags="$(LDFLAGS)" -o $(BINARY) ./cmd/agy-byom
 
 install-local: build
 	mkdir -p ~/.local/bin
@@ -36,11 +41,11 @@ install-local: build
 
 cross: sync-plugin
 	mkdir -p $(DIST_DIR)
-	GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o $(DIST_DIR)/$(BINARY)-linux-amd64   ./cmd/agy-byom
-	GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o $(DIST_DIR)/$(BINARY)-linux-arm64   ./cmd/agy-byom
-	GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o $(DIST_DIR)/$(BINARY)-darwin-arm64  ./cmd/agy-byom
-	GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o $(DIST_DIR)/$(BINARY)-darwin-amd64  ./cmd/agy-byom
-	GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o $(DIST_DIR)/$(BINARY)-windows-amd64.exe ./cmd/agy-byom
+	GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/$(BINARY)-linux-amd64   ./cmd/agy-byom
+	GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/$(BINARY)-linux-arm64   ./cmd/agy-byom
+	GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/$(BINARY)-darwin-arm64  ./cmd/agy-byom
+	GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/$(BINARY)-darwin-amd64  ./cmd/agy-byom
+	GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/$(BINARY)-windows-amd64.exe ./cmd/agy-byom
 	cd $(DIST_DIR) && { \
 		if command -v sha256sum >/dev/null 2>&1; then \
 			sha256sum $(BINARY)-* > SHA256SUMS.txt; \
