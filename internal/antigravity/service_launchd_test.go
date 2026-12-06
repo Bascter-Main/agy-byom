@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -434,7 +435,9 @@ func TestInstallLaunchAgentAtomicWritePreservesMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	// POSIX permission bits are meaningless on Windows (the filesystem does
+	// not model them), so only assert the preserved mode where it exists.
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("atomic replace lost existing mode: %v", info.Mode().Perm())
 	}
 	// No temp-file droppings next to the plist.
