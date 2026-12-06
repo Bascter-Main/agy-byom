@@ -43,6 +43,8 @@ When shell access is available, all common setup and diagnostics tasks run clean
 
 ## 5. Troubleshooting & Filing a Bug Report
 
+Built to help non-technical users who do not use Git or GitHub: strictly opt-in, never auto-send, never collect personal or sensitive data (API keys, OAuth tokens, cookies, passwords, SSH keys, personal emails, private hostnames, unrelated files/chats), and always get explicit user approval on the full redacted draft (recipient, subject, body) before anything is sent. Full playbook for LLMs / AI agents: `LLM_GUIDE.md` at the repo root (`https://github.com/minhdevtry/agy-byom/blob/main/LLM_GUIDE.md`).
+
 **Step 1 — Confirm it is an `agy-byom` bug.** File only for gateway/proxy/translator errors, Antigravity sync/hook breakage, plugin/sidecar/MCP bugs, install/update failures, routing/circuit-breaker bugs, or native-model interference. When the root cause is user-side or external — provider API credits exhausted or billing limit, invalid/expired API key, upstream provider outage, local internet disconnect — explain the cause and its fix instead of filing. Done when the failure is attributed to `agy-byom` itself.
 
 **Step 2 — Check for updates first.** Read `update.updateAvailable` from `byom_status`, or run `agy-byom check-update --json`. When a newer release exists, recommend updating and retesting before filing: an outdated build is the cheapest fix.
@@ -58,7 +60,7 @@ When shell access is available, all common setup and diagnostics tasks run clean
 
 **Release vs self-built:** when `build.origin == "source"`, `build.vcsModified == true`, or a local repo clone is found, inspect the source: `git rev-parse HEAD`, `git status --short`, `git log --oneline origin/main..HEAD`, and a redacted `git diff`. Analyze and explicitly explain **why** this machine's code differs from upstream (local patch, agent workaround, uncommitted edits) — the local modification may itself be the bug.
 
-**Step 4 — Ask the user, redact, get approval.** Ask the user to describe the exact scenario in detail: what they were doing, which model/provider failed, when it started, consistent vs intermittent, and any **Copy debug info** payload. Before anything leaves the machine, strip API keys, OAuth tokens, cookies, unrelated personal email addresses, and private hostnames or paths. Present the full drafted report and let the user review, edit, and explicitly approve it before sending.
+**Step 4 — Ask the user, redact, get approval.** Ask the user to describe the exact scenario in detail: what they were doing, which model/provider failed, when it started, consistent vs intermittent, and any **Copy debug info** payload. Redact per the zero-sensitive-data rule above — only the tool's own masked diagnostics leave the machine. Present the full drafted report and let the user review, edit, and explicitly approve it before sending.
 
 **Step 5 — Route delivery.**
 
