@@ -1054,11 +1054,7 @@ func KiroStreamToAnthropic(ctx context.Context, body io.Reader, model string, th
 		return nil, err
 	}
 	for _, t := range tools {
-		args := map[string]any{}
-		_ = json.Unmarshal([]byte(t.args.String()), &args)
-		if args == nil {
-			args = map[string]any{}
-		}
+		args := decodeToolArgs(t.args.String())
 		resp.Content = append(resp.Content, AnthropicContentBlock{Type: "tool_use", ID: t.id, Name: t.name, Input: args})
 	}
 	if resp.StopReason == "" {

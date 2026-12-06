@@ -113,12 +113,18 @@ func (s *Server) executeKiroTarget(
 	target router.ResolvedTarget,
 	isStream bool,
 	wantSSE bool,
+	approxTokens ...int,
 ) (int, int64, protocol.UsageSnapshot, error) {
+	var approxInputTokens int
+	if len(approxTokens) > 0 {
+		approxInputTokens = approxTokens[0]
+	}
 	aReq, err := protocol.GeminiToAnthropic(gReq, protocol.TranslateOptions{
-		Model:          target.Model,
-		Stream:         isStream,
-		EffortOverride: target.EffortOverride,
-		PromptCache:    false,
+		Model:             target.Model,
+		Stream:            isStream,
+		EffortOverride:    target.EffortOverride,
+		PromptCache:       false,
+		ApproxInputTokens: approxInputTokens,
 	})
 	if err != nil {
 		return http.StatusBadRequest, 0, protocol.UsageSnapshot{}, err
@@ -165,7 +171,7 @@ func (s *Server) executeKiroTarget(
 		if err != nil {
 			return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, fmt.Errorf("Kiro: %w", err)
 		}
-		gResp, usage := protocol.AnthropicUnaryToGemini(aResp, target.Ref)
+		gResp, usage := protocol.AnthropicUnaryToGemini(aResp, target.Ref, protocol.NewToolResponseContext(gReq))
 		w.Header().Set("X-BYOM-Provider", target.Provider.ID)
 		w.Header().Set("X-BYOM-Model", target.Model.ID)
 		w.Header().Set("X-BYOM-Route", target.Reason)
@@ -229,7 +235,7 @@ func (s *Server) executeKiroTarget(
 			flusher.Flush()
 		}
 		return nil
-	})
+	}, protocol.NewToolResponseContext(gReq))
 	_ = pr.Close()
 
 	if !wantSSE && streamErr == nil {

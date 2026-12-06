@@ -145,15 +145,16 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 		var usage protocol.UsageSnapshot
 		var callErr error
 		var accountID string
+		approxIn := sig.ApproxInputTokens
 		switch target.Provider.API {
 		case "openai-compatible":
-			statusCode, ttftMs, usage, callErr = s.executeOpenAITarget(r.Context(), w, cfg, &gReq, target, isStream, wantSSE)
+			statusCode, ttftMs, usage, callErr = s.executeOpenAITarget(r.Context(), w, cfg, &gReq, target, isStream, wantSSE, approxIn)
 		case "openai-responses":
-			statusCode, ttftMs, usage, accountID, callErr = s.executeResponsesTarget(r.Context(), w, cfg, &gReq, target, isStream, wantSSE)
+			statusCode, ttftMs, usage, accountID, callErr = s.executeResponsesTarget(r.Context(), w, cfg, &gReq, target, isStream, wantSSE, approxIn)
 		case "kiro":
-			statusCode, ttftMs, usage, callErr = s.executeKiroTarget(r.Context(), w, &gReq, target, isStream, wantSSE)
+			statusCode, ttftMs, usage, callErr = s.executeKiroTarget(r.Context(), w, &gReq, target, isStream, wantSSE, approxIn)
 		default:
-			statusCode, ttftMs, usage, callErr = s.executeAnthropicTarget(r.Context(), w, cfg, &gReq, target, isStream, wantSSE)
+			statusCode, ttftMs, usage, callErr = s.executeAnthropicTarget(r.Context(), w, cfg, &gReq, target, isStream, wantSSE, approxIn)
 		}
 		latencyMs := time.Since(start).Milliseconds()
 		routeReason := target.Reason
@@ -295,13 +296,19 @@ func (s *Server) executeAnthropicTarget(
 	target router.ResolvedTarget,
 	isStream bool,
 	wantSSE bool,
+	approxTokens ...int,
 ) (int, int64, protocol.UsageSnapshot, error) {
+	var approxInputTokens int
+	if len(approxTokens) > 0 {
+		approxInputTokens = approxTokens[0]
+	}
 	aReq, err := protocol.GeminiToAnthropic(gReq, protocol.TranslateOptions{
-		Model:          target.Model,
-		Stream:         isStream,
-		EffortOverride: target.EffortOverride,
-		PromptCache:    cfg.Routing.PromptCacheControl,
-		SkipCache:      target.Reason == "background-guard",
+		Model:             target.Model,
+		Stream:            isStream,
+		EffortOverride:    target.EffortOverride,
+		PromptCache:       cfg.Routing.PromptCacheControl,
+		SkipCache:         target.Reason == "background-guard",
+		ApproxInputTokens: approxInputTokens,
 	})
 	if err != nil {
 		return http.StatusBadRequest, 0, protocol.UsageSnapshot{}, err
@@ -374,7 +381,7 @@ func (s *Server) executeAnthropicTarget(
 		if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&aResp); err != nil {
 			return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, fmt.Errorf("decode upstream unary response: %w", err)
 		}
-		gResp, usage := protocol.AnthropicUnaryToGemini(&aResp, target.Ref)
+		gResp, usage := protocol.AnthropicUnaryToGemini(&aResp, target.Ref, protocol.NewToolResponseContext(gReq))
 		w.Header().Set("X-BYOM-Provider", target.Provider.ID)
 		w.Header().Set("X-BYOM-Model", target.Model.ID)
 		w.Header().Set("X-BYOM-Route", target.Reason)
@@ -432,7 +439,7 @@ func (s *Server) executeAnthropicTarget(
 			flusher.Flush()
 		}
 		return nil
-	})
+	}, protocol.NewToolResponseContext(gReq))
 
 	if !wantSSE && streamErr == nil {
 		_, _ = io.WriteString(w, "]")
@@ -556,11 +563,17 @@ func (s *Server) executeOpenAITarget(
 	target router.ResolvedTarget,
 	isStream bool,
 	wantSSE bool,
+	approxTokens ...int,
 ) (int, int64, protocol.UsageSnapshot, error) {
+	var approxInputTokens int
+	if len(approxTokens) > 0 {
+		approxInputTokens = approxTokens[0]
+	}
 	oReq, err := protocol.GeminiToOpenAI(gReq, protocol.TranslateOptions{
-		Model:          target.Model,
-		Stream:         isStream,
-		EffortOverride: target.EffortOverride,
+		Model:             target.Model,
+		Stream:            isStream,
+		EffortOverride:    target.EffortOverride,
+		ApproxInputTokens: approxInputTokens,
 	})
 	if err != nil {
 		return http.StatusBadRequest, 0, protocol.UsageSnapshot{}, err
@@ -633,7 +646,7 @@ func (s *Server) executeOpenAITarget(
 		if err := protocol.ValidateOpenAIUnary(&oResp); err != nil {
 			return http.StatusBadGateway, ttft, protocol.UsageSnapshot{}, err
 		}
-		gResp, usage := protocol.OpenAIUnaryToGemini(&oResp, target.Ref)
+		gResp, usage := protocol.OpenAIUnaryToGemini(&oResp, target.Ref, protocol.NewToolResponseContext(gReq))
 		w.Header().Set("X-BYOM-Provider", target.Provider.ID)
 		w.Header().Set("X-BYOM-Model", target.Model.ID)
 		w.Header().Set("X-BYOM-Route", target.Reason)
@@ -642,7 +655,7 @@ func (s *Server) executeOpenAITarget(
 	}
 
 	return s.writeGeminiStreamResponse(w, reqStart, wantSSE, target, func(emit func(*protocol.GeminiResponse) error) (protocol.UsageSnapshot, error) {
-		return protocol.StreamOpenAIToGemini(resp.Body, target.Ref, emit)
+		return protocol.StreamOpenAIToGemini(resp.Body, target.Ref, emit, protocol.NewToolResponseContext(gReq))
 	})
 }
 
@@ -678,9 +691,14 @@ func (s *Server) executeResponsesTarget(
 	target router.ResolvedTarget,
 	isStream bool,
 	wantSSE bool,
+	approxTokens ...int,
 ) (int, int64, protocol.UsageSnapshot, string, error) {
+	var approxInputTokens int
+	if len(approxTokens) > 0 {
+		approxInputTokens = approxTokens[0]
+	}
 	if target.Provider.AuthType != "chatgpt-oauth" {
-		status, ttft, usage, err := s.executeResponsesOnce(ctx, w, cfg, gReq, target, isStream, wantSSE, auth.TokenInfo{}, false)
+		status, ttft, usage, err := s.executeResponsesOnce(ctx, w, cfg, gReq, target, isStream, wantSSE, auth.TokenInfo{}, false, approxInputTokens)
 		return status, ttft, usage, "", err
 	}
 
@@ -708,7 +726,7 @@ func (s *Server) executeResponsesTarget(
 			}
 			return http.StatusUnauthorized, 0, protocol.UsageSnapshot{}, "", terr
 		}
-		status, ttft, usage, err := s.executeResponsesOnce(ctx, w, cfg, gReq, target, isStream, wantSSE, ti, true)
+		status, ttft, usage, err := s.executeResponsesOnce(ctx, w, cfg, gReq, target, isStream, wantSSE, ti, true, approxInputTokens)
 		if err == nil {
 			s.siwc.MarkAccountSuccess(ti.Account.ID, target.Model.ID)
 			return status, ttft, usage, ti.Account.ID, nil
@@ -764,6 +782,7 @@ func (s *Server) executeResponsesOnce(
 	wantSSE bool,
 	ti auth.TokenInfo,
 	isSIWC bool,
+	approxInputTokens int,
 ) (int, int64, protocol.UsageSnapshot, error) {
 	officialOpenAI := isSIWC || isOfficialOpenAIBase(target.Provider.BaseURL)
 
@@ -782,12 +801,13 @@ func (s *Server) executeResponsesOnce(
 	// full usage + encrypted reasoning on response.completed.
 	rReq, err := protocol.GeminiToResponses(gReq, protocol.ResponsesOptions{
 		TranslateOptions: protocol.TranslateOptions{
-			Model:          target.Model,
-			Stream:         isStream,
-			EffortOverride: target.EffortOverride,
-			PromptCache:    cfg.Routing.PromptCacheControl,
-			SkipCache:      target.Reason == "background-guard",
-			PromptCacheKey: derivePromptCacheKey(target.Provider.ID, target.Model.ID),
+			Model:             target.Model,
+			Stream:            isStream,
+			EffortOverride:    target.EffortOverride,
+			PromptCache:       cfg.Routing.PromptCacheControl,
+			SkipCache:         target.Reason == "background-guard",
+			PromptCacheKey:    derivePromptCacheKey(target.Provider.ID, target.Model.ID),
+			ApproxInputTokens: approxInputTokens,
 		},
 		OfficialOpenAI: officialOpenAI,
 		Subscription:   isSIWC && !isCodex,
@@ -917,7 +937,7 @@ func (s *Server) executeResponsesOnce(
 			}
 			rResp = &obj
 		}
-		gResp, usage, cerr := protocol.ResponsesUnaryToGemini(rResp, target.Ref, officialOpenAI)
+		gResp, usage, cerr := protocol.ResponsesUnaryToGemini(rResp, target.Ref, officialOpenAI, protocol.NewToolResponseContext(gReq))
 		if cerr != nil {
 			return http.StatusBadGateway, ttft, usage, cerr
 		}
@@ -935,7 +955,7 @@ func (s *Server) executeResponsesOnce(
 		w.Header().Set("X-BYOM-Account", ti.Account.ID)
 	}
 	return s.writeGeminiStreamResponse(w, reqStart, wantSSE, target, func(emit func(*protocol.GeminiResponse) error) (protocol.UsageSnapshot, error) {
-		return protocol.StreamResponsesToGemini(resp.Body, target.Ref, officialOpenAI, emit)
+		return protocol.StreamResponsesToGemini(resp.Body, target.Ref, officialOpenAI, emit, protocol.NewToolResponseContext(gReq))
 	})
 }
 

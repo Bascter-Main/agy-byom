@@ -314,3 +314,212 @@ func TestProxyLocalGuardrail429IsTagged(t *testing.T) {
 		t.Fatalf("expected the local guardrail prefix, got %q", payload.Error.Message)
 	}
 }
+
+// ---- end-to-end outgoing tool-call normalization & output capping ----------
+
+// geminiProxyTestServer builds a gateway with one provider/model pointed at
+// the given upstream, ready for /v1beta proxy requests.
+func geminiProxyTestServer(t *testing.T, api, upstreamURL string, model config.ModelConfig) *Server {
+	t.Helper()
+	dir := t.TempDir()
+	store, err := config.NewStore(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	cfg := store.Get()
+	cfg.Providers = []config.ProviderConfig{{
+		ID: "p1", Name: "P1", Enabled: true,
+		API: api, BaseURL: upstreamURL, AuthType: "bearer",
+		APIKey: config.NewSecret("sk-p1"),
+		Models: []config.ModelConfig{model},
+	}}
+	cfg.Routing.FallbackEnabled = false
+	cfg.Guardrails.MaxRetries = 0
+	if err := store.Save(cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	return New(store, telemetry.NewStore(filepath.Join(dir, "data")))
+}
+
+// proxyToolRequestBody declares write_file with an explicit string Content
+// and an artifact directory in the system text, asking for a tool turn.
+const proxyToolRequestBody = `{
+	"systemInstruction":{"parts":[{"text":"Artifact Directory Path: /home/dev/.gemini/antigravity/brain/conv-e2e\n"}]},
+	"contents":[{"role":"user","parts":[{"text":"write the file"}]}],
+	"tools":[{"functionDeclarations":[{
+		"name":"write_file",
+		"parameters":{"type":"object","properties":{
+			"Path":{"type":"string"},"Content":{"type":"string"}
+		}}
+	}]}]
+}`
+
+// A workspace file write carrying ArtifactMetadata must reach the client
+// stripped, while explicit string Content stays a string, on both the unary
+// and streaming Chat Completions paths.
+func TestProxyNormalizesOutgoingToolArgsOpenAI(t *testing.T) {
+	toolArgs := `{"Path":"/repo/main.go","Content":"{\"a\":1}","ArtifactMetadata":{"Summary":"misplaced","UserFacing":true}}`
+	unaryBody, _ := json.Marshal(map[string]any{
+		"id": "c_e2e",
+		"choices": []any{map[string]any{
+			"finish_reason": "tool_calls",
+			"message": map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{
+				"id": "call_e2e", "type": "function",
+				"function": map[string]any{"name": "write_file", "arguments": toolArgs},
+			}}},
+		}},
+	})
+	sseDelta, _ := json.Marshal(map[string]any{
+		"id": "c_e2e",
+		"choices": []any{map[string]any{
+			"delta": map[string]any{"tool_calls": []any{map[string]any{
+				"index": 0, "id": "call_e2e",
+				"function": map[string]any{"name": "write_file", "arguments": toolArgs},
+			}}},
+		}},
+	})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if stream, _ := body["stream"].(bool); stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: "+string(sseDelta)+"\n\ndata: [DONE]\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(unaryBody)
+	}))
+	defer upstream.Close()
+
+	srv := geminiProxyTestServer(t, "openai-compatible", upstream.URL, config.ModelConfig{
+		ID: "m-e2e", Alias: "m-e2e", Enabled: true, SupportsTools: true,
+	})
+
+	check := func(t *testing.T, data []byte) {
+		var resp struct {
+			Candidates []struct {
+				Content struct {
+					Parts []struct {
+						FunctionCall *struct {
+							ID   string         `json:"id"`
+							Name string         `json:"name"`
+							Args map[string]any `json:"args"`
+						} `json:"functionCall"`
+					} `json:"parts"`
+				} `json:"content"`
+			} `json:"candidates"`
+		}
+		if err := json.Unmarshal(data, &resp); err != nil {
+			t.Fatalf("decode chunk: %v: %s", err, data)
+		}
+		for _, cand := range resp.Candidates {
+			for _, p := range cand.Content.Parts {
+				if p.FunctionCall == nil {
+					continue
+				}
+				if _, has := p.FunctionCall.Args["ArtifactMetadata"]; has {
+					t.Fatalf("workspace write kept ArtifactMetadata: %s", data)
+				}
+				if p.FunctionCall.Args["Content"] != `{"a":1}` {
+					t.Fatalf("explicit string Content coerced: %s", data)
+				}
+				if p.FunctionCall.ID != "call_e2e" || p.FunctionCall.Args["Path"] != "/repo/main.go" {
+					t.Fatalf("call identity lost: %s", data)
+				}
+				return
+			}
+		}
+	}
+
+	// Unary
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/m-e2e:generateContent", strings.NewReader(proxyToolRequestBody))
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unary proxy failed: %d %s", rec.Code, rec.Body.String())
+	}
+	check(t, rec.Body.Bytes())
+
+	// Streaming (SSE): find the chunk carrying the function call.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/v1beta/models/m-e2e:streamGenerateContent?alt=sse", strings.NewReader(proxyToolRequestBody))
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stream proxy failed: %d %s", rec.Code, rec.Body.String())
+	}
+	found := false
+	for _, line := range strings.Split(rec.Body.String(), "\n") {
+		payload, ok := strings.CutPrefix(strings.TrimSpace(line), "data: ")
+		if !ok || !strings.Contains(payload, `"functionCall"`) {
+			continue
+		}
+		check(t, []byte(payload))
+		found = true
+	}
+	if !found {
+		t.Fatalf("no functionCall chunk in stream: %s", rec.Body.String())
+	}
+}
+
+// An oversized parent-requested maxOutputTokens must be clamped to the
+// executor model's advertised output cap before hitting the upstream.
+func TestProxyClampsOversizedMaxOutputTokens(t *testing.T) {
+	var gotMax float64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gotMax, _ = body["max_tokens"].(float64)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"msg_cap","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}`)
+	}))
+	defer upstream.Close()
+
+	srv := geminiProxyTestServer(t, "anthropic-messages", upstream.URL, config.ModelConfig{
+		ID: "small-exec", Alias: "small-exec", Enabled: true,
+		MaxTokens: 8192, DefaultMaxOut: 4096,
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/small-exec:generateContent",
+		strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":65536}}`))
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("proxy failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if gotMax != 8192 {
+		t.Fatalf("upstream max_tokens = %v, want 8192 (model cap)", gotMax)
+	}
+}
+
+// With a nearly-full context window, the estimated prompt size must shrink
+// the outgoing output cap so input + output stays inside the window.
+func TestProxyCapsOutputToContextHeadroom(t *testing.T) {
+	var gotMax float64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gotMax, _ = body["max_tokens"].(float64)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"msg_head","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}`)
+	}))
+	defer upstream.Close()
+
+	srv := geminiProxyTestServer(t, "anthropic-messages", upstream.URL, config.ModelConfig{
+		ID: "narrow", Alias: "narrow", Enabled: true,
+		ContextWindow: 8192, MaxTokens: 16384, DefaultMaxOut: 8192,
+	})
+	// ~24000 chars ≈ 6000 estimated input tokens; margin = max(256, 300) = 300.
+	// Headroom = 8192 - 6000 - 300 = 1892, below the 8192 default.
+	longText := strings.Repeat("a", 24000)
+	body, _ := json.Marshal(map[string]any{
+		"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": longText}}}},
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/narrow:generateContent", strings.NewReader(string(body)))
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("proxy failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if gotMax != 1892 {
+		t.Fatalf("upstream max_tokens = %v, want 1892 (context headroom)", gotMax)
+	}
+}

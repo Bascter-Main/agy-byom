@@ -328,3 +328,87 @@ func TestStreamResponsesToGeminiSkipsMalformedLineButKeepsValidEvents(t *testing
 		t.Fatalf("expected delta text %q, got %q", "ok", text)
 	}
 }
+
+// ---- outgoing tool-call normalization --------------------------------------
+
+// Tool arguments must be normalized BEFORE the replay cache stores them, so
+// replayed history keys match the normalized arguments delivered to the client.
+func TestResponsesReplayCacheStoresNormalizedArgs(t *testing.T) {
+	ctx := NewToolResponseContext(&GeminiRequest{
+		Tools: []GeminiTool{{FunctionDeclarations: []GeminiFunctionDeclaration{{
+			Name:       "call_mcp_tool",
+			Parameters: objSchema(map[string]any{"Arguments": map[string]any{}}),
+		}}}},
+	})
+	cache := NewReplayCache(16, 1<<20, time.Hour)
+	resp := &ResponsesObject{
+		ID:     "resp_norm",
+		Status: "completed",
+		Output: []json.RawMessage{
+			json.RawMessage(`{"type":"reasoning","encrypted_content":"enc"}`),
+			json.RawMessage(`{"type":"function_call","call_id":"call_norm1","name":"call_mcp_tool","arguments":"{\"Arguments\":\"{\\\"n\\\":2}\"}"}`),
+		},
+	}
+	parts, _, err := extractResponsesCompletedParts(resp, true, false, cache, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(parts) != 1 || parts[0].FunctionCall == nil {
+		t.Fatalf("expected one function call part: %#v", parts)
+	}
+	args := parts[0].FunctionCall.Args
+	m, ok := args["Arguments"].(map[string]any)
+	if !ok || m["n"] != float64(2) {
+		t.Fatalf("Arguments not normalized before delivery: %#v", args)
+	}
+	// The cache must hit with the delivered (normalized) args …
+	if _, ok := cache.lookupResponses("call_norm1", "call_mcp_tool", args); !ok {
+		t.Fatal("replay cache miss with normalized args")
+	}
+	// … and by call ID regardless of arg shape.
+	if _, ok := cache.lookupResponses("call_norm1", "call_mcp_tool", map[string]any{"Arguments": `{"n":2}`}); !ok {
+		t.Fatal("replay cache miss by call ID")
+	}
+}
+
+func TestResponsesUnaryAndStreamNormalizeArtifactMetadata(t *testing.T) {
+	callItem := json.RawMessage(`{"type":"function_call","call_id":"call_ws","name":"write_file","arguments":"{\"Path\":\"/repo/a.go\",\"Content\":\"x\",\"ArtifactMetadata\":{\"Summary\":\"s\"}}"}`)
+	resp := &ResponsesObject{ID: "resp_ws", Status: "completed", Output: []json.RawMessage{callItem}}
+
+	g, _, err := ResponsesUnaryToGemini(resp, "test/model", false, writeFileToolCtx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fc := g.Candidates[0].Content.Parts[0].FunctionCall
+	if _, has := fc.Args["ArtifactMetadata"]; has {
+		t.Fatalf("unary workspace write kept ArtifactMetadata: %#v", fc.Args)
+	}
+	if fc.ID != "call_ws" || fc.Args["Content"] != "x" {
+		t.Fatalf("unary args mangled: %#v", fc.Args)
+	}
+
+	sse := "data: " + `{"type":"response.completed","response":{"id":"resp_ws","status":"completed","output":[` + string(callItem) + `]}}` + "\n\ndata: [DONE]\n"
+	var calls []*GeminiFunctionCall
+	_, err = StreamResponsesToGemini(strings.NewReader(sse), "test/model", false, func(c *GeminiResponse) error {
+		for _, cand := range c.Candidates {
+			if cand.Content == nil {
+				continue
+			}
+			for _, p := range cand.Content.Parts {
+				if p.FunctionCall != nil {
+					calls = append(calls, p.FunctionCall)
+				}
+			}
+		}
+		return nil
+	}, writeFileToolCtx())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 1 {
+		t.Fatalf("expected 1 streamed tool call, got %d", len(calls))
+	}
+	if _, has := calls[0].Args["ArtifactMetadata"]; has {
+		t.Fatalf("streamed workspace write kept ArtifactMetadata: %#v", calls[0].Args)
+	}
+}

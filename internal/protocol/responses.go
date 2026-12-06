@@ -164,17 +164,7 @@ func GeminiToResponses(req *GeminiRequest, opts ResponsesOptions) (*ResponsesReq
 	}
 
 	if !opts.Subscription && !opts.CodexBackend {
-		maxOut := opts.Model.DefaultMaxOut
-		if maxOut <= 0 {
-			maxOut = 16384
-		}
-		if req.GenerationConfig != nil && req.GenerationConfig.MaxOutputTokens > 0 {
-			maxOut = req.GenerationConfig.MaxOutputTokens
-		}
-		if opts.Model.MaxTokens > 0 && maxOut > opts.Model.MaxTokens {
-			maxOut = opts.Model.MaxTokens
-		}
-		out.MaxOutputTokens = maxOut
+		out.MaxOutputTokens = resolveMaxOutputTokens(req, opts.TranslateOptions)
 	}
 
 	var input []any
@@ -636,13 +626,11 @@ func decodeResponsesReplaySig(sig string) (*responsesReplaySig, bool) {
 	return &out, true
 }
 
-func ResponsesUnaryToGemini(resp *ResponsesObject, modelLabel string, officialOpenAI bool, caches ...*ReplayCache) (*GeminiResponse, UsageSnapshot, error) {
+// ResponsesUnaryToGemini converts a completed Responses object to Gemini.
+// Optional trailing arguments: a *ReplayCache and/or a *ToolResponseContext.
+func ResponsesUnaryToGemini(resp *ResponsesObject, modelLabel string, officialOpenAI bool, extras ...any) (*GeminiResponse, UsageSnapshot, error) {
 	usage := extractResponsesUsage(resp)
-	cache := DefaultReplayCache
-	if len(caches) > 0 && caches[0] != nil {
-		cache = caches[0]
-	}
-	parts, finish, err := extractResponsesCompletedParts(resp, officialOpenAI, true, cache)
+	parts, finish, err := extractResponsesCompletedParts(resp, officialOpenAI, true, extras...)
 	if err != nil {
 		return nil, usage, err
 	}
@@ -658,11 +646,9 @@ func ResponsesUnaryToGemini(resp *ResponsesObject, modelLabel string, officialOp
 	}, usage, nil
 }
 
-func StreamResponsesToGemini(src io.Reader, modelLabel string, officialOpenAI bool, emitChunk func(*GeminiResponse) error, caches ...*ReplayCache) (UsageSnapshot, error) {
-	cache := DefaultReplayCache
-	if len(caches) > 0 && caches[0] != nil {
-		cache = caches[0]
-	}
+// StreamResponsesToGemini reads a Responses SSE stream. Optional trailing
+// arguments mirror ResponsesUnaryToGemini.
+func StreamResponsesToGemini(src io.Reader, modelLabel string, officialOpenAI bool, emitChunk func(*GeminiResponse) error, extras ...any) (UsageSnapshot, error) {
 	var usage UsageSnapshot
 	var completed *ResponsesObject
 	var finishReason = "STOP"
@@ -741,7 +727,7 @@ func StreamResponsesToGemini(src io.Reader, modelLabel string, officialOpenAI bo
 			if ev.Response != nil {
 				completed = ev.Response
 				usage = extractResponsesUsage(ev.Response)
-				toolParts, fr, err := extractResponsesCompletedParts(ev.Response, officialOpenAI, !sawTextDelta, cache)
+				toolParts, fr, err := extractResponsesCompletedParts(ev.Response, officialOpenAI, !sawTextDelta, extras...)
 				if err != nil {
 					return usage, err
 				}
@@ -926,11 +912,17 @@ func canReplayResponsesPrefix(prefix []json.RawMessage) bool {
 	return true
 }
 
-func extractResponsesCompletedParts(resp *ResponsesObject, officialOpenAI bool, includeText bool, caches ...*ReplayCache) ([]GeminiPart, string, error) {
+// extractResponsesCompletedParts is the single funnel for all completed
+// Responses output (unary, streaming, and collected Codex streams). Optional
+// trailing arguments: a *ReplayCache and/or a *ToolResponseContext; tool
+// arguments are normalized BEFORE the replay cache stores them so replayed
+// history always matches the arguments delivered to the client.
+func extractResponsesCompletedParts(resp *ResponsesObject, officialOpenAI bool, includeText bool, extras ...any) ([]GeminiPart, string, error) {
 	cache := DefaultReplayCache
-	if len(caches) > 0 && caches[0] != nil {
-		cache = caches[0]
+	if c := replayCacheFromExtras(extras); c != nil {
+		cache = c
 	}
+	toolCtx := firstToolResponseContext(toolContextsFromExtras(extras))
 	if resp == nil {
 		return nil, "STOP", nil
 	}
@@ -990,7 +982,7 @@ func extractResponsesCompletedParts(resp *ResponsesObject, officialOpenAI bool, 
 			}
 			prefix = append(prefix, raw)
 		case "function_call":
-			args := decodeToolArgs(item.Arguments)
+			args := NormalizeOutgoingToolCall(item.Name, decodeToolArgs(item.Arguments), toolCtx)
 			if officialOpenAI && len(prefix) > 0 && canReplayResponsesPrefix(prefix) {
 				cache.storeResponses(item.CallID, item.Name, args, raw, prefix)
 			}

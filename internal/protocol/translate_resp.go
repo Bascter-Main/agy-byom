@@ -11,10 +11,13 @@ import (
 
 // AnthropicUnaryToGemini converts a complete Anthropic Messages response into a
 // Gemini GenerateContentResponse and returns normalized usage telemetry.
-func AnthropicUnaryToGemini(resp *AnthropicResponse, modelLabel string, caches ...*ReplayCache) (*GeminiResponse, UsageSnapshot) {
+// Optional trailing arguments: a *ReplayCache and/or a *ToolResponseContext
+// (request tool schemas + artifact dir) used to normalize outgoing tool calls.
+func AnthropicUnaryToGemini(resp *AnthropicResponse, modelLabel string, extras ...any) (*GeminiResponse, UsageSnapshot) {
 	cache := DefaultReplayCache
-	if len(caches) > 0 && caches[0] != nil {
-		cache = caches[0]
+	toolCtx := firstToolResponseContext(toolContextsFromExtras(extras))
+	if c := replayCacheFromExtras(extras); c != nil {
+		cache = c
 	}
 	usage := UsageSnapshot{
 		InputTokens:        resp.Usage.InputTokens,
@@ -43,6 +46,7 @@ func AnthropicUnaryToGemini(resp *AnthropicResponse, modelLabel string, caches .
 			if m, ok := b.Input.(map[string]any); ok && m != nil {
 				args = m
 			}
+			args = NormalizeOutgoingToolCall(b.Name, args, toolCtx)
 			parts = append(parts, GeminiPart{
 				ThoughtSignature: PlaceholderThoughtSignature,
 				FunctionCall: &GeminiFunctionCall{
@@ -73,15 +77,17 @@ func AnthropicUnaryToGemini(resp *AnthropicResponse, modelLabel string, caches .
 // StreamAnthropicToGemini reads an Anthropic Messages SSE stream from src and
 // emits Gemini GenerateContentResponse chunks via emitChunk. It handles text,
 // thinking + signatures, buffered tool_use JSON assembly, and final usage.
+// Optional trailing arguments mirror AnthropicUnaryToGemini.
 func StreamAnthropicToGemini(
 	src io.Reader,
 	modelLabel string,
 	emitChunk func(chunk *GeminiResponse) error,
-	caches ...*ReplayCache,
+	extras ...any,
 ) (UsageSnapshot, error) {
 	cache := DefaultReplayCache
-	if len(caches) > 0 && caches[0] != nil {
-		cache = caches[0]
+	toolCtx := firstToolResponseContext(toolContextsFromExtras(extras))
+	if c := replayCacheFromExtras(extras); c != nil {
+		cache = c
 	}
 	var usage UsageSnapshot
 
@@ -106,6 +112,7 @@ func StreamAnthropicToGemini(
 		if len(args) == 0 && len(tool.initialArgs) > 0 {
 			args = tool.initialArgs
 		}
+		args = NormalizeOutgoingToolCall(tool.name, args, toolCtx)
 		return emitChunk(&GeminiResponse{
 			ResponseID:   usage.ResponseID,
 			ModelVersion: modelLabel,
@@ -407,6 +414,29 @@ func decodeToolArgs(raw string) map[string]any {
 		args = map[string]any{}
 	}
 	return args
+}
+
+// replayCacheFromExtras picks the first *ReplayCache from optional trailing
+// translator arguments.
+func replayCacheFromExtras(extras []any) *ReplayCache {
+	for _, e := range extras {
+		if c, ok := e.(*ReplayCache); ok && c != nil {
+			return c
+		}
+	}
+	return nil
+}
+
+// toolContextsFromExtras collects *ToolResponseContext values from optional
+// trailing translator arguments.
+func toolContextsFromExtras(extras []any) []*ToolResponseContext {
+	var out []*ToolResponseContext
+	for _, e := range extras {
+		if c, ok := e.(*ToolResponseContext); ok && c != nil {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func mapStopReason(reason string) string {
