@@ -376,6 +376,43 @@
   .notice-text { color: var(--by-fg-2); margin-top: 2px; line-height: 1.45; }
   .notice-actions { display: flex; align-items: center; gap: 4px; flex: none; align-self: center; }
 
+  /* Update Banner (unobtrusive: hidden unless an update is actually available) */
+  .update-banner {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 12px;
+    padding: 10px 12px;
+    border-radius: var(--r-lg);
+    border: 1px solid color-mix(in srgb, var(--by-primary) 28%, transparent);
+    background: var(--by-primary-soft);
+    font-size: var(--text-xs);
+  }
+  .update-banner[hidden] { display: none; }
+  .update-banner-body { flex: 1 1 auto; min-width: 0; }
+  .update-banner-title { font-size: var(--text-sm); font-weight: 600; color: var(--by-fg); line-height: 1.35; }
+  .update-banner-text { color: var(--by-fg-2); margin-top: 2px; line-height: 1.45; }
+  .update-banner-cmd {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+    min-width: 0;
+  }
+  .update-banner-cmd code {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+    white-space: nowrap;
+    padding: 3px 6px;
+    border-radius: var(--r-sm);
+    background: var(--by-fill);
+    color: var(--by-fg-2);
+    font-size: var(--text-2xs);
+  }
+  .update-banner-actions { display: flex; align-items: center; gap: 4px; flex: none; align-self: center; }
+
   /* Buttons */
   .btn, .icon-btn, .ghost-btn {
     display: inline-flex;
@@ -1313,6 +1350,24 @@
   </header>
 
   <main class="main">
+    <div id="update-banner" class="update-banner" hidden role="status">
+      <div class="update-banner-body">
+        <div class="update-banner-title" id="update-banner-title">Update available</div>
+        <div class="update-banner-text" id="update-banner-text"></div>
+        <div class="update-banner-cmd">
+          <code id="update-banner-cmd"></code>
+          <button type="button" class="btn btn-sm" id="btn-update-copy">Copy</button>
+        </div>
+      </div>
+      <div class="update-banner-actions">
+        <a class="btn btn-sm hidden" id="btn-update-release" href="#" target="_blank" rel="noopener noreferrer">Release notes</a>
+        <button type="button" class="ghost-btn sm" id="btn-update-check" title="Check for updates">Check for updates</button>
+        <button type="button" class="icon-btn" id="btn-update-dismiss" title="Dismiss" aria-label="Dismiss update banner">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>
+        </button>
+      </div>
+    </div>
+
     <div id="alerts" class="alerts" aria-live="polite">
       <div id="alert-offline" class="notice notice-err hidden" role="alert">
         <div class="notice-body">
@@ -1664,6 +1719,14 @@
           <label class="switch"><input type="checkbox" id="agy-unlock-orch" aria-label="Unlock Orchestrator mode" /><span class="switch-track" aria-hidden="true"></span></label>
         </div>
       </div>
+
+      <div class="card">
+        <div class="ch">
+          <span class="ch-title">Version &amp; updates</span>
+          <button type="button" class="btn btn-sm" id="btn-check-update">Check for updates</button>
+        </div>
+        <div class="mut" id="update-status-line">Installed version: —</div>
+      </div>
     </section>
   </main>
 </div>
@@ -1880,6 +1943,106 @@ async function loadAll(preserveDraft = false) {
   }
 }
 
+/* ---------- Update Notification ---------- */
+const UPDATE_DISMISS_KEY = 'agy-byom-sidecar-dismissed-update';
+const UPDATE_CMD_UNIX = 'curl -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.sh | bash';
+const UPDATE_CMD_WIN = 'irm https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.ps1 | iex';
+
+function updateInfo() {
+  const info = state.overview && state.overview.update;
+  return info && typeof info === 'object' ? info : null;
+}
+
+function updateCommand() {
+  const nav = window.navigator || {};
+  const probe = String((nav.userAgentData && nav.userAgentData.platform) || nav.platform || nav.userAgent || '');
+  return /win/i.test(probe) ? UPDATE_CMD_WIN : UPDATE_CMD_UNIX;
+}
+
+function dismissedUpdateVersion() {
+  try { return localStorage.getItem(UPDATE_DISMISS_KEY) || ''; } catch { return ''; }
+}
+
+function renderUpdateStatusLine(info) {
+  const el = $('#update-status-line');
+  if (!el) return;
+  const ov = state.overview;
+  const cur = ov && ov.version ? 'v' + String(ov.version).replace(/^v/, '') : '—';
+  let tail = '';
+  if (info && info.updateAvailable === true && info.latestVersion) {
+    tail = ' · v' + String(info.latestVersion).replace(/^v/, '') + ' available';
+  } else if (info && info.error) {
+    tail = ' · update check failed';
+  }
+  el.textContent = 'Installed version: ' + cur + tail;
+}
+
+function renderUpdateBanner() {
+  const el = $('#update-banner');
+  if (!el) return;
+  const info = updateInfo();
+  const latest = String((info && info.latestVersion) || '').trim();
+  renderUpdateStatusLine(info);
+  // Unobtrusive: only shown when a newer release actually exists and was not dismissed.
+  if (!info || info.updateAvailable !== true || !latest || dismissedUpdateVersion() === latest) {
+    el.hidden = true;
+    return;
+  }
+  const current = String(info.currentVersion || '').trim();
+  const title = $('#update-banner-title');
+  if (title) title.textContent = 'Update available: v' + (current || '?') + ' → v' + latest;
+  const text = $('#update-banner-text');
+  if (text) text.textContent = 'A newer agy-byom release is published. Updating keeps provider routing and Antigravity fixes current.';
+  const cmd = $('#update-banner-cmd');
+  if (cmd) cmd.textContent = updateCommand();
+  const link = $('#btn-update-release');
+  if (link) {
+    const url = String(info.releaseUrl || '').trim();
+    link.classList.toggle('hidden', !url);
+    if (url) link.href = url;
+  }
+  el.hidden = false;
+}
+
+async function checkForUpdates() {
+  const buttons = [$('#btn-update-check'), $('#btn-check-update')].filter(Boolean);
+  buttons.forEach((b) => { b.disabled = true; });
+  try {
+    const info = await api('/api/update/check', 'POST');
+    if (state.overview) state.overview.update = info || null;
+    renderUpdateBanner();
+    if (info && info.updateAvailable === true) {
+      toast('Update available: v' + (info.currentVersion || '?') + ' → v' + info.latestVersion);
+    } else if (info && info.error) {
+      toast('Update check failed: ' + info.error, 'err');
+    } else {
+      toast('You are on the latest version.');
+    }
+  } catch (err) {
+    toast(err.message || 'Update check failed', 'err');
+  } finally {
+    buttons.forEach((b) => { b.disabled = false; });
+  }
+}
+
+async function copyUpdateCommand() {
+  const cmd = updateCommand();
+  try {
+    await navigator.clipboard.writeText(cmd);
+    toast('Update command copied.');
+  } catch {
+    toast('Copy failed — copy the command manually.', 'err');
+  }
+}
+
+function dismissUpdateBanner() {
+  const latest = String((updateInfo() && updateInfo().latestVersion) || '').trim();
+  if (latest) {
+    try { localStorage.setItem(UPDATE_DISMISS_KEY, latest); } catch { /* ignore storage errors */ }
+  }
+  renderUpdateBanner();
+}
+
 /* ---------- Header Status & Actionable Alerts ---------- */
 function hasEnabledModelsInConfig() {
   return (state.config?.providers || []).some((p) => p.enabled && (p.models || []).some((m) => m.enabled));
@@ -1986,6 +2149,8 @@ function renderHeaderAndAlerts() {
 
   const anyAlert = [offEl, welEl, penEl, rstEl].some((el) => el && !el.classList.contains('hidden'));
   $('#alerts')?.classList.toggle('hidden', !anyAlert);
+
+  renderUpdateBanner();
 }
 
 /* ---------- Navigation ---------- */
@@ -4026,6 +4191,11 @@ function init() {
   $('#btn-connect-models').onclick = () => { setTab('connect'); $('#connect-api-heading')?.focus(); };
   $('#btn-pending-apply').onclick = (e) => applyAntigravitySync(e.currentTarget);
   $('#btn-dismiss-restart').onclick = dismissRestartHint;
+
+  $('#btn-update-check').onclick = checkForUpdates;
+  $('#btn-check-update').onclick = checkForUpdates;
+  $('#btn-update-copy').onclick = copyUpdateCommand;
+  $('#btn-update-dismiss').onclick = dismissUpdateBanner;
 
   $('#btn-add-provider').onclick = () => addProviderPreset($('#preset-select').value);
   $('#btn-detect-local').onclick = (e) => detectLocalRuntimes(e.currentTarget);
