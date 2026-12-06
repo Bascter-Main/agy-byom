@@ -17,6 +17,7 @@ Redact before you paste: API keys, OAuth tokens, cookies, personal email address
 - **`agy-byom --version`**: <!-- e.g. v1.4.1 -->
 - **Antigravity surface**: <!-- Desktop App 2.0 / IDE / CLI -->
 - **Antigravity version**: <!-- if you know it -->
+- **Install origin**: <!-- from doctor --json's `build` object: `release` binary or `source` build. If source/modified (`build.vcsModified`), attach a redacted `git diff` vs upstream and explain why it differs. -->
 
 ### `agy-byom doctor --json`
 

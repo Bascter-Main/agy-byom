@@ -233,7 +233,7 @@ agy-byom doctor --json      # masks every API key and token
 agy-byom check-update
 ```
 
-Collect the OS and architecture, the `agy-byom --version` output, whether you are on the Antigravity Desktop App or the IDE, the `doctor --json` output, the exact error (the **Copy debug info** payload in BYOM Studio is ideal), and the steps to reproduce. Strip API keys, OAuth tokens, cookies, personal email addresses, and private hostnames before sharing.
+Collect the OS and architecture, the `agy-byom --version` output, whether you are on the Antigravity Desktop App or the IDE, the install origin (`build.origin`: `release` vs `source`, from `doctor --json`), the `doctor --json` output, the exact error (the **Copy debug info** payload in BYOM Studio is ideal), and the steps to reproduce. Strip API keys, OAuth tokens, cookies, personal email addresses, and private hostnames before sharing.
 
 Then file it:
 
@@ -242,6 +242,9 @@ Then file it:
   gh issue create --repo minhdevtry/agy-byom --title "<title>" --body "<body>"
   ```
 - **Without `gh`** — use the [bug report template](https://github.com/minhdevtry/agy-byom/issues/new?template=bug_report.md).
+- **No GitHub / no git (email fallback)** — send to **`minhdevtry+bug@gmail.com`** with `agy-byom` in the subject (e.g. `[agy-byom][bug] <summary> (v<version>, <os>/<arch>)`) and `Repository: minhdevtry/agy-byom` at the top of the body.
+
+No developer setup needed: Antigravity's `agy-byom` agent can automatically inspect your OS, version, and install origin (`release` vs `source`), ask for the details it needs, redact secrets, and draft either a `gh` issue or an email to `minhdevtry+bug@gmail.com` for your approval before anything is sent.
 
 **Pull requests:**
 
