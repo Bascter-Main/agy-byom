@@ -20,6 +20,16 @@ A local gateway and Antigravity sidecar plugin by [minhdevtry](https://github.co
 > [!TIP]
 > **Found a bug?** See the [bug reporting guide](docs/BUG_REPORTING.md) — GitHub issue, email (no GitHub account needed), or just ask your AI agent. AI agents: follow [LLM_GUIDE.md](LLM_GUIDE.md) — privacy-first, strictly opt-in, full draft approval before anything is sent.
 
+## Why agy-byom?
+
+| Strength | What it means for you |
+|---|---|
+| **High update durability** | Zero binary or `app.asar` patching — a clean shell env hook plus an official sidecar plugin survive Antigravity updates without breaking code signatures or auto-updaters. |
+| **Low Google ToS risk** | Google OAuth tokens are never read, stored, or extracted — only your own external models are brought *into* the official client. |
+| **Broad protocols & auth** | Anthropic Messages (sliding prompt-cache breakpoints), OpenAI Chat Completions, OpenAI Responses API, a multi-account ChatGPT OAuth pool, and Kiro subscription. |
+| **Full Orchestrator / Executor + `/swarm`** | Works across both CloudCode and AICode, with protocol-level tool-argument and output-limit hardening so smaller, open-source, and custom subagent models run smoothly. |
+| **Lightweight & unified** | A single native binary covers Antigravity App 2.0, IDE, and CLI `agy` consistently. |
+
 ## Account safety and Antigravity Terms
 
 Section 6 of [Antigravity's Additional Terms](https://antigravity.google/terms/) bans wrappers that extract Google OAuth tokens or piggyback on Antigravity quota from outside the official client; enforcement is scoped to Antigravity / Gemini CLI / Code Assist, not your wider Google Account. `agy-byom` runs in the opposite direction:
@@ -31,7 +41,7 @@ Section 6 of [Antigravity's Additional Terms](https://antigravity.google/terms/)
 
 ## Highlights
 
-- **Any provider protocol:** Anthropic Messages (`/v1/messages` with sliding prompt-cache breakpoints and adaptive thinking), OpenAI Chat Completions, and OpenAI Responses API.
+- **Any provider protocol:** Anthropic Messages (`/v1/messages`, sliding prompt-cache breakpoints, adaptive thinking), OpenAI Chat Completions, and OpenAI Responses API.
 - **Multi-account ChatGPT Subscription pool** (Free/Plus/Pro via Codex OAuth or `~/.codex/auth.json` import): Fill-First / Round-Robin rotation with a sticky cache window, automatic 429 cooldown, and live per-account quota bars with reset countdowns.
 - **Kiro subscription:** browser sign-in or `kiro-cli` / Kiro IDE session reuse, with live credit usage and reset timers in Studio.
 - **Orchestrator + Executor + `/swarm`:** mix BYOM with native models freely; a bounded server-side `ReplayCache` replaces Gemini's `thoughtSignature`, avoiding cross-model `INVALID_THOUGHT_SIGNATURE` 400 errors.

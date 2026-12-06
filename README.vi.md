@@ -20,6 +20,16 @@ Gateway cục bộ và sidecar plugin Antigravity của [minhdevtry](https://git
 > [!TIP]
 > **Gặp lỗi?** Xem [hướng dẫn báo lỗi](docs/BUG_REPORTING.md) — GitHub issue, email (không cần tài khoản GitHub), hoặc nhờ thẳng AI agent của bạn. Dành cho AI agent: làm theo [LLM_GUIDE.md](LLM_GUIDE.md) — ưu tiên quyền riêng tư, hoàn toàn tự nguyện, bạn duyệt toàn bộ bản nháp trước khi gửi bất cứ thứ gì.
 
+## Vì sao chọn agy-byom?
+
+| Điểm mạnh | Ý nghĩa với bạn |
+|---|---|
+| **Bền vững qua cập nhật** | Không patch binary hay `app.asar` — shell env hook sạch cùng sidecar plugin chính thức sống sót qua các bản cập nhật Antigravity mà không phá chữ ký số hay trình tự động cập nhật. |
+| **Rủi ro ToS Google thấp** | OAuth token Google không bao giờ bị đọc, lưu hay trích xuất — chỉ đưa model ngoài của chính bạn *vào* client chính thức. |
+| **Giao thức & xác thực rộng** | Anthropic Messages (điểm ngắt prompt cache trượt), OpenAI Chat Completions, OpenAI Responses API, pool ChatGPT OAuth nhiều tài khoản và Kiro subscription. |
+| **Đầy đủ Orchestrator / Executor + `/swarm`** | Chạy trên cả CloudCode lẫn AICode, với hardening tool-argument và output-limit ở tầng giao thức giúp model nhỏ, mã nguồn mở và subagent tùy chỉnh chạy mượt. |
+| **Nhẹ & thống nhất** | Một binary native duy nhất phủ nhất quán Antigravity App 2.0, IDE và CLI `agy`. |
+
 ## An toàn tài khoản và Điều khoản Antigravity
 
 Mục 6 trong [Điều khoản bổ sung của Antigravity](https://antigravity.google/terms/) cấm các wrapper trích xuất OAuth token Google hoặc mượn quota Antigravity từ bên ngoài client chính thức; việc xử lý vi phạm chỉ giới hạn ở Antigravity / Gemini CLI / Code Assist, không đụng tới tài khoản Google rộng hơn của bạn. `agy-byom` hoạt động theo chiều ngược lại:
@@ -31,7 +41,7 @@ Mục 6 trong [Điều khoản bổ sung của Antigravity](https://antigravity.
 
 ## Điểm nổi bật
 
-- **Mọi giao thức provider:** Anthropic Messages (`/v1/messages` với các điểm ngắt prompt cache trượt và adaptive thinking), OpenAI Chat Completions và OpenAI Responses API.
+- **Mọi giao thức provider:** Anthropic Messages (`/v1/messages`, điểm ngắt prompt cache trượt, adaptive thinking), OpenAI Chat Completions và OpenAI Responses API.
 - **Pool nhiều tài khoản ChatGPT Subscription** (Free/Plus/Pro qua Codex OAuth hoặc nhập `~/.codex/auth.json`): xoay vòng Fill-First / Round-Robin với sticky window giữ cache nóng, tự động cooldown khi gặp 429, và thanh quota trực tiếp từng tài khoản kèm đếm ngược reset.
 - **Kiro subscription:** đăng nhập qua trình duyệt hoặc dùng lại phiên `kiro-cli` / Kiro IDE, kèm mức dùng credit trực tiếp và thời điểm reset trong Studio.
 - **Orchestrator + Executor + `/swarm`:** pha trộn tự do BYOM với model gốc; `ReplayCache` phía server có giới hạn thay cho `thoughtSignature` của Gemini, tránh lỗi HTTP 400 `INVALID_THOUGHT_SIGNATURE` khi đổi model.
