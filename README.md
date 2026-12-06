@@ -30,15 +30,16 @@ Section 6 of those terms covers Acceptable Use, Abuse, and Third-Party Wrappers.
 - You stay inside the official Antigravity App 2.0, IDE, or CLI. `Antigravity.app`, `app.asar`, and `language_server` are never modified, so official updates keep working normally.
 - `agy-byom` never reads, stores, or exports your Google OAuth tokens. Native Gemini and Claude requests go straight through with your normal Antigravity session.
 - Instead of pulling Google quota out, `agy-byom` brings your own external models in (your API keys, local GPUs, or your own ChatGPT accounts), which takes load off your Google quota.
-- All traffic between Antigravity and `agy-byom` stays on loopback (`127.0.0.1:24180`). Credentials live in a `0600` local file, prompt contents are never logged to disk, and `agy-byom uninstall` reverts every setting using the `.agy-byom.bak` backups created on install.
+- All traffic between Antigravity and `agy-byom` stays on loopback (`127.0.0.1:24180`). Credentials live in a `0600` local file, prompt contents are never logged to disk, and `agy-byom uninstall` removes every setting it added (one-time `.agy-byom.bak` backups are kept next to each modified file).
 
 ## What it supports
 
 - Translates Antigravity's Gemini wire format to Anthropic Messages (`/v1/messages` with sliding prompt-cache breakpoints and adaptive thinking), OpenAI Chat Completions (`/v1/chat/completions`), and OpenAI Responses API (`/v1/responses`).
 - Manages a multi-account ChatGPT Subscription pool via Codex OAuth (works on Free, Plus, and Pro) or `~/.codex/auth.json` import. Supports Fill-First and Round-Robin rotation with a sticky window to keep prompt caches warm, automatic cooldown on HTTP 429, and live per-account quota bars with reset countdowns.
 - Exposes BYOM models in both Orchestrator and Executor slots (mix with native Gemini or Claude freely) and inside `/swarm`. Provider replay data stays in a bounded server-side `ReplayCache` instead of Gemini's `thoughtSignature` field, avoiding cross-model `INVALID_THOUGHT_SIGNATURE` 400 errors.
-- Ships a 4-tab BYOM Studio sidecar (`Models`, `Usage`, `Connect`, `More`) styled from Antigravity's own host theme tokens (light and dark). Model switches in `Models` save and apply right away, and `Usage` shows per-provider requests, cache hit rate, latency, tokens, and live ChatGPT account quotas.
+- Ships a 5-tab BYOM Studio sidecar (`Models`, `Usage`, `Connect`, `More`, `Advanced`) styled from Antigravity's own host theme tokens (light and dark). Model switches in `Models` save and apply right away, and `Usage` shows per-provider requests, cache hit rate, latency, tokens, and live ChatGPT account quotas.
 - Auto-detects local Ollama, LM Studio, vLLM, and llama.cpp servers, tests real tool calling (`Test tools` or `agy-byom test-tools --json`), and exposes read-only MCP telemetry (`byom_status`, `byom_stats`, `byom_routes`).
+- Tells you when a newer release exists — in BYOM Studio, through `byom_status`, and on the command line — so you can update before chasing a bug that is already fixed upstream.
 
 ## Screenshots
 
@@ -60,7 +61,7 @@ Native Antigravity theme, instant on/off switches, search, quick probe, and prov
 
 ### Custom models in both Orchestrator and Executor settings
 
-Pick any BYOM model (with thinking effort levels) for either the Orchestrator or Executor slot right alongside native Gemini and Claude models.
+Pick any BYOM model (with thinking effort levels) for either the Orchestrator or the Executor slot right alongside native Gemini and Claude models.
 
 <p align="center">
   <img src="docs/images/orchestrator-executor.png" alt="Antigravity Orchestrator Settings with GPT-6-Luna High as Orchestrator and Qwen 4 Max High selected in Executor with thinking effort options" width="760" />
@@ -90,24 +91,49 @@ irm https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.ps1 | iex
 
 The installer downloads the latest [release binary](https://github.com/minhdevtry/agy-byom/releases/latest), verifies its SHA-256 checksum against `SHA256SUMS.txt` (aborting on mismatch unless `AGY_BYOM_SKIP_CHECKSUM=1` is set), registers the background user service (`systemd --user` on Linux, `LaunchAgent` on macOS, Startup launcher on Windows), installs the BYOM Studio plugin, and syncs Antigravity App 2.0, IDE, and CLI.
 
-<details>
-<summary>Build from source (Go 1.26+)</summary>
+> **macOS:** `~/.local/bin` is not on the default `PATH`. Add it once with `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc`. If the service, the shell hook, or local TLS misbehaves, see [docs/TROUBLESHOOTING_MACOS.md](docs/TROUBLESHOOTING_MACOS.md).
 
-**Linux / macOS:**
+## Updating & update notifications
+
+Re-run the same one-liner to move to the latest release — it replaces the binary, refreshes the background service, and re-syncs Antigravity:
+
+```bash
+# macOS / Linux
+curl -fsSL https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.sh | bash
+
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/minhdevtry/agy-byom/main/get.ps1 | iex
+```
+
+To see whether a newer release exists without installing it:
+
+```bash
+agy-byom check-update
+```
+
+The gateway also checks on its own. When a newer release exists, BYOM Studio shows a dismissible banner at the top of the panel, and the read-only MCP tool `byom_status` carries an `update` object (`currentVersion`, `latestVersion`, `updateAvailable`, `releaseUrl`) so an agent can flag it for you. The check is cached and never blocks startup or proxy traffic.
+
+| Escape hatch | Effect |
+|---|---|
+| `AGY_BYOM_NO_UPDATE_CHECK=1` | Disable the background update check entirely (set it in the service environment) |
+| `agy-byom check-update` | Force an on-demand check and print the result |
+| BYOM Studio → `Advanced` → **Check for updates** | Same check, triggered from the UI |
+
+## Building from source
+
+Requires Go 1.26+.
 
 ```bash
 git clone https://github.com/minhdevtry/agy-byom.git && cd agy-byom
-./install.sh              # or: make setup
+
+make sync-plugin        # mirror plugin/ into internal/plugin/dist/ (embedded in the binary)
+make check              # gofmt, plugin diff, go vet, JS + shell syntax
+make install-local      # build and install to ~/.local/bin/agy-byom
+agy-byom install-plugin --source ./plugin   # install the BYOM Studio plugin for your local build
+make cross              # cross-compile release binaries + SHA256SUMS.txt into dist/
 ```
 
-**Windows (PowerShell):**
-
-```powershell
-git clone https://github.com/minhdevtry/agy-byom.git; cd agy-byom
-.\install.ps1
-```
-
-</details>
+`make install-local` and `make cross` run `make sync-plugin` for you. After upgrading the binary, re-run `agy-byom install` (or `agy-byom sync-antigravity`) so the generated Antigravity shell hook is regenerated from the new code.
 
 ## Connect a provider
 
@@ -161,6 +187,7 @@ Supported `--preset` values: `anthropic`, `openai`, `openai-responses`, `openrou
 | `agy-byom status` / `doctor [--json]` | Inspect live status, sync state, and upstream probe results |
 | `agy-byom install` / `uninstall [--purge]` | Install or remove the background service and integrations |
 | `agy-byom install-plugin` | Install or update the BYOM Studio Antigravity plugin |
+| `agy-byom check-update` | Check GitHub Releases for a newer version |
 | `agy-byom mcp` | Start the read-only stdio MCP server (`byom_status`, `byom_stats`, `byom_routes`) |
 
 ## Optional BYOM Orchestrator support
@@ -171,7 +198,7 @@ Enable it (pick one):
 
 - **BYOM Studio** → *Advanced* tab → toggle **Unlock Orchestrator mode (free tiers)** → *Save & Apply*, then restart Antigravity.
 - **CLI**: `agy-byom sync-antigravity --unlock-orchestrator` (use `--unlock-orchestrator=false` to disable; also available on `agy-byom install`).
-- **Config**: set `antigravity.unlockOrchestrator: true` in `~/.config/agy-byom/config.json`.
+- **Config**: set `antigravity.unlockOrchestrator: true` in the config vault — `~/.config/agy-byom/config.json` on Linux, `~/Library/Application Support/agy-byom/config.json` on macOS.
 
 When enabled:
 
@@ -191,20 +218,38 @@ flowchart LR
     D --> E["Protocol Translator + ReplayCache\n(Anthropic / OpenAI Chat / Responses)"]
     E -->|"HTTPS + SSRF guard"| F["Your API Keys / Local LLMs / ChatGPT Pool"]
     C -.->|"Direct OAuth passthrough"| G["Native Google / Claude / GPT"]
-    B --> H["BYOM Studio (Models · Usage · Connect · More) + MCP"]
+    B --> H["BYOM Studio (Models · Usage · Connect · More · Advanced) + MCP"]
 ```
 
 Technical details, security controls, and protocol invariants live in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md).
 
-## Contributing
+## Reporting bugs & contributing
 
-Bug reports, provider presets, protocol fixes, and UI improvements are welcome:
+**Before you file:** update first. A newer release often already fixes the symptom.
+
+```bash
+agy-byom --version
+agy-byom doctor --json      # masks every API key and token
+agy-byom check-update
+```
+
+Collect the OS and architecture, the `agy-byom --version` output, whether you are on the Antigravity Desktop App or the IDE, the `doctor --json` output, the exact error (the **Copy debug info** payload in BYOM Studio is ideal), and the steps to reproduce. Strip API keys, OAuth tokens, cookies, personal email addresses, and private hostnames before sharing.
+
+Then file it:
+
+- **With the `gh` CLI** — draft the title and body, confirm with the user, then run:
+  ```bash
+  gh issue create --repo minhdevtry/agy-byom --title "<title>" --body "<body>"
+  ```
+- **Without `gh`** — use the [bug report template](https://github.com/minhdevtry/agy-byom/issues/new?template=bug_report.md).
+
+**Pull requests:**
 
 1. Fork the repository and create a branch from `main`.
-2. Run `make sync-plugin && go vet ./... && go test -race ./...` before opening a pull request.
+2. Run `make sync-plugin && make check && go test -race -count=1 ./...` before opening the pull request. `make check` covers `gofmt`, the `plugin/` ↔ `internal/plugin/dist/` mirror, `go vet`, and JS/shell syntax.
 3. Keep pull requests focused and include tests for protocol, auth, or sync changes.
 
-If you hit an issue with a specific provider or Antigravity version, open an issue with the output of `agy-byom doctor --json` (it masks all API keys and tokens).
+Provider presets, protocol fixes, diagnostics, and UI improvements are all welcome.
 
 ## Contributors
 
