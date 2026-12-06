@@ -6,6 +6,56 @@ All notable changes to **agy-byom** are documented here. Format follows
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-07
+
+### Added
+- **macOS `get.sh` checksum fallback.** `sha256sum` is not present on stock
+  macOS, so the installer now falls back to `shasum -a 256`. Covered by
+  `tests/get_checksum_test.sh`, which runs on both the Ubuntu and macOS CI
+  runners (stock-macOS tools, GNU Linux, tampered payload, and "no hasher at
+  all" fail-closed cases).
+- **Verified macOS LaunchAgent uninstall.** `launchctl unload`/`bootout` is
+  only treated as "the agent is gone" for exit code `113` or the
+  "Could not find service" wording; a domain, permission, or SSH-session
+  error keeps the plist in place and returns an actionable message instead
+  of silently deleting a still-loaded agent.
+- **Atomic plist writes.** The LaunchAgent plist and the shell env-hook
+  files are written to a temp file and renamed into place, so a crash
+  mid-write can never leave a truncated plist behind.
+- **Read-only macOS diagnostics.** `doctor` now reports LaunchAgent state
+  (including "job is loaded but its plist file is missing") and the
+  Keychain trust-store gap without writing anything or prompting for
+  credentials.
+- **Fail-open GitHub release update notifications.** The gateway checks the
+  latest GitHub release in the background and surfaces it in the Studio
+  banner, the MCP `byom_status` payload, `agy-byom status`, and the new
+  standalone `agy-byom check-update` command. Every check is fail-open: a
+  network, rate-limit, or parse error never blocks or delays the gateway.
+  Set `AGY_BYOM_NO_UPDATE_CHECK=1` to disable it entirely.
+- **macOS troubleshooting guide** (`docs/TROUBLESHOOTING_MACOS.md`) and a
+  refreshed cross-platform guide.
+- **GitHub bug report template** and agent guidance for filing issues.
+
+### Changed
+- **`ReadTimeout` is now `0` on the gateway HTTP server.** A whole-request
+  deadline would cut off large proxied uploads; only the header read is
+  still bounded.
+- **Local guardrail `429` responses are now unambiguous.** The error message
+  is prefixed with `[agy-byom local guardrail]` and carries a `Retry-After`
+  header, so a locally throttled request is easy to tell apart from an
+  upstream Google/quota `429`.
+- **Streamlined READMEs** (English and Vietnamese) and refreshed
+  architecture docs.
+
+### Fixed
+- **CI now passes on Windows.** The repository had no `.gitattributes`, and
+  Git for Windows checks out with `core.autocrlf=true`, which turned the
+  stored LF line endings into CRLF and made `gofmt -l .` report every Go
+  file as unformatted. Adding `* text=auto eol=lf` normalizes the working
+  tree on all platforms (binary assets are auto-detected and left untouched).
+  The CI test matrix also no longer cancels the remaining operating systems
+  when one fails.
+
 ## [1.4.1] - 2026-12-07
 
 ### Added
