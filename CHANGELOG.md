@@ -6,6 +6,34 @@ All notable changes to **agy-byom** are documented here. Format follows
 
 ## [Unreleased]
 
+## [1.4.4] - 2026-12-07
+
+### Fixed
+- **Outgoing tool-call normalization across all dialects.** Anthropic
+  Messages, OpenAI Chat Completions, OpenAI Responses (before replay-cache
+  storage), and Kiro responses now pass through a shared normalization step:
+  - Misplaced `ArtifactMetadata` on non-artifact workspace file writes/edits
+    (`write_file`, `edit_file`, and related file tools) is stripped so the
+    native client does not misclassify ordinary workspace writes as artifact
+    writes; genuine artifact writes keep their metadata untouched, and
+    ambiguous cases fail closed.
+  - JSON-stringified object tool arguments are auto-parsed via schema-aware
+    coercion (object-typed parameters, including unions, plus the untyped
+    `call_mcp_tool.Arguments` bridge). Explicit string parameters, arrays,
+    primitives, and malformed JSON are never touched.
+- **Shared `maxOutputTokens` clamping.** A single resolver now caps the
+  outgoing output limit at the target model's `MaxTokens` and the remaining
+  `ContextWindow` headroom across Anthropic, OpenAI Chat, and OpenAI
+  Responses. Oversized parent-requested output limits no longer overflow
+  smaller custom subagent/executor models, and Anthropic thinking budgets
+  stay valid against the clamped limit.
+
+### Changed
+- **Streamlined documentation.** `README.md` and `README.vi.md` gained a
+  scannable "Why agy-byom?" architecture/safety highlight table; bug-report
+  guidance moved into a dedicated `docs/BUG_REPORTING.md`, and a
+  privacy-first `LLM_GUIDE.md` was added for AI assistants.
+
 ## [1.4.3] - 2026-12-07
 
 ### Added
