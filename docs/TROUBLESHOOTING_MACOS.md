@@ -1,6 +1,6 @@
 # macOS Troubleshooting
 
-Known macOS failure modes for `agy-byom`, with symptoms, causes, diagnostics, and workarounds. Everything here was reproduced and verified on a real Mac (macOS 14.7, Intel, stock toolchain: bash 3.2, zsh 5.9, LibreSSL 3.3.6). If a fix for your version has already shipped, the symptom simply will not occur — the diagnostics below are still useful.
+Known macOS failure modes for `agy-byom`, with symptoms, causes, diagnostics, and workarounds. The symptoms and read-only diagnostics were reproduced and verified on a real Mac (macOS 14.7, Intel, stock toolchain: bash 3.2, zsh 5.9, LibreSSL 3.3.6); the `doctor` and `uninstall` behaviour described here is the current implementation. If a fix for your version has already shipped, the symptom simply will not occur — the diagnostics below are still useful.
 
 > All diagnostic commands here are **read-only**. Commands that change state are marked as workarounds.
 
