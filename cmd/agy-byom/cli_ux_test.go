@@ -20,6 +20,7 @@ import (
 
 	"agy-byom/internal/config"
 	"agy-byom/internal/telemetry"
+	"agy-byom/internal/version"
 )
 
 // --- helpers ---
@@ -506,6 +507,204 @@ func TestAddProviderNotifiesRunningGateway(t *testing.T) {
 	store, _ := config.NewStore(cfgPath)
 	if len(store.Get().Providers) != 1 {
 		t.Fatal("provider was not saved")
+	}
+}
+
+// --- check-update ---
+
+// withUpdateCheckAPI points the release check at a local server for the
+// duration of fn so the CLI test suite never reaches GitHub.
+func withUpdateCheckAPI(t *testing.T, apiURL string, fn func()) {
+	t.Helper()
+	orig := updateCheckAPIURL
+	updateCheckAPIURL = apiURL
+	defer func() { updateCheckAPIURL = orig }()
+	fn()
+}
+
+func releaseServer(t *testing.T, tag, htmlURL string) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"tag_name": tag,
+			"html_url": htmlURL,
+		})
+	}))
+}
+
+func TestCheckUpdateJSONReportsAvailableRelease(t *testing.T) {
+	cliEnv(t)
+	srv := releaseServer(t, "v99.0.0", "https://example.test/releases/v99.0.0")
+	defer srv.Close()
+
+	var stdout string
+	var err error
+	withUpdateCheckAPI(t, srv.URL, func() {
+		stdout, _, err = runCLI(t, func() error { return cmdCheckUpdate([]string{"--json"}) })
+	})
+	if err != nil {
+		t.Fatalf("check-update --json: %v", err)
+	}
+	var info version.UpdateInfo
+	if jerr := json.Unmarshal([]byte(stdout), &info); jerr != nil {
+		t.Fatalf("check-update did not print an UpdateInfo JSON: %v (%s)", jerr, stdout)
+	}
+	if info.CurrentVersion != version.Version {
+		t.Fatalf("currentVersion = %q, want %q", info.CurrentVersion, version.Version)
+	}
+	if !info.UpdateAvailable || info.LatestVersion != "99.0.0" {
+		t.Fatalf("update not reported: %+v", info)
+	}
+	if info.ReleaseURL != "https://example.test/releases/v99.0.0" {
+		t.Fatalf("releaseUrl = %q", info.ReleaseURL)
+	}
+}
+
+func TestCheckUpdateJSONReportsUpToDate(t *testing.T) {
+	cliEnv(t)
+	srv := releaseServer(t, "v"+version.Version, "https://example.test/releases/v"+version.Version)
+	defer srv.Close()
+
+	var stdout string
+	var err error
+	withUpdateCheckAPI(t, srv.URL, func() {
+		stdout, _, err = runCLI(t, func() error { return cmdCheckUpdate([]string{"--json"}) })
+	})
+	if err != nil {
+		t.Fatalf("check-update --json: %v", err)
+	}
+	var info version.UpdateInfo
+	if jerr := json.Unmarshal([]byte(stdout), &info); jerr != nil {
+		t.Fatalf("check-update did not print an UpdateInfo JSON: %v (%s)", jerr, stdout)
+	}
+	if info.UpdateAvailable {
+		t.Fatalf("expected no update: %+v", info)
+	}
+}
+
+func TestCheckUpdateHumanOutputNamesBothVersions(t *testing.T) {
+	cliEnv(t)
+	srv := releaseServer(t, "v99.0.0", "https://example.test/releases/v99.0.0")
+	defer srv.Close()
+
+	var stdout string
+	var err error
+	withUpdateCheckAPI(t, srv.URL, func() {
+		stdout, _, err = runCLI(t, func() error { return cmdCheckUpdate(nil) })
+	})
+	if err != nil {
+		t.Fatalf("check-update: %v", err)
+	}
+	if !strings.Contains(stdout, "Update available") || !strings.Contains(stdout, "99.0.0") {
+		t.Fatalf("human output does not report the update: %s", stdout)
+	}
+}
+
+func TestCheckUpdateDisabledExitsNonZeroInJSONMode(t *testing.T) {
+	cliEnv(t)
+	t.Setenv(version.UpdateCheckEnvVar, "1")
+
+	stdout, stderr, err := runCLI(t, func() error { return cmdCheckUpdate([]string{"--json"}) })
+	if err == nil {
+		t.Fatal("check-update --json must exit non-zero when the check is disabled")
+	}
+	if !errors.Is(err, errSilent) {
+		t.Fatalf("expected errSilent so main prints no second error line, got %v", err)
+	}
+	if stderr != "" {
+		t.Fatalf("stderr must stay empty under --json, got %q", stderr)
+	}
+	var out map[string]any
+	if jerr := json.Unmarshal([]byte(stdout), &out); jerr != nil {
+		t.Fatalf("disabled check did not print JSON: %v (%s)", jerr, stdout)
+	}
+	if out["ok"] != false || !strings.Contains(fmt.Sprint(out["error"]), version.UpdateCheckEnvVar) {
+		t.Fatalf("unexpected disabled payload: %v", out)
+	}
+}
+
+func TestCheckUpdateHelpNeedsNoGateway(t *testing.T) {
+	cliEnv(t)
+	for _, args := range [][]string{{"--help"}, {"-h"}, {"help"}} {
+		stdout, _, err := runCLI(t, func() error { return cmdCheckUpdate(args) })
+		if err != nil {
+			t.Fatalf("check-update %v must not fail: %v", args, err)
+		}
+		if !strings.Contains(stdout, "Usage: agy-byom check-update") {
+			t.Fatalf("check-update %v did not print help: %s", args, stdout)
+		}
+	}
+}
+
+func TestPrintUsageListsCheckUpdate(t *testing.T) {
+	stdout, _ := captureSyncCommandOutput(t, func() error {
+		printUsage()
+		return nil
+	})
+	if !strings.Contains(stdout, "check-update") {
+		t.Fatalf("usage does not mention check-update: %s", stdout)
+	}
+}
+
+// --- status update visibility ---
+
+func TestStatusSurfacesUpdateBlock(t *testing.T) {
+	home := cliEnv(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/overview" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"endpoint":"http://127.0.0.1:24180","update":{"currentVersion":"1.4.1","latestVersion":"9.9.9","updateAvailable":true,"releaseUrl":"https://example.test/v9.9.9"}}`)
+	}))
+	defer srv.Close()
+	port, _ := strconv.Atoi(strings.TrimPrefix(srv.URL, "http://127.0.0.1:"))
+	cfgPath := writeVault(t, home, port, nil)
+
+	stdout, _, err := runCLI(t, func() error { return cmdStatus([]string{"--config", cfgPath, "--json"}) })
+	if err != nil {
+		t.Fatalf("status --json: %v", err)
+	}
+	var out struct {
+		Update struct {
+			CurrentVersion  string `json:"currentVersion"`
+			LatestVersion   string `json:"latestVersion"`
+			UpdateAvailable bool   `json:"updateAvailable"`
+		} `json:"update"`
+	}
+	if jerr := json.Unmarshal([]byte(stdout), &out); jerr != nil {
+		t.Fatalf("status --json: %v (%s)", jerr, stdout)
+	}
+	if !out.Update.UpdateAvailable || out.Update.LatestVersion != "9.9.9" {
+		t.Fatalf("status did not surface the update block: %s", stdout)
+	}
+}
+
+func TestStatusHumanModePrintsUpdateNotice(t *testing.T) {
+	home := cliEnv(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/overview" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"endpoint":"http://127.0.0.1:24180","update":{"currentVersion":"1.4.1","latestVersion":"9.9.9","updateAvailable":true,"releaseUrl":"https://example.test/v9.9.9"}}`)
+	}))
+	defer srv.Close()
+	port, _ := strconv.Atoi(strings.TrimPrefix(srv.URL, "http://127.0.0.1:"))
+	cfgPath := writeVault(t, home, port, nil)
+
+	stdout, stderr, err := runCLI(t, func() error { return cmdStatus([]string{"--config", cfgPath}) })
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if !strings.Contains(stderr, "Update available") || !strings.Contains(stderr, "9.9.9") {
+		t.Fatalf("human status did not print the update notice: stderr=%q stdout=%q", stderr, stdout)
+	}
+	// stdout stays machine-readable JSON in human mode.
+	var out map[string]any
+	if jerr := json.Unmarshal([]byte(stdout), &out); jerr != nil {
+		t.Fatalf("human status stdout is not JSON: %v (%s)", jerr, stdout)
 	}
 }
 
