@@ -223,7 +223,7 @@ func TestSlotExhaustionRemovesPlannedStaleKeysAndPreservesNativeEntries(t *testi
 	for slot := 334; slot <= 399; slot++ {
 		models[fmt.Sprintf("native-slot-%d", slot)] = map[string]any{"model": fmt.Sprintf("MODEL_PLACEHOLDER_M%d", slot), "displayName": "Native"}
 	}
-	for slot := 738; slot <= 999; slot++ {
+	for slot := 738; slot <= 1650; slot++ {
 		models[fmt.Sprintf("native-slot-%d", slot)] = map[string]any{"model": fmt.Sprintf("MODEL_PLACEHOLDER_M%d", slot), "displayName": "Native"}
 	}
 	models["byom/foo"] = map[string]any{"model": "MODEL_PLACEHOLDER_M334", "modelUrl": "gemini-api://foo@high", "displayName": "Stale base"}
@@ -271,14 +271,14 @@ func TestCatalogCapacityRespectsOccupiedSlots(t *testing.T) {
 		legacy   bool
 		capacity int
 	}{
-		{name: "ordinary catalog", capacity: 328},
+		{name: "ordinary catalog", capacity: 979},
 		{name: "legacy catalog", legacy: true, capacity: 32},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := config.DefaultConfig()
 			cfg.Antigravity.UnlockOrchestrator = tc.legacy
 			provider := config.ProviderConfig{ID: "p", Enabled: true}
-			for i := range 330 {
+			for i := range 985 {
 				id := fmt.Sprintf("model-%03d", i)
 				provider.Models = append(provider.Models, config.ModelConfig{ID: id, Enabled: true})
 			}
@@ -297,7 +297,7 @@ func TestCatalogCapacityRespectsOccupiedSlots(t *testing.T) {
 				for slot := 366; slot <= 399; slot++ {
 					allowed[modelSlot(slot)] = true
 				}
-				for slot := 738; slot <= 999; slot++ {
+				for slot := 738; slot <= 1650; slot++ {
 					allowed[modelSlot(slot)] = true
 				}
 			}
@@ -309,6 +309,24 @@ func TestCatalogCapacityRespectsOccupiedSlots(t *testing.T) {
 				delete(allowed, slot)
 			}
 		})
+	}
+}
+
+func TestOwnedM1650CleanupAndOutOfRangePreservation(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Antigravity.UnlockOrchestrator = false
+	cfg.Providers = []config.ProviderConfig{{ID: "p", Enabled: true, Models: []config.ModelConfig{{ID: "foo", Alias: "foo", Enabled: false}}}}
+	rows := map[string]any{
+		"byom/foo":     map[string]any{"model": "MODEL_PLACEHOLDER_M1650", "modelUrl": "gemini-api://foo", "displayName": "Stale BYOM"},
+		"byom/foreign": map[string]any{"model": "MODEL_PLACEHOLDER_M1651", "modelUrl": "models/gemini-4-neon-high", "displayName": "Foreign"},
+	}
+	InjectBYOMModelsIntoCatalog(map[string]any{"models": rows}, cfg)
+	if _, exists := rows["byom/foo"]; exists {
+		t.Fatal("disabled owned row at M1650 survived reinjection")
+	}
+	got, ok := rows["byom/foreign"].(map[string]any)
+	if !ok || got["model"] != "MODEL_PLACEHOLDER_M1651" || got["modelUrl"] != "models/gemini-4-neon-high" || got["displayName"] != "Foreign" {
+		t.Fatal("unowned out-of-range M1651 row changed or disappeared")
 	}
 }
 
@@ -428,7 +446,7 @@ func TestUnsafeGroupedEffortsDoNotConsumeCatalogSlots(t *testing.T) {
 	for slot := 334; slot <= 399; slot++ {
 		models[fmt.Sprintf("native-%d", slot)] = map[string]any{"model": fmt.Sprintf("MODEL_PLACEHOLDER_M%d", slot)}
 	}
-	for slot := 738; slot <= 997; slot++ {
+	for slot := 738; slot <= 1648; slot++ {
 		models[fmt.Sprintf("native-%d", slot)] = map[string]any{"model": fmt.Sprintf("MODEL_PLACEHOLDER_M%d", slot)}
 	}
 	doc := map[string]any{"models": models, "groupedModels": map[string]any{"native": map[string]any{"displayName": "Native"}}}
@@ -438,8 +456,8 @@ func TestUnsafeGroupedEffortsDoNotConsumeCatalogSlots(t *testing.T) {
 	if !ok {
 		t.Fatalf("later safe model lost the available slot (catalog has %d entries)", len(models))
 	}
-	if got["model"] != "MODEL_PLACEHOLDER_M999" {
-		t.Fatalf("later safe model slot=%v, want MODEL_PLACEHOLDER_M999", got["model"])
+	if got["model"] != "MODEL_PLACEHOLDER_M1650" {
+		t.Fatalf("later safe model slot=%v, want MODEL_PLACEHOLDER_M1650", got["model"])
 	}
 	if _, ok := models["byom/P/foo-low"]; ok {
 		t.Fatal("unsafe low variant was emitted")

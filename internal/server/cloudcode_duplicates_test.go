@@ -71,7 +71,7 @@ func TestInjectBYOMDuplicateModelIDDisambiguated(t *testing.T) {
 	}
 }
 
-// Exhausting all 328 available placeholder slots must log a warning instead
+// Exhausting all 979 available placeholder slots must log a warning instead
 // of silently dropping models.
 func TestInjectBYOMSlotCapWarns(t *testing.T) {
 	cfg := config.DefaultConfig()
@@ -79,9 +79,9 @@ func TestInjectBYOMSlotCapWarns(t *testing.T) {
 		ID: "many", Name: "Many", Enabled: true,
 		API: "openai-compatible", BaseURL: "https://many.example.com",
 	}
-	for i := 0; i < 330; i++ {
+	for i := 0; i < 985; i++ {
 		p.Models = append(p.Models, config.ModelConfig{
-			ID: fmt.Sprintf("model-%02d", i), Alias: fmt.Sprintf("model-%02d", i), Enabled: true,
+			ID: fmt.Sprintf("model-%03d", i), Alias: fmt.Sprintf("model-%03d", i), Enabled: true,
 		})
 	}
 	cfg.Providers = []config.ProviderConfig{p}
@@ -95,17 +95,17 @@ func TestInjectBYOMSlotCapWarns(t *testing.T) {
 	InjectBYOMModelsIntoCatalog(doc, cfg)
 
 	models := doc["models"].(map[string]any)
-	if len(models) != 328 {
-		t.Fatalf("expected exactly 328 injected entries, got %d", len(models))
+	if len(models) != 979 {
+		t.Fatalf("expected exactly 979 injected entries, got %d", len(models))
 	}
-	if !strings.Contains(logBuf.String(), "placeholder slots exhausted") {
-		t.Fatalf("expected slot-cap warning, got %q", logBuf.String())
+	if !strings.Contains(logBuf.String(), "placeholder slots exhausted") || !strings.Contains(logBuf.String(), "979 slots") || !strings.Contains(logBuf.String(), "M738..M1650") {
+		t.Fatalf("expected slot-cap warning with ranges and capacity, got %q", logBuf.String())
 	}
-	// The dropped models are the last ones; the first 328 keep their entries.
-	if _, ok := models["byom/model-00"]; !ok {
+	// The dropped models are the last ones; the first 979 keep their entries.
+	if _, ok := models["byom/model-000"]; !ok {
 		t.Fatalf("first model lost its entry")
 	}
-	if _, ok := models["byom/model-329"]; ok {
+	if _, ok := models["byom/model-984"]; ok {
 		t.Fatalf("model beyond the cap unexpectedly present")
 	}
 }

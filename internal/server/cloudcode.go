@@ -26,7 +26,13 @@ const (
 	cloudCodeDailyUpstream = "https://daily-cloudcode-pa.googleapis.com"
 	cloudCodeProdUpstream  = "https://cloudcode-pa.googleapis.com"
 	aiCodeDefaultUpstream  = "https://aicode.googleapis.com"
-	maxBYOMCatalogSlots    = 328
+
+	byomCatalogSlotStart     = 334
+	byomCatalogSlotLegacyEnd = 365
+	byomCatalogSlotLowEnd    = 399
+	byomCatalogSlotHighStart = 738
+	byomCatalogSlotHighEnd   = 1650
+	maxBYOMCatalogSlots      = (byomCatalogSlotLowEnd - byomCatalogSlotStart + 1) + (byomCatalogSlotHighEnd - byomCatalogSlotHighStart + 1)
 )
 
 type cloudCodeClient struct {
@@ -486,7 +492,7 @@ func isBYOMCatalogSlot(slot string) bool {
 	if err != nil || slot != fmt.Sprintf("%s%d", prefix, n) {
 		return false
 	}
-	return n >= 334 && n <= 399 || n >= 738 && n <= 999
+	return n >= byomCatalogSlotStart && n <= byomCatalogSlotLowEnd || n >= byomCatalogSlotHighStart && n <= byomCatalogSlotHighEnd
 }
 
 func isOwnedBYOMCatalogEntry(key string, raw any, index *router.ModelIndex) bool {
@@ -896,16 +902,19 @@ func newCatalogSlotAllocator(modelsMap map[string]any, expanded bool) func() str
 			}
 		}
 	}
-	last, capacity, ranges := 365, 32, "MODEL_PLACEHOLDER_M334..M365"
+	last := byomCatalogSlotLegacyEnd
+	capacity := byomCatalogSlotLegacyEnd - byomCatalogSlotStart + 1
+	ranges := fmt.Sprintf("MODEL_PLACEHOLDER_M%d..M%d", byomCatalogSlotStart, byomCatalogSlotLegacyEnd)
 	if expanded {
-		last, capacity, ranges = 999, maxBYOMCatalogSlots, "MODEL_PLACEHOLDER_M334..M399 and MODEL_PLACEHOLDER_M738..M999"
+		last, capacity = byomCatalogSlotHighEnd, maxBYOMCatalogSlots
+		ranges = fmt.Sprintf("MODEL_PLACEHOLDER_M%d..M%d and MODEL_PLACEHOLDER_M%d..M%d", byomCatalogSlotStart, byomCatalogSlotLowEnd, byomCatalogSlotHighStart, byomCatalogSlotHighEnd)
 	}
-	nextSlot := 334
+	nextSlot := byomCatalogSlotStart
 	warned := false
 	return func() string {
 		for nextSlot <= last {
-			if nextSlot == 400 {
-				nextSlot = 738
+			if expanded && nextSlot == byomCatalogSlotLowEnd+1 {
+				nextSlot = byomCatalogSlotHighStart
 			}
 			slot := fmt.Sprintf("MODEL_PLACEHOLDER_M%d", nextSlot)
 			nextSlot++
