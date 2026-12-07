@@ -1,8 +1,12 @@
 package telemetry
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestTelemetryAggregationAndPersistence(t *testing.T) {
@@ -186,6 +190,124 @@ func TestTelemetryByProviderAndByAccountWithLegacyBackfill(t *testing.T) {
 	sumLegacy := upgraded.Summary(10)
 	if len(sumLegacy.ByAccount) != 1 || sumLegacy.ByAccount[0].AccountID != "acct-legacy" || sumLegacy.ByAccount[0].InputTokens != 500 {
 		t.Fatalf("expected legacy recent backfill for byAccount, got %+v", sumLegacy.ByAccount)
+	}
+}
+
+func TestTelemetryBySubagentPersistenceAndReset(t *testing.T) {
+	type modeStats struct {
+		Mode          string `json:"mode"`
+		Requests      int64  `json:"requests"`
+		Errors        int64  `json:"errors"`
+		AvgLatencyMs  int64  `json:"avgLatencyMs"`
+		LastModelRef  string `json:"lastModelRef"`
+		LastEffort    string `json:"lastEffort"`
+		LastRequestAt string `json:"lastRequestAt"`
+	}
+	type summary struct {
+		BySubagent []modeStats `json:"bySubagent"`
+	}
+	decode := func(t *testing.T, store *Store) summary {
+		t.Helper()
+		data, err := json.Marshal(store.Summary(10))
+		if err != nil {
+			t.Fatalf("marshal telemetry summary: %v", err)
+		}
+		var got summary
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatalf("decode telemetry summary: %v", err)
+		}
+		return got
+	}
+	record := func(t *testing.T, store *Store, id, mode, modelRef, effort string, status int, latency int64) {
+		t.Helper()
+		data, err := json.Marshal(map[string]any{
+			"id": id, "subagentMode": mode, "modelRef": modelRef, "providerId": "p",
+			"modelId": modelRef, "effort": effort, "statusCode": status, "latencyMs": latency,
+		})
+		if err != nil {
+			t.Fatalf("marshal request event: %v", err)
+		}
+		var event RequestEvent
+		if err := json.Unmarshal(data, &event); err != nil {
+			t.Fatalf("decode request event: %v", err)
+		}
+		store.Record(event)
+	}
+	assertBrowser := func(t *testing.T, store *Store) {
+		t.Helper()
+		got := decode(t, store)
+		for _, mode := range got.BySubagent {
+			if mode.Mode == "browser" {
+				if mode.Requests != 2 || mode.Errors != 1 || mode.AvgLatencyMs != 200 ||
+					mode.LastModelRef != "p/browser-v2" || mode.LastEffort != "max" || mode.LastRequestAt == "" {
+					t.Fatalf("unexpected browser stats: %+v", mode)
+				}
+				return
+			}
+		}
+		t.Fatalf("browser mode stats missing from %+v", got.BySubagent)
+	}
+
+	dir := t.TempDir()
+	store := NewStore(dir)
+	record(t, store, "b1", "browser", "p/browser-v1", "high", 200, 100)
+	record(t, store, "b2", "browser", "p/browser-v2", "max", 500, 300)
+	record(t, store, "r1", "research", "p/research", "low", 200, 50)
+	assertBrowser(t, store)
+	store.Flush()
+	assertBrowser(t, NewStore(dir))
+
+	legacyDir := t.TempDir()
+	legacy := NewStore(legacyDir)
+	record(t, legacy, "legacy-browser", "browser", "p/legacy", "high", 200, 80)
+	legacy.Flush()
+	path := filepath.Join(legacyDir, "metrics.json")
+	persisted, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read persisted telemetry: %v", err)
+	}
+	var oldState map[string]json.RawMessage
+	if err := json.Unmarshal(persisted, &oldState); err != nil {
+		t.Fatalf("decode persisted telemetry: %v", err)
+	}
+	delete(oldState, "bySubagent")
+	persisted, err = json.Marshal(oldState)
+	if err != nil {
+		t.Fatalf("marshal legacy telemetry: %v", err)
+	}
+	if err := os.WriteFile(path, persisted, 0o600); err != nil {
+		t.Fatalf("write legacy telemetry: %v", err)
+	}
+	assertLegacy := decode(t, NewStore(legacyDir))
+	if len(assertLegacy.BySubagent) != 1 || assertLegacy.BySubagent[0].Mode != "browser" || assertLegacy.BySubagent[0].Requests != 1 {
+		t.Fatalf("legacy recent events were not backfilled: %+v", assertLegacy.BySubagent)
+	}
+
+	store.Reset()
+	if got := decode(t, store); len(got.BySubagent) != 0 {
+		t.Fatalf("Reset retained subagent stats: %+v", got.BySubagent)
+	}
+}
+
+func TestSubagentLegacyBackfillKeepsNewestAndCapsWindow(t *testing.T) {
+	dir := t.TempDir()
+	ts := time.Now().UTC()
+	recent := make([]RequestEvent, maxRecentRequests+1)
+	for i := range recent {
+		recent[i] = RequestEvent{Timestamp: ts, SubagentMode: "browser", ModelRef: "p/older", Effort: "low"}
+	}
+	recent[0].ModelRef = "p/newest"
+	recent[0].Effort = "max"
+	data, err := json.Marshal(persistedState{Recent: recent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "metrics.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	got := NewStore(dir).Summary(1).BySubagent
+	if len(got) != 1 || got[0].Requests != maxRecentRequests || got[0].LastModelRef != "p/newest" || got[0].LastEffort != "max" {
+		t.Fatalf("legacy backfill = %+v", got)
 	}
 }
 

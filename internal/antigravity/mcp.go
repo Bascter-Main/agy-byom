@@ -87,7 +87,7 @@ func RunMCPServer(gatewayBaseURL string) error {
 					},
 					{
 						"name":        "byom_routes",
-						"description": "Inspect tier mapping (flash/pro), background guard, multimodal auto-routing, and fallback order.",
+						"description": "Inspect tier mapping (flash/pro), subagent mode routes, background guard, multimodal auto-routing, and fallback order.",
 						"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 					},
 				},

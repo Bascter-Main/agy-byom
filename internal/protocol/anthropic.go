@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -142,6 +143,7 @@ type RequestSignals struct {
 	HasImage          bool
 	HasVideo          bool
 	HasTools          bool
+	SubagentMode      string
 	MessageCount      int
 	ApproxInputTokens int
 	SystemPreview     string
@@ -154,11 +156,18 @@ func ExtractRequestSignals(req *GeminiRequest) RequestSignals {
 		return sig
 	}
 	sig.MessageCount = len(req.Contents)
+	toolNames := make(map[string]bool)
 	for _, t := range req.Tools {
 		if len(t.FunctionDeclarations) > 0 {
 			sig.HasTools = true
 		}
+		for _, declaration := range t.FunctionDeclarations {
+			if name := strings.ToLower(strings.TrimSpace(declaration.Name)); name != "" {
+				toolNames[name] = true
+			}
+		}
 	}
+	sig.SubagentMode = detectSubagentMode(req, toolNames)
 
 	totalChars := 0
 	if sys := req.EffectiveSystem(); sys != nil {
@@ -207,6 +216,150 @@ func ExtractRequestSignals(req *GeminiRequest) RequestSignals {
 		sig.ApproxInputTokens = max(1, totalChars/4)
 	}
 	return sig
+}
+
+func detectSubagentMode(req *GeminiRequest, toolNames map[string]bool) string {
+	if req == nil {
+		return ""
+	}
+	var system strings.Builder
+	if sys := req.EffectiveSystem(); sys != nil {
+		for _, part := range sys.Parts {
+			if part.Text != "" {
+				system.WriteString(part.Text)
+				system.WriteByte('\n')
+			}
+		}
+	}
+	sysLower := strings.ToLower(stripParentCustomizationBlocks(system.String()))
+	var firstUserText, lastUserText string
+	for _, content := range req.Contents {
+		if content.Role != "" && content.Role != "user" {
+			continue
+		}
+		var text strings.Builder
+		for _, part := range content.Parts {
+			text.WriteString(part.Text)
+		}
+		if text.Len() == 0 {
+			continue
+		}
+		if firstUserText == "" {
+			firstUserText = text.String()
+		}
+		lastUserText = text.String()
+	}
+	firstUserText = stripParentCustomizationBlocks(firstUserText)
+	lastUserText = stripParentCustomizationBlocks(lastUserText)
+	firstUserLower := strings.ToLower(strings.TrimSpace(firstUserText))
+	lastUserLower := strings.ToLower(strings.TrimSpace(lastUserText))
+	userLower := strings.ToLower(strings.TrimSpace(firstUserText + "\n" + lastUserText))
+	sysPathLower := strings.ReplaceAll(sysLower, "\\", "/")
+
+	switch {
+	case strings.Contains(sysLower, "browser subagent") || toolNames["webview_browser"] || toolNames["click_browser_pixel"]:
+		return "browser"
+	case strings.Contains(sysLower, "image-generator subagent") || strings.Contains(sysLower, "image generator subagent") || toolNames["generate_image_call"]:
+		return "image-generator"
+	case strings.Contains(sysLower, "research subagent"):
+		return "research"
+	case strings.Contains(sysLower, "<swarm_worker>") || strings.Contains(sysLower, "you have just started. you are @worker") ||
+		(toolNames["swarm"] && strings.TrimSpace(sysLower) != "" && !strings.Contains(sysLower, "you are antigravity")):
+		return "swarm"
+	case containsAny(sysLower, "find-skills subagent", "name: find-skills", "npx skills find", "npx skills add", "skills.sh/") ||
+		strings.HasPrefix(firstUserLower, "[subagent:find-skills]") || strings.Contains(lastUserLower, "you are a find-skills subagent") ||
+		(strings.Contains(lastUserLower, "/find-skills") && containsAny(lastUserLower, "skill.md", "skills.sh", "npx skills", "subagent")):
+		return "find-skills"
+	case !strings.Contains(sysLower, "you are antigravity") &&
+		(containsAny(sysLower, "you are a workflow agent", "run-workflow agent") ||
+			strings.HasPrefix(firstUserLower, "[subagent:run-workflow]") ||
+			(toolNames["finish"] && containsAny(sysLower, "workflow agent", "run-workflow", "run_workflow"))):
+		return "run-workflow"
+	case containsAny(sysLower, "<boost>", "deepcoder", "deepinvestigator", "improvement worker", "workerl0", "pipeline coordinator", "pipeline-coordinator", "pipeline_coordinator", "battle-clones"):
+		return "boost"
+	case strings.Contains(sysPathLower, "you are a teamwork ") || strings.Contains(sysPathLower, ".agents/teamwork/") ||
+		strings.Contains(sysPathLower, "scratch/teamwork/") || strings.Contains(sysLower, "you are dispatched by an agent, not the user") ||
+		strings.Contains(userLower, "you are dispatched by an agent, not the user"):
+		return "teamwork"
+	case strings.HasPrefix(firstUserLower, "[subagent:self]") || strings.Contains(sysLower, "<subagent_reminder>"):
+		return "self"
+	case toolNames["send_message"] && strings.TrimSpace(sysLower) != "" && !strings.Contains(sysLower, "you are antigravity"):
+		return "custom"
+	default:
+		return ""
+	}
+}
+
+func containsAny(text string, markers ...string) bool {
+	for _, marker := range markers {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func stripParentCustomizationBlocks(text string) string {
+	for _, tag := range [...]struct{ open, close string }{
+		{"<user_rules>", "</user_rules>"},
+		{"<skills>", "</skills>"},
+		{"<subagents>", "</subagents>"},
+		{"<slash_commands>", "</slash_commands>"},
+	} {
+		text = stripCustomizationTag(text, tag.open, tag.close)
+	}
+	return text
+}
+
+// stripCustomizationTag uses one forward scan and builds output only after it
+// finds a closed block. An unmatched opener remains literal in the output.
+func stripCustomizationTag(text, openTag, closeTag string) string {
+	var out strings.Builder
+	copyFrom := 0
+	pendingStart := -1
+	changed := false
+	for i := 0; i < len(text); {
+		if pendingStart < 0 && hasFoldedPrefixASCII(text, i, openTag) {
+			pendingStart = i
+			i += len(openTag)
+			continue
+		}
+		if pendingStart >= 0 && hasFoldedPrefixASCII(text, i, closeTag) {
+			if !changed {
+				changed = true
+			}
+			out.WriteString(text[copyFrom:pendingStart])
+			copyFrom = i + len(closeTag)
+			pendingStart = -1
+			i = copyFrom
+			continue
+		}
+		i++
+	}
+	if !changed {
+		return text
+	}
+	out.WriteString(text[copyFrom:])
+	return out.String()
+}
+
+func hasFoldedPrefixASCII(text string, at int, prefix string) bool {
+	if at < 0 || len(text)-at < len(prefix) {
+		return false
+	}
+	for i := 0; i < len(prefix); i++ {
+		a, b := text[at+i], prefix[i]
+		if a >= 'A' && a <= 'Z' {
+			a += 'a' - 'A'
+		}
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		if a != b {
+			return false
+		}
+	}
+	return true
 }
 
 func truncate(s string, maxLen int) string {

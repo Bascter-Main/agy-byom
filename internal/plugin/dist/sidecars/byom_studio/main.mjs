@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { SidecarApp, Response } from 'sidecar_sdk';
 
 const GATEWAY = (process.env.AGY_BYOM_URL || 'http://127.0.0.1:24180').replace(/\/+$/, '');
@@ -29,11 +29,24 @@ async function proxyGateway(path, opts = {}, timeoutMs = 20000) {
   }
 }
 
-const HTML = readFileSync(new URL('./ui.html', import.meta.url), 'utf8');
+const HTML_PATH = new URL('./ui.html', import.meta.url);
+let htmlCache = { mtimeMs: -1, html: null };
+
+function loadHTML() {
+  try {
+    const mtimeMs = statSync(HTML_PATH).mtimeMs;
+    if (htmlCache.html === null || mtimeMs !== htmlCache.mtimeMs) {
+      htmlCache = { mtimeMs, html: readFileSync(HTML_PATH, 'utf8') };
+    }
+  } catch (err) {
+    if (htmlCache.html === null) throw err;
+  }
+  return htmlCache.html;
+}
 
 const app = new SidecarApp();
 
-app.page('/', () => new Response(HTML, { contentType: 'text/html; charset=utf-8' }));
+app.page('/', () => new Response(loadHTML(), { contentType: 'text/html; charset=utf-8' }));
 
 app.api('/api/overview', () => proxyGateway('/api/v1/overview'), 'GET');
 app.api('/api/config', () => proxyGateway('/api/v1/config'), 'GET');
