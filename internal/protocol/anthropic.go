@@ -232,58 +232,62 @@ func detectSubagentMode(req *GeminiRequest, toolNames map[string]bool) string {
 		}
 	}
 	sysLower := strings.ToLower(stripParentCustomizationBlocks(system.String()))
-	var firstUserText, lastUserText string
-	for _, content := range req.Contents {
-		if content.Role != "" && content.Role != "user" {
+	isMainAntigravity := strings.Contains(sysLower, "you are antigravity")
+
+	lastUserIdx := -1
+	for i, content := range req.Contents {
+		if content.Role != "" && !strings.EqualFold(content.Role, "user") {
 			continue
 		}
-		var text strings.Builder
 		for _, part := range content.Parts {
+			if part.Text != "" {
+				lastUserIdx = i
+				break
+			}
+		}
+	}
+	var lastUserLower string
+	if lastUserIdx >= 0 {
+		var text strings.Builder
+		for _, part := range req.Contents[lastUserIdx].Parts {
 			text.WriteString(part.Text)
 		}
-		if text.Len() == 0 {
-			continue
-		}
-		if firstUserText == "" {
-			firstUserText = text.String()
-		}
-		lastUserText = text.String()
+		lastUserLower = strings.ToLower(strings.TrimSpace(stripParentCustomizationBlocks(text.String())))
 	}
-	firstUserText = stripParentCustomizationBlocks(firstUserText)
-	lastUserText = stripParentCustomizationBlocks(lastUserText)
-	firstUserLower := strings.ToLower(strings.TrimSpace(firstUserText))
-	lastUserLower := strings.ToLower(strings.TrimSpace(lastUserText))
-	userLower := strings.ToLower(strings.TrimSpace(firstUserText + "\n" + lastUserText))
 	sysPathLower := strings.ReplaceAll(sysLower, "\\", "/")
+	hasSubagentSendMessageCue := containsAny(sysLower, "<subagent", "subagent", "parent", "conversation id") ||
+		strings.Contains(lastUserLower, "[subagent:") ||
+		toolNames["read_file"] || toolNames["run_command"]
 
 	switch {
-	case strings.Contains(sysLower, "browser subagent") || toolNames["webview_browser"] || toolNames["click_browser_pixel"]:
+	case !isMainAntigravity && (strings.Contains(sysLower, "browser subagent") || toolNames["webview_browser"] || toolNames["click_browser_pixel"]):
 		return "browser"
-	case strings.Contains(sysLower, "image-generator subagent") || strings.Contains(sysLower, "image generator subagent") || toolNames["generate_image_call"]:
+	case !isMainAntigravity && (strings.Contains(sysLower, "image-generator subagent") || strings.Contains(sysLower, "image generator subagent") || toolNames["generate_image_call"]):
 		return "image-generator"
-	case strings.Contains(sysLower, "research subagent"):
+	case !isMainAntigravity && strings.Contains(sysLower, "research subagent"):
 		return "research"
 	case strings.Contains(sysLower, "<swarm_worker>") || strings.Contains(sysLower, "you have just started. you are @worker") ||
-		(toolNames["swarm"] && strings.TrimSpace(sysLower) != "" && !strings.Contains(sysLower, "you are antigravity")):
+		(toolNames["swarm"] && strings.TrimSpace(sysLower) != "" && !isMainAntigravity):
 		return "swarm"
 	case containsAny(sysLower, "find-skills subagent", "name: find-skills", "npx skills find", "npx skills add", "skills.sh/") ||
-		strings.HasPrefix(firstUserLower, "[subagent:find-skills]") || strings.Contains(lastUserLower, "you are a find-skills subagent") ||
-		(strings.Contains(lastUserLower, "/find-skills") && containsAny(lastUserLower, "skill.md", "skills.sh", "npx skills", "subagent")):
+		(!isMainAntigravity && (strings.HasPrefix(lastUserLower, "[subagent:find-skills]") ||
+			strings.Contains(lastUserLower, "you are a find-skills subagent") ||
+			(strings.Contains(lastUserLower, "/find-skills") && containsAny(lastUserLower, "skill.md", "skills.sh", "npx skills", "subagent")))):
 		return "find-skills"
-	case !strings.Contains(sysLower, "you are antigravity") &&
+	case !isMainAntigravity &&
 		(containsAny(sysLower, "you are a workflow agent", "run-workflow agent") ||
-			strings.HasPrefix(firstUserLower, "[subagent:run-workflow]") ||
+			strings.HasPrefix(lastUserLower, "[subagent:run-workflow]") ||
 			(toolNames["finish"] && containsAny(sysLower, "workflow agent", "run-workflow", "run_workflow"))):
 		return "run-workflow"
-	case containsAny(sysLower, "<boost>", "deepcoder", "deepinvestigator", "improvement worker", "workerl0", "pipeline coordinator", "pipeline-coordinator", "pipeline_coordinator", "battle-clones"):
+	case !isMainAntigravity && containsAny(sysLower, "<boost>", "deepcoder", "deepinvestigator", "improvement worker", "workerl0", "pipeline coordinator", "pipeline-coordinator", "pipeline_coordinator", "battle-clones"):
 		return "boost"
-	case strings.Contains(sysPathLower, "you are a teamwork ") || strings.Contains(sysPathLower, ".agents/teamwork/") ||
+	case !isMainAntigravity && (strings.Contains(sysPathLower, "you are a teamwork ") || strings.Contains(sysPathLower, ".agents/teamwork/") ||
 		strings.Contains(sysPathLower, "scratch/teamwork/") || strings.Contains(sysLower, "you are dispatched by an agent, not the user") ||
-		strings.Contains(userLower, "you are dispatched by an agent, not the user"):
+		strings.Contains(lastUserLower, "you are dispatched by an agent, not the user")):
 		return "teamwork"
-	case strings.HasPrefix(firstUserLower, "[subagent:self]") || strings.Contains(sysLower, "<subagent_reminder>"):
+	case (!isMainAntigravity && strings.HasPrefix(lastUserLower, "[subagent:self]")) || strings.Contains(sysLower, "<subagent_reminder>"):
 		return "self"
-	case toolNames["send_message"] && strings.TrimSpace(sysLower) != "" && !strings.Contains(sysLower, "you are antigravity"):
+	case toolNames["send_message"] && strings.TrimSpace(sysLower) != "" && !isMainAntigravity && hasSubagentSendMessageCue:
 		return "custom"
 	default:
 		return ""

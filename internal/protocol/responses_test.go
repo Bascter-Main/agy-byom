@@ -412,3 +412,36 @@ func TestResponsesUnaryAndStreamNormalizeArtifactMetadata(t *testing.T) {
 		t.Fatalf("streamed workspace write kept ArtifactMetadata: %#v", calls[0].Args)
 	}
 }
+
+func TestResponsesOfficialOpenAIDirectVsCustomProxyEfforts(t *testing.T) {
+	req := &GeminiRequest{Contents: []GeminiContent{{Role: "user", Parts: []GeminiPart{{Text: "hi"}}}}}
+	model := config.ModelConfig{
+		ID:        "gpt-5.4",
+		Reasoning: true,
+		Thinking:  config.ThinkingConfig{Efforts: []string{"minimal", "low", "medium", "high", "xhigh", "max", "ultra"}},
+	}
+
+	for _, effort := range []string{"max", "ultra"} {
+		officialOut, err := GeminiToResponses(req, ResponsesOptions{
+			TranslateOptions: TranslateOptions{Model: model, EffortOverride: effort},
+			OfficialOpenAI:   true,
+		})
+		if err != nil {
+			t.Fatalf("official %s: %v", effort, err)
+		}
+		if officialOut.Reasoning == nil || officialOut.Reasoning.Effort != "xhigh" {
+			t.Fatalf("official %s got %+v, want xhigh", effort, officialOut.Reasoning)
+		}
+
+		customOut, err := GeminiToResponses(req, ResponsesOptions{
+			TranslateOptions: TranslateOptions{Model: model, EffortOverride: effort},
+			OfficialOpenAI:   false,
+		})
+		if err != nil {
+			t.Fatalf("custom %s: %v", effort, err)
+		}
+		if customOut.Reasoning == nil || customOut.Reasoning.Effort != effort {
+			t.Fatalf("custom %s got %+v, want %s", effort, customOut.Reasoning, effort)
+		}
+	}
+}

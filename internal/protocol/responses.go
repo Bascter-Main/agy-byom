@@ -433,16 +433,18 @@ func GeminiToResponses(req *GeminiRequest, opts ResponsesOptions) (*ResponsesReq
 	}
 
 	if opts.Model.Reasoning && !strings.EqualFold(opts.Model.Thinking.Mode, "off") {
-		effort := opts.EffortOverride
+		effort := strings.ToLower(strings.TrimSpace(opts.EffortOverride))
 		if effort == "" && req.GenerationConfig != nil && req.GenerationConfig.ThinkingConfig != nil {
 			effort = strings.ToLower(strings.TrimSpace(req.GenerationConfig.ThinkingConfig.ThinkingLevel))
 		}
 		if effort == "" {
-			effort = opts.Model.Thinking.DefaultLevel
+			effort = strings.ToLower(strings.TrimSpace(opts.Model.Thinking.DefaultLevel))
 		}
 		if effort != "" && !strings.EqualFold(effort, "off") {
 			if opts.CodexBackend {
 				effort = clampEffort(effort, codexSupportedEfforts(opts.Model.Thinking.Efforts))
+			} else if opts.OfficialOpenAI {
+				effort = clampEffort(effort, officialOpenAIResponsesEfforts(opts.Model.Thinking.Efforts))
 			} else if opts.ClampToSupported {
 				effort = clampEffort(effort, responsesSupportedEfforts(opts.Model.Thinking.Efforts))
 			}
@@ -581,50 +583,44 @@ func sanitizeResponsesInput(items []any) []any {
 	return out
 }
 
-// codexSupportedEfforts narrows the configured effort list to values accepted
-// by the ChatGPT Codex backend. It rejects minimal and ultra, then clamps them
-// onto the nearest supported effort.
-func codexSupportedEfforts(configured []string) []string {
-	rank := map[string]int{
-		"minimal": 1,
-		"low":     2,
-		"medium":  3,
-		"high":    4,
-		"xhigh":   5,
-		"max":     6,
-		"ultra":   7,
-	}
+func filterSupportedEfforts(configured []string, allowed map[string]bool, fallback []string) []string {
 	out := make([]string, 0, len(configured))
-	for _, e := range configured {
-		name := strings.ToLower(strings.TrimSpace(e))
-		if r := rank[name]; r >= rank["low"] && r <= rank["max"] {
+	seen := make(map[string]bool, len(configured))
+	for _, effort := range configured {
+		name := strings.ToLower(strings.TrimSpace(effort))
+		if allowed[name] && !seen[name] {
 			out = append(out, name)
+			seen[name] = true
 		}
 	}
 	if len(out) == 0 {
-		return []string{"low", "medium", "high", "xhigh"}
+		return fallback
 	}
 	return out
 }
 
+// codexSupportedEfforts narrows the configured effort list to values accepted
+// by the ChatGPT Codex backend. It rejects minimal and ultra, then clamps them
+// onto the nearest supported effort.
+func codexSupportedEfforts(configured []string) []string {
+	return filterSupportedEfforts(configured, map[string]bool{
+		"low": true, "medium": true, "high": true, "xhigh": true, "max": true,
+	}, []string{"low", "medium", "high", "xhigh"})
+}
+
+// officialOpenAIResponsesEfforts narrows configured efforts to the values
+// accepted by api.openai.com/v1/responses, rejecting max and ultra.
+func officialOpenAIResponsesEfforts(configured []string) []string {
+	return filterSupportedEfforts(configured, map[string]bool{
+		"minimal": true, "low": true, "medium": true, "high": true, "xhigh": true,
+	}, []string{"minimal", "low", "medium", "high", "xhigh"})
+}
+
 func responsesSupportedEfforts(configured []string) []string {
-	valid := map[string]bool{
+	return filterSupportedEfforts(configured, map[string]bool{
 		"minimal": true, "low": true, "medium": true, "high": true,
 		"xhigh": true, "max": true, "ultra": true,
-	}
-	out := make([]string, 0, len(configured))
-	seen := make(map[string]bool, len(configured))
-	for _, effort := range configured {
-		effort = strings.ToLower(strings.TrimSpace(effort))
-		if valid[effort] && !seen[effort] {
-			out = append(out, effort)
-			seen[effort] = true
-		}
-	}
-	if len(out) == 0 {
-		return []string{"minimal", "low", "medium", "high", "xhigh"}
-	}
-	return out
+	}, []string{"minimal", "low", "medium", "high", "xhigh"})
 }
 
 func mapResponsesEffort(effort string) string {

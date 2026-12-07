@@ -770,3 +770,67 @@ func TestAnthropicThinkingBudgetStaysBelowCappedMaxTokens(t *testing.T) {
 		t.Fatalf("tiny max_tokens must disable thinking: %+v", aReq2.Thinking)
 	}
 }
+
+func TestAnthropicAdaptiveClampsWhenEffortsEmpty(t *testing.T) {
+	model := config.ModelConfig{
+		ID: "claude-sonnet-4-6", Reasoning: true, MaxTokens: 16384, DefaultMaxOut: 16384,
+		Thinking: config.ThinkingConfig{Mode: "anthropic-adaptive"},
+	}
+	req := &GeminiRequest{Contents: []GeminiContent{{Role: "user", Parts: []GeminiPart{{Text: "go"}}}}}
+	for _, tc := range []struct {
+		override string
+		want     string
+	}{
+		{"ultra", "max"},
+		{"xhigh", "high"},
+		{"minimal", "low"},
+		{"high", "high"},
+	} {
+		out, err := GeminiToAnthropic(req, TranslateOptions{Model: model, EffortOverride: tc.override})
+		if err != nil {
+			t.Fatalf("GeminiToAnthropic(%s): %v", tc.override, err)
+		}
+		if out.Thinking == nil || out.Thinking.Type != "adaptive" || out.OutputConfig == nil || out.OutputConfig.Effort != tc.want {
+			t.Fatalf("override %s -> thinking=%+v output=%+v, want effort %s", tc.override, out.Thinking, out.OutputConfig, tc.want)
+		}
+	}
+}
+
+func TestAnthropicOffEffortParityAcrossSources(t *testing.T) {
+	for _, mode := range []string{"anthropic-adaptive", "enabled"} {
+		for _, tc := range []struct {
+			name         string
+			override     string
+			level        string
+			defaultLevel string
+		}{
+			{"override", " off ", "", "high"},
+			{"thinking-level", "", "OFF", "high"},
+			{"default-level", "", "", "off"},
+		} {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				model := config.ModelConfig{
+					ID: "claude-test", Reasoning: true, MaxTokens: 256, DefaultMaxOut: 256,
+					Thinking: config.ThinkingConfig{Mode: mode, DefaultLevel: tc.defaultLevel},
+				}
+				req := &GeminiRequest{Contents: []GeminiContent{{Role: "user", Parts: []GeminiPart{{Text: "hi"}}}}}
+				if tc.level != "" {
+					req.GenerationConfig = &GeminiGenConfig{ThinkingConfig: &GeminiThinkingConfig{ThinkingLevel: tc.level}}
+				}
+				out, err := GeminiToAnthropic(req, TranslateOptions{Model: model, EffortOverride: tc.override})
+				if err != nil {
+					t.Fatalf("GeminiToAnthropic: %v", err)
+				}
+				if out.Thinking == nil || out.Thinking.Type != "disabled" {
+					t.Fatalf("thinking = %+v, want disabled", out.Thinking)
+				}
+				if out.OutputConfig != nil {
+					t.Fatalf("expected nil output_config when off, got %+v", out.OutputConfig)
+				}
+				if out.MaxTokens != 512 {
+					t.Fatalf("MaxTokens = %d, want 512", out.MaxTokens)
+				}
+			})
+		}
+	}
+}

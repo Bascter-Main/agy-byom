@@ -216,6 +216,7 @@ func TestCodexUltraClampedToMax(t *testing.T) {
 
 func TestCodexUltraKeptWhenBackendUnset(t *testing.T) {
 	opts := codexTestOptions()
+	opts.OfficialOpenAI = false
 	opts.CodexBackend = false
 	opts.Model.Thinking = config.ThinkingConfig{
 		DefaultLevel: "ultra",
@@ -227,5 +228,45 @@ func TestCodexUltraKeptWhenBackendUnset(t *testing.T) {
 	}
 	if out.Reasoning == nil || out.Reasoning.Effort != "ultra" {
 		t.Fatalf("reasoning: %+v", out.Reasoning)
+	}
+}
+
+func TestOfficialOpenAIResponsesClampsMaxAndUltra(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		efforts          []string
+		requested        string
+		clampToSupported bool
+		want             string
+	}{
+		{"direct-max-empty-efforts", nil, "max", false, "xhigh"},
+		{"direct-ultra-empty-efforts", nil, "ultra", false, "xhigh"},
+		{"direct-max-with-declared-ultra", []string{"minimal", "low", "medium", "high", "xhigh", "max", "ultra"}, "max", false, "xhigh"},
+		{"direct-ultra-with-declared-ultra", []string{"minimal", "low", "medium", "high", "xhigh", "max", "ultra"}, "ultra", false, "xhigh"},
+		{"direct-max-narrow-efforts", []string{"low", "medium", "high"}, "max", false, "high"},
+		{"direct-ultra-disjoint-efforts-fallback", []string{"max", "ultra"}, "ultra", false, "xhigh"},
+		{"fallback-ultra-with-official-openai", []string{"low", "medium", "high", "xhigh", "max", "ultra"}, "ultra", true, "xhigh"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := ResponsesOptions{
+				TranslateOptions: TranslateOptions{
+					Model: config.ModelConfig{
+						ID:        "gpt-5.4",
+						Reasoning: true,
+						Thinking:  config.ThinkingConfig{Efforts: tc.efforts},
+					},
+					EffortOverride: tc.requested,
+				},
+				OfficialOpenAI:   true,
+				ClampToSupported: tc.clampToSupported,
+			}
+			out, err := GeminiToResponses(&GeminiRequest{Contents: []GeminiContent{{Role: "user", Parts: []GeminiPart{{Text: "hi"}}}}}, opts)
+			if err != nil {
+				t.Fatalf("GeminiToResponses: %v", err)
+			}
+			if out.Reasoning == nil || out.Reasoning.Effort != tc.want {
+				t.Fatalf("reasoning = %+v, want %s", out.Reasoning, tc.want)
+			}
+		})
 	}
 }

@@ -364,7 +364,7 @@ func resolveMaxOutputTokens(req *GeminiRequest, opts TranslateOptions) int {
 }
 
 func applyThinkingConfig(out *AnthropicRequest, req *GeminiRequest, opts TranslateOptions) {
-	if !opts.Model.Reasoning || opts.Model.Thinking.Mode == "off" {
+	if !opts.Model.Reasoning || strings.EqualFold(opts.Model.Thinking.Mode, "off") {
 		return
 	}
 
@@ -373,16 +373,8 @@ func applyThinkingConfig(out *AnthropicRequest, req *GeminiRequest, opts Transla
 		mode = "anthropic-adaptive"
 	}
 
-	requestedEffort := opts.EffortOverride
+	requestedEffort := strings.ToLower(strings.TrimSpace(opts.EffortOverride))
 	requestedBudget := 0
-
-	if strings.EqualFold(requestedEffort, "off") {
-		out.Thinking = &AnthropicThinking{Type: "disabled"}
-		if out.MaxTokens > 0 && out.MaxTokens < 512 {
-			out.MaxTokens = 512
-		}
-		return
-	}
 
 	if requestedEffort == "" && req.GenerationConfig != nil && req.GenerationConfig.ThinkingConfig != nil {
 		tc := req.GenerationConfig.ThinkingConfig
@@ -394,7 +386,14 @@ func applyThinkingConfig(out *AnthropicRequest, req *GeminiRequest, opts Transla
 		}
 	}
 	if requestedEffort == "" {
-		requestedEffort = opts.Model.Thinking.DefaultLevel
+		requestedEffort = strings.ToLower(strings.TrimSpace(opts.Model.Thinking.DefaultLevel))
+	}
+	if strings.EqualFold(requestedEffort, "off") {
+		out.Thinking = &AnthropicThinking{Type: "disabled"}
+		if out.MaxTokens > 0 && out.MaxTokens < 512 {
+			out.MaxTokens = 512
+		}
+		return
 	}
 	if requestedEffort == "" {
 		requestedEffort = "high"
@@ -412,7 +411,11 @@ func applyThinkingConfig(out *AnthropicRequest, req *GeminiRequest, opts Transla
 
 	switch mode {
 	case "anthropic-adaptive":
-		effort := clampEffort(requestedEffort, opts.Model.Thinking.Efforts)
+		efforts := opts.Model.Thinking.Efforts
+		if len(efforts) == 0 {
+			efforts = []string{"low", "medium", "high", "max"}
+		}
+		effort := clampEffort(requestedEffort, efforts)
 		out.Thinking = &AnthropicThinking{Type: "adaptive"}
 		if effort != "" {
 			out.OutputConfig = &AnthropicOutputConfig{Effort: effort}

@@ -35,7 +35,7 @@ func TestKiroRequestForMapsThinkingBudgetEffort(t *testing.T) {
 		{budget: 64000},
 	} {
 		t.Run(strconv.Itoa(tc.budget), func(t *testing.T) {
-			target := router.ResolvedTarget{Model: config.ModelConfig{ID: "claude-test"}}
+			target := router.ResolvedTarget{Model: config.ModelConfig{ID: "claude-test", Reasoning: true}}
 			req := &protocol.AnthropicRequest{Thinking: &protocol.AnthropicThinking{Type: "enabled", BudgetTokens: tc.budget}}
 			body, thinking, _, _, err := kiroRequestFor(target, req, "")
 			if err != nil {
@@ -152,7 +152,8 @@ func TestKiroPreservesExplicitBudgetThreshold(t *testing.T) {
 		wantBudget      int
 	}{
 		{"unconstrained numeric budget", 32000, 0, 31000, 50000},
-		{"explicit client cap fits mapped tier", 60000, 50000, 31000, 50000},
+		{"explicit client cap fits mapped tier with reserve", 60000, 51024, 31000, 50000},
+		{"explicit client cap reserves visible output headroom", 60000, 50000, 31000, 30000},
 		{"explicit client cap clamps rounded tier", 32000, 32000, 31000, 30000},
 		{"explicit client cap below minimum tier", 32000, 9999, 5000, 0},
 	} {
@@ -193,13 +194,16 @@ func TestKiroEffortRespectsContextAndClientOutputHeadroom(t *testing.T) {
 	}{
 		{name: "near context edge disables thinking", mode: "enabled", effort: "ultra", approxInputTokens: 56800},
 		{name: "context headroom below minimum tier", mode: "enabled", effort: "ultra", approxInputTokens: 48000},
-		{name: "context headroom fits minimum tier", mode: "enabled", effort: "ultra", approxInputTokens: 47952, wantThinking: true, wantBudgetMarker: "<max_thinking_length>10000</max_thinking_length>"},
+		{name: "context headroom without output reserve disables thinking", mode: "enabled", effort: "ultra", approxInputTokens: 47952},
+		{name: "context headroom fits minimum tier with reserve", mode: "enabled", effort: "ultra", approxInputTokens: 46928, wantThinking: true, wantBudgetMarker: "<max_thinking_length>10000</max_thinking_length>"},
 		{name: "context headroom below minimum disables adaptive thinking", mode: "anthropic-adaptive", approxInputTokens: 57952},
 		{name: "large prompt clamps ultra to highest fitting effort", mode: "enabled", effort: "ultra", approxInputTokens: 20000, wantThinking: true, wantBudgetMarker: "<max_thinking_length>30000</max_thinking_length>"},
 		{name: "client cap tighter than context disables thinking", mode: "enabled", effort: "ultra", approxInputTokens: 10000, maxOutputTokens: 2048},
 		{name: "client cap below minimum tier", mode: "enabled", effort: "ultra", maxOutputTokens: 9999},
-		{name: "client cap fits minimum tier", mode: "enabled", effort: "ultra", maxOutputTokens: 10000, wantThinking: true, wantBudgetMarker: "<max_thinking_length>10000</max_thinking_length>"},
-		{name: "client cap above default output", mode: "enabled", effort: "ultra", maxOutputTokens: 20000, wantThinking: true, wantBudgetMarker: "<max_thinking_length>20000</max_thinking_length>"},
+		{name: "client cap without output reserve disables thinking", mode: "enabled", effort: "ultra", maxOutputTokens: 10000},
+		{name: "client cap fits minimum tier with reserve", mode: "enabled", effort: "ultra", maxOutputTokens: 11024, wantThinking: true, wantBudgetMarker: "<max_thinking_length>10000</max_thinking_length>"},
+		{name: "client cap at medium tier clamps for output reserve", mode: "enabled", effort: "ultra", maxOutputTokens: 20000, wantThinking: true, wantBudgetMarker: "<max_thinking_length>10000</max_thinking_length>"},
+		{name: "client cap above medium tier with reserve", mode: "enabled", effort: "ultra", maxOutputTokens: 21024, wantThinking: true, wantBudgetMarker: "<max_thinking_length>20000</max_thinking_length>"},
 		{name: "client cap equal to default output", mode: "enabled", effort: "ultra", maxOutputTokens: 16384, wantThinking: true, wantBudgetMarker: "<max_thinking_length>10000</max_thinking_length>"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -230,7 +234,7 @@ func TestKiroEffortRespectsContextAndClientOutputHeadroom(t *testing.T) {
 }
 
 func TestKiroCapsUnspecifiedAdaptiveEffort(t *testing.T) {
-	target := router.ResolvedTarget{Model: config.ModelConfig{ID: "claude-test"}}
+	target := router.ResolvedTarget{Model: config.ModelConfig{ID: "claude-test", Reasoning: true}}
 	req := &protocol.AnthropicRequest{Thinking: &protocol.AnthropicThinking{Type: "adaptive"}}
 	for _, tc := range []struct {
 		limit        int

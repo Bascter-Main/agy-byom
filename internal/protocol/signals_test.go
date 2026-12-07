@@ -178,3 +178,61 @@ func TestExtractRequestSignalsIgnoresParentSubagentCatalog(t *testing.T) {
 		t.Fatalf("parent context was misclassified as subagent mode %q", got)
 	}
 }
+
+func TestExtractRequestSignalsGuardsMainAntigravityAndTurn1Quotes(t *testing.T) {
+	// Main Antigravity system prompt mentioning subagent words outside customization tags must not trigger subagent routing.
+	for _, tc := range []struct {
+		name   string
+		system string
+		user   string
+		tools  []string
+	}{
+		{"main mentions browser subagent", "You are Antigravity. Do not confuse with browser subagent.", "hi", nil},
+		{"main mentions image-generator subagent", "You are Antigravity. Explain image-generator subagent.", "hi", nil},
+		{"main mentions research subagent", "You are Antigravity. Explain research subagent.", "hi", nil},
+		{"main mentions deepcoder", "You are Antigravity. Explain deepcoder.", "hi", nil},
+		{"main mentions teamwork", "You are Antigravity. Work in scratch/teamwork/.", "hi", nil},
+		{"main with user [subagent:self]", "You are Antigravity.", "[subagent:self] quoted prompt", nil},
+		{"main with user dispatched", "You are Antigravity.", "You are dispatched by an agent, not the user.", nil},
+		{"main with user find-skills", "You are Antigravity.", "You are a find-skills subagent. /find-skills skill.md", nil},
+		{"external MCP send_message", "You are a Slack assistant.", "Post hello", []string{"send_message"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ExtractRequestSignals(requestForSubagentSignals(tc.system, tc.user, tc.tools...)).SubagentMode; got != "" {
+				t.Fatalf("got %q, want empty", got)
+			}
+		})
+	}
+
+	// Turn-1 quoted [subagent:...] or dispatched text must not hijack later turns even without "You are Antigravity".
+	for _, turn1 := range []string{
+		"[subagent:self] quoted example",
+		"[subagent:run-workflow] quoted example",
+		"[subagent:find-skills] quoted example",
+		"You are dispatched by an agent, not the user.",
+	} {
+		req := &GeminiRequest{
+			SystemInstruction: &GeminiContent{Parts: []GeminiPart{{Text: "You are a helpful assistant."}}},
+			Contents: []GeminiContent{
+				{Role: "user", Parts: []GeminiPart{{Text: turn1}}},
+				{Role: "model", Parts: []GeminiPart{{Text: "Got it."}}},
+				{Role: "user", Parts: []GeminiPart{{Text: "Now summarize main.go."}}},
+			},
+		}
+		if got := ExtractRequestSignals(req).SubagentMode; got != "" {
+			t.Fatalf("turn-1 %q hijacked turn-2 as %q", turn1, got)
+		}
+	}
+
+	// Single-turn subagent user marker followed only by tool results (no new user text) stays classified.
+	reqToolTurn := &GeminiRequest{
+		Contents: []GeminiContent{
+			{Role: "user", Parts: []GeminiPart{{Text: "[subagent:self] Inspect router.go"}}},
+			{Role: "model", Parts: []GeminiPart{{FunctionCall: &GeminiFunctionCall{ID: "c1", Name: "read_file"}}}},
+			{Role: "user", Parts: []GeminiPart{{FunctionResponse: &GeminiFunctionResponse{ID: "c1", Name: "read_file", Response: map[string]any{"output": "ok"}}}}},
+		},
+	}
+	if got := ExtractRequestSignals(reqToolTurn).SubagentMode; got != "self" {
+		t.Fatalf("single-turn subagent with tool response got %q, want self", got)
+	}
+}

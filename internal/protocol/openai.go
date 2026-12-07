@@ -311,12 +311,12 @@ func GeminiToOpenAI(req *GeminiRequest, opts TranslateOptions) (*OpenAIRequest, 
 	}
 
 	if opts.Model.Reasoning && !strings.EqualFold(opts.Model.Thinking.Mode, "off") {
-		effort := opts.EffortOverride
+		effort := strings.ToLower(strings.TrimSpace(opts.EffortOverride))
 		if effort == "" && req.GenerationConfig != nil && req.GenerationConfig.ThinkingConfig != nil {
 			effort = strings.ToLower(strings.TrimSpace(req.GenerationConfig.ThinkingConfig.ThinkingLevel))
 		}
 		if effort == "" {
-			effort = opts.Model.Thinking.DefaultLevel
+			effort = strings.ToLower(strings.TrimSpace(opts.Model.Thinking.DefaultLevel))
 		}
 		if effort != "" && !strings.EqualFold(effort, "off") {
 			out.ReasoningEffort = mapOpenAIEffort(effort)
