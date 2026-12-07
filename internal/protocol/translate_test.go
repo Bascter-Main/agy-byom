@@ -9,6 +9,110 @@ import (
 	"agy-byom/internal/config"
 )
 
+func TestGeminiToAnthropicNestedToolResultMedia(t *testing.T) {
+	const imageData = "ZmFrZS1pbWFnZQ=="
+	const videoData = "ZmFrZS12aWRlbw=="
+	req := &GeminiRequest{Contents: []GeminiContent{
+		{Role: "user", Parts: []GeminiPart{{Text: "inspect"}}},
+		{Role: "model", Parts: []GeminiPart{{FunctionCall: &GeminiFunctionCall{ID: "c1", Name: "inspect", Args: map[string]any{"path": "file"}}}}},
+		{Role: "user", Parts: []GeminiPart{{FunctionResponse: &GeminiFunctionResponse{ID: "c1", Name: "inspect", Response: map[string]any{"output": "base result"}, Parts: []GeminiPart{
+			{Text: "nested text"},
+			{InlineData: &GeminiInlineData{MimeType: "image/png", Data: imageData}},
+			{InlineData: &GeminiInlineData{MimeType: "video/mp4", Data: videoData}},
+			{FunctionResponse: &GeminiFunctionResponse{Name: "inner", Parts: []GeminiPart{{Text: "deeper text"}}}},
+		}}}}},
+	}}
+	for _, tc := range []struct {
+		name      string
+		inputs    []string
+		wantImage bool
+	}{
+		{"text-only", []string{"text"}, false},
+		{"image-capable", []string{"text", "image"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := GeminiToAnthropic(req, TranslateOptions{Model: config.ModelConfig{ID: "m", SupportsTools: true, Inputs: tc.inputs}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			last := out.Messages[len(out.Messages)-1]
+			if len(last.Content) == 0 || last.Content[0].Type != "tool_result" {
+				t.Fatalf("tool result not preserved: %+v", last.Content)
+			}
+			blocks, ok := last.Content[0].Content.([]AnthropicContentBlock)
+			if !ok {
+				t.Fatalf("nested content is not structured blocks: %#v", last.Content[0].Content)
+			}
+			var texts []string
+			foundImage := false
+			for _, b := range blocks {
+				if b.Type == "text" {
+					texts = append(texts, b.Text)
+				}
+				if b.Type == "image" && b.Source != nil && b.Source.Data == imageData {
+					foundImage = true
+				}
+			}
+			joined := strings.Join(texts, "\n")
+			for _, want := range []string{"base result", "nested text", "deeper text", "video/mp4"} {
+				if !strings.Contains(joined, want) {
+					t.Errorf("missing %q: %q", want, joined)
+				}
+			}
+			if foundImage != tc.wantImage || strings.Contains(joined, imageData) || strings.Contains(joined, videoData) {
+				t.Errorf("invalid media handling: image=%v, text=%q", foundImage, joined)
+			}
+		})
+	}
+}
+
+func TestModelSystemPromptFollowsIDEInstruction(t *testing.T) {
+	model := config.ModelConfig{ID: "m", SystemPrompt: "Model-specific instruction"}
+	req := &GeminiRequest{SystemInstruction: &GeminiContent{Parts: []GeminiPart{{Text: "IDE instruction"}}}, Contents: []GeminiContent{{Role: "user", Parts: []GeminiPart{{Text: "hello"}}}}}
+	anthropic, err := GeminiToAnthropic(req, TranslateOptions{Model: model, PromptCache: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(anthropic.System) != 2 || anthropic.System[0].Text != "IDE instruction" || anthropic.System[1].Text != model.SystemPrompt || anthropic.System[0].CacheControl != nil || anthropic.System[1].CacheControl == nil {
+		t.Errorf("anthropic system order/cache invalid: %+v", anthropic.System)
+	}
+	chat, err := GeminiToOpenAI(req, TranslateOptions{Model: model})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chat.Messages) == 0 || chat.Messages[0].Role != "system" || chat.Messages[0].Content != "IDE instruction\n\nModel-specific instruction" {
+		t.Errorf("chat system order invalid: %+v", chat.Messages)
+	}
+	for _, tc := range []struct {
+		name                string
+		subscription, codex bool
+	}{{"standard", false, false}, {"subscription", true, false}, {"codex", false, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := GeminiToResponses(req, ResponsesOptions{TranslateOptions: TranslateOptions{Model: model}, Subscription: tc.subscription, CodexBackend: tc.codex})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "IDE instruction\n\nModel-specific instruction"
+			if tc.subscription {
+				msg, ok := out.Input[0].(ResponsesInputMessage)
+				if !ok || msg.Role != "developer" || msg.Content != want {
+					t.Errorf("developer instruction invalid: %+v", out.Input[0])
+				}
+			} else if out.Instructions != want {
+				t.Errorf("instructions = %q", out.Instructions)
+			}
+		})
+	}
+	withoutIDE := &GeminiRequest{Contents: req.Contents}
+	codex, err := GeminiToResponses(withoutIDE, ResponsesOptions{TranslateOptions: TranslateOptions{Model: model}, CodexBackend: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if codex.Instructions != model.SystemPrompt {
+		t.Errorf("codex model prompt missing: %q", codex.Instructions)
+	}
+}
+
 func TestGeminiToAnthropicRequestTranslation(t *testing.T) {
 	model := config.ModelConfig{
 		ID:            "MiniMax-M3.1-Flash",

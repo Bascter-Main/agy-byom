@@ -101,7 +101,7 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 	// Apply explicit @effort from model picker unless background-guard already
 	// lowered it or an explicit subagent route owns the request; carry it onto
 	// reasoning fallbacks too so a failover keeps the effort picked in the catalog.
-	if explicitEffort != "" && plan.Primary.Reason != "background-guard" && !strings.HasPrefix(plan.Primary.Reason, "subagent:") {
+	if explicitEffort != "" && !sig.IsCompaction && plan.Primary.Reason != "background-guard" && !strings.HasPrefix(plan.Primary.Reason, "subagent:") {
 		if plan.Primary.EffortOverride == "" {
 			plan.Primary.EffortOverride = explicitEffort
 		}
@@ -148,16 +148,28 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 		var callErr error
 		var accountID string
 		approxIn := sig.ApproxInputTokens
+		attemptReq := &gReq
+		if !cfg.Antigravity.DisableContextTrim {
+			var trimErr error
+			attemptReq, _, trimErr = protocol.TrimGeminiContext(&gReq, target.Model)
+			if trimErr != nil {
+				statusCode, callErr = http.StatusBadRequest, trimErr
+			} else {
+				approxIn = protocol.ExtractRequestSignals(attemptReq).ApproxInputTokens
+			}
+		}
 		var actualEffort string
-		switch target.Provider.API {
-		case "openai-compatible":
-			statusCode, ttftMs, usage, callErr = s.executeOpenAITarget(r.Context(), w, cfg, &gReq, target, isStream, wantSSE, &actualEffort, approxIn)
-		case "openai-responses":
-			statusCode, ttftMs, usage, accountID, callErr = s.executeResponsesTargetWithEffort(r.Context(), w, cfg, &gReq, target, isStream, wantSSE, &actualEffort, approxIn)
-		case "kiro":
-			statusCode, ttftMs, usage, callErr = s.executeKiroTarget(r.Context(), w, &gReq, target, isStream, wantSSE, &actualEffort, approxIn)
-		default:
-			statusCode, ttftMs, usage, callErr = s.executeAnthropicTarget(r.Context(), w, cfg, &gReq, target, isStream, wantSSE, &actualEffort, approxIn)
+		if callErr == nil {
+			switch target.Provider.API {
+			case "openai-compatible":
+				statusCode, ttftMs, usage, callErr = s.executeOpenAITarget(r.Context(), w, cfg, attemptReq, target, isStream, wantSSE, &actualEffort, approxIn)
+			case "openai-responses":
+				statusCode, ttftMs, usage, accountID, callErr = s.executeResponsesTargetWithEffort(r.Context(), w, cfg, attemptReq, target, isStream, wantSSE, &actualEffort, approxIn)
+			case "kiro":
+				statusCode, ttftMs, usage, callErr = s.executeKiroTarget(r.Context(), w, attemptReq, target, isStream, wantSSE, &actualEffort, approxIn)
+			default:
+				statusCode, ttftMs, usage, callErr = s.executeAnthropicTarget(r.Context(), w, cfg, attemptReq, target, isStream, wantSSE, &actualEffort, approxIn)
+			}
 		}
 		latencyMs := time.Since(start).Milliseconds()
 		routeReason := target.Reason
@@ -187,6 +199,7 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 				CacheReadTokens:   usage.CacheReadTokens,
 				CacheCreateTokens: usage.CacheCreationToken,
 				CacheUnknown:      usage.CacheUnknown,
+				EstimatedCostUSD:  estimatedCostUSD(target.Model.Pricing, usage),
 				ContextWindow:     target.Model.ContextWindow,
 			})
 			return
@@ -253,6 +266,14 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 }
 
 var errStreamCommitted = errors.New("stream already committed to client")
+
+func estimatedCostUSD(pricing *config.ModelPricingConfig, usage protocol.UsageSnapshot) float64 {
+	if pricing == nil {
+		return 0
+	}
+	cost := (float64(usage.InputTokens)*pricing.InputPerM + float64(usage.OutputTokens)*pricing.OutputPerM + float64(usage.CacheReadTokens)*pricing.CacheReadPerM) / 1_000_000
+	return telemetry.SanitizeEstimatedCost(cost)
+}
 
 // isAccountPoolCooldown reports whether a ChatGPT account-pool failure is an
 // account cooldown (pool exhausted, or every account 429/usage-limited) rather
@@ -348,7 +369,7 @@ func (s *Server) executeAnthropicTarget(
 		Stream:            isStream,
 		EffortOverride:    target.EffortOverride,
 		PromptCache:       cfg.Routing.PromptCacheControl,
-		SkipCache:         target.Reason == "background-guard",
+		SkipCache:         target.SkipCache || target.Reason == "background-guard",
 		ApproxInputTokens: approxInputTokens,
 	})
 	if err != nil {
@@ -618,6 +639,7 @@ func (s *Server) executeOpenAITarget(
 		Model:             target.Model,
 		Stream:            isStream,
 		EffortOverride:    target.EffortOverride,
+		TargetRef:         target.Ref,
 		ApproxInputTokens: approxInputTokens,
 	})
 	if err != nil {
@@ -888,7 +910,7 @@ func (s *Server) executeResponsesOnce(
 			Stream:            isStream,
 			EffortOverride:    target.EffortOverride,
 			PromptCache:       cfg.Routing.PromptCacheControl,
-			SkipCache:         target.Reason == "background-guard",
+			SkipCache:         target.SkipCache || target.Reason == "background-guard",
 			PromptCacheKey:    promptCacheKey,
 			ApproxInputTokens: approxInputTokens,
 		},

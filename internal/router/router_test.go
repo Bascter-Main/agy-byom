@@ -586,3 +586,62 @@ func TestSubagentEffortOnlyOverridesOrchestratorPlaceholder(t *testing.T) {
 		t.Fatalf("effort-only subagent route did not override orchestrator placeholder default: got %q, want %q", plan.Primary.EffortOverride, "max")
 	}
 }
+
+func TestCompactionFallbackDoesNotInheritPrimaryModelOverride(t *testing.T) {
+	cfg := testConfig()
+	cfg.Routing.BackgroundGuard = true
+	cfg.Routing.BackgroundModel = "minimax/MiniMax-M3.1-Flash"
+	cfg.Routing.CompactionEffort = "medium"
+	cfg.Routing.FallbackEnabled = true
+	cfg.Routing.FallbackOrder = []string{"qwen/qwen4-max"}
+	cfg.Providers[0].Models[0].CompactionEffort = "none"
+	cfg.Providers[1].Models[0].CompactionEffort = ""
+	plan, err := Resolve(cfg, "qwen4-max", protocol.RequestSignals{IsCompaction: true, ApproxInputTokens: 20000}, NewGuard(cfg.Guardrails))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Primary.EffortOverride != "none" || len(plan.Fallbacks) == 0 || plan.Fallbacks[0].EffortOverride != "medium" {
+		t.Fatalf("primary=%+v fallbacks=%+v", plan.Primary, plan.Fallbacks)
+	}
+}
+
+func TestCompactionRoutingAndEffortPrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		name, modelEffort, routeEffort, backgroundEffort, want string
+		guard                                                  bool
+		backgroundModel                                        string
+	}{
+		{"model effort", "none", "low", "medium", "none", true, "minimax/MiniMax-M3.1-Flash"},
+		{"routing effort", "", "low", "medium", "low", true, "minimax/MiniMax-M3.1-Flash"},
+		{"background effort", "", "", "medium", "medium", true, "minimax/MiniMax-M3.1-Flash"},
+		{"default effort", "", "", "", "minimal", true, "minimax/MiniMax-M3.1-Flash"},
+		{"guard disabled", "", "", "high", "minimal", false, "minimax/MiniMax-M3.1-Flash"},
+		{"background missing", "", "low", "medium", "low", true, "missing/model"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfig()
+			cfg.Routing.BackgroundGuard = tc.guard
+			cfg.Routing.BackgroundModel = tc.backgroundModel
+			cfg.Routing.BackgroundEffort = tc.backgroundEffort
+			cfg.Routing.CompactionEffort = tc.routeEffort
+			cfg.Routing.FallbackEnabled = true
+			cfg.Routing.FallbackOrder = []string{"qwen/qwen4-max"}
+			cfg.Providers[0].Models[0].CompactionEffort = tc.modelEffort
+			cfg.Providers[1].Models[0].CompactionEffort = "high"
+			requested := "qwen4-max"
+			if !tc.guard || tc.backgroundModel == "missing/model" {
+				requested = "minimax-m3.1-flash"
+			}
+			plan, err := Resolve(cfg, requested, protocol.RequestSignals{IsCompaction: true, ApproxInputTokens: 20000}, NewGuard(cfg.Guardrails))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if plan.Primary.Ref != "minimax/MiniMax-M3.1-Flash" || plan.Primary.EffortOverride != tc.want || !plan.Primary.SkipCache {
+				t.Fatalf("primary=%+v, want effort %q and cache skipped", plan.Primary, tc.want)
+			}
+			if len(plan.Fallbacks) == 0 || plan.Fallbacks[0].EffortOverride != "high" || !plan.Fallbacks[0].SkipCache {
+				t.Fatalf("model-specific fallback effort or cache skip lost: %+v", plan.Fallbacks)
+			}
+		})
+	}
+}

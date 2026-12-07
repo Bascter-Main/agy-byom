@@ -2,13 +2,18 @@ package antigravity
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
+	"unicode"
 )
 
 type rpcRequest struct {
@@ -90,15 +95,37 @@ func RunMCPServer(gatewayBaseURL string) error {
 						"description": "Inspect tier mapping (flash/pro), subagent mode routes, background guard, multimodal auto-routing, and fallback order.",
 						"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 					},
+					{
+						"name":        "byom_models",
+						"description": "List configured models with optional filters and pagination.",
+						"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
+							"provider":   map[string]any{"type": "string"},
+							"capability": map[string]any{"type": "string", "enum": []string{"image", "video", "tools", "reasoning"}},
+							"query":      map[string]any{"type": "string"},
+							"offset":     map[string]any{"type": "integer", "minimum": 0},
+							"limit":      map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
+						}},
+					},
+					{
+						"name":        "byom_delegate",
+						"description": "Run an independent text-only generation with a configured model. This sends the supplied prompt for inference and may incur cost; it has no conversation history or tools.",
+						"inputSchema": map[string]any{"type": "object", "required": []string{"model", "prompt"}, "properties": map[string]any{
+							"model":     map[string]any{"type": "string"},
+							"prompt":    map[string]any{"type": "string"},
+							"system":    map[string]any{"type": "string"},
+							"maxOutput": map[string]any{"type": "integer", "minimum": 1},
+						}},
+					},
 				},
 			}
 
 		case "tools/call":
 			var params struct {
-				Name string `json:"name"`
+				Name      string         `json:"name"`
+				Arguments map[string]any `json:"arguments"`
 			}
 			_ = json.Unmarshal(req.Params, &params)
-			text, isErr := handleMCPTool(client, gatewayBaseURL, params.Name)
+			text, isErr := handleMCPToolWithArgs(client, gatewayBaseURL, params.Name, params.Arguments)
 			resp.Result = map[string]any{
 				"content": []map[string]any{{
 					"type": "text",
@@ -122,22 +149,49 @@ func RunMCPServer(gatewayBaseURL string) error {
 }
 
 func handleMCPTool(client *http.Client, baseURL, name string) (string, bool) {
+	return handleMCPToolWithArgs(client, baseURL, name, nil)
+}
+
+func handleMCPToolWithArgs(client *http.Client, baseURL, name string, args map[string]any) (string, bool) {
+	if name == "byom_delegate" {
+		model, _ := args["model"].(string)
+		prompt, _ := args["prompt"].(string)
+		if !validMCPModel(model) || strings.TrimSpace(prompt) == "" || !mcpLoopbackURL(baseURL) {
+			return "invalid model, prompt, or gateway URL", true
+		}
+		copyClient := *client
+		copyClient.Timeout = 60 * time.Second
+		copyClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &copyClient
+	}
 	endpoint := baseURL + "/api/v1/overview"
 	res, err := client.Get(endpoint)
 	if err != nil {
+		if name == "byom_delegate" {
+			return "gateway not reachable", true
+		}
 		return fmt.Sprintf("agy-byom gateway not reachable at %s: %v. Start it with `agy-byom serve`.", baseURL, err), true
 	}
 	defer res.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if err != nil {
+		if name == "byom_delegate" {
+			return "failed to read gateway response", true
+		}
 		return "failed to read gateway response: " + err.Error(), true
 	}
-	if res.StatusCode >= 400 {
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		if name == "byom_delegate" {
+			return fmt.Sprintf("gateway returned HTTP %d", res.StatusCode), true
+		}
 		return fmt.Sprintf("gateway returned HTTP %d: %s", res.StatusCode, string(body)), true
 	}
 
 	var parsed map[string]any
 	if err := json.Unmarshal(body, &parsed); err != nil {
+		if name == "byom_delegate" {
+			return "invalid gateway response", true
+		}
 		return string(body), false
 	}
 
@@ -160,6 +214,10 @@ func handleMCPTool(client *http.Client, baseURL, name string) (string, bool) {
 		return string(b), false
 	case "byom_stats":
 		return formatCompactStats(parsed["summary"]), false
+	case "byom_models":
+		return formatMCPModels(parsed["models"], args)
+	case "byom_delegate":
+		return runMCPDelegate(client, baseURL, parsed["models"], args)
 	case "byom_routes":
 		compact := map[string]any{
 			"routing":    parsed["routing"],
@@ -170,6 +228,185 @@ func handleMCPTool(client *http.Client, baseURL, name string) (string, bool) {
 	default:
 		return "unknown tool: " + name, true
 	}
+}
+
+func mcpLoopbackURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return false
+	}
+	host := u.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func validMCPModel(model string) bool {
+	if model == "" || strings.ContainsAny(model, "?#:\\\r\n") || strings.Contains(model, "..") || strings.IndexFunc(model, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+		return false
+	}
+	for _, segment := range strings.Split(model, "/") {
+		if segment == "" || segment == "." {
+			return false
+		}
+	}
+	return true
+}
+
+func formatMCPModels(raw any, args map[string]any) (string, bool) {
+	provider, _ := args["provider"].(string)
+	capability, _ := args["capability"].(string)
+	query, _ := args["query"].(string)
+	if capability != "" && capability != "image" && capability != "video" && capability != "tools" && capability != "reasoning" {
+		return "invalid capability", true
+	}
+	offset, limit := 0, 20
+	if n, ok := args["offset"].(float64); ok && n > 0 && n < float64(math.MaxInt32) {
+		offset = int(n)
+	}
+	if n, ok := args["limit"].(float64); ok && n > 0 {
+		if n > 100 {
+			limit = 100
+		} else {
+			limit = int(n)
+		}
+	}
+	var matches []map[string]any
+	models, _ := raw.([]any)
+	for _, item := range models {
+		model, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		providerID, _ := model["providerId"].(string)
+		if provider != "" && !strings.EqualFold(provider, providerID) {
+			continue
+		}
+		if capability == "tools" && model["supportsTools"] != true || capability == "reasoning" && model["reasoning"] != true {
+			continue
+		}
+		if capability == "image" || capability == "video" {
+			found := false
+			inputs, _ := model["inputs"].([]any)
+			for _, input := range inputs {
+				if input == capability {
+					found = true
+				}
+			}
+			if !found {
+				continue
+			}
+		}
+		if query != "" {
+			found := false
+			for _, key := range []string{"ref", "alias", "name", "providerId", "providerName"} {
+				value, _ := model[key].(string)
+				if strings.Contains(strings.ToLower(value), strings.ToLower(query)) {
+					found = true
+				}
+			}
+			if !found {
+				continue
+			}
+		}
+		safe := map[string]any{}
+		for _, key := range []string{"ref", "alias", "name", "providerId", "providerName", "enabled", "inputs", "contextWindow", "maxTokens", "reasoning", "supportsTools", "tags"} {
+			if value, ok := model[key]; ok {
+				safe[key] = value
+			}
+		}
+		matches = append(matches, safe)
+	}
+	total := len(matches)
+	start := min(offset, total)
+	end := min(start+limit, total)
+	page := make([]map[string]any, 0, end-start)
+	page = append(page, matches[start:end]...)
+	b, _ := json.Marshal(map[string]any{"models": page, "total": total, "offset": offset, "limit": limit})
+	return string(b), false
+}
+
+func runMCPDelegate(client *http.Client, baseURL string, raw any, args map[string]any) (string, bool) {
+	model, _ := args["model"].(string)
+	prompt, _ := args["prompt"].(string)
+	models, _ := raw.([]any)
+	found := false
+	for _, item := range models {
+		m, ok := item.(map[string]any)
+		if ok && m["enabled"] == true && (m["ref"] == model || m["alias"] == model) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return "model is not enabled or configured", true
+	}
+	payload := map[string]any{
+		"contents":   []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": prompt}}}},
+		"toolConfig": map[string]any{"functionCallingConfig": map[string]any{"mode": "NONE"}},
+	}
+	if system, _ := args["system"].(string); system != "" {
+		payload["systemInstruction"] = map[string]any{"parts": []any{map[string]any{"text": system}}}
+	}
+	if value, exists := args["maxOutput"]; exists {
+		n, ok := value.(float64)
+		if !ok || n < 1 || n > math.MaxInt32 || math.Trunc(n) != n {
+			return "invalid maxOutput", true
+		}
+		payload["generationConfig"] = map[string]any{"maxOutputTokens": int(n)}
+	}
+	body, _ := json.Marshal(payload)
+	segments := strings.Split(model, "/")
+	for i, segment := range segments {
+		segments[i] = url.PathEscape(segment)
+	}
+	req, err := http.NewRequest(http.MethodPost, baseURL+"/v1beta/models/"+strings.Join(segments, "/")+":generateContent", bytes.NewReader(body))
+	if err != nil {
+		return "invalid generation request", true
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := client.Do(req)
+	if err != nil {
+		return "generation request failed", true
+	}
+	defer res.Body.Close()
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return fmt.Sprintf("generation returned HTTP %d", res.StatusCode), true
+	}
+	var result struct {
+		Candidates []struct {
+			Content struct {
+				Parts []struct {
+					Text    string `json:"text"`
+					Thought bool   `json:"thought"`
+				} `json:"parts"`
+			} `json:"content"`
+			FinishReason string `json:"finishReason"`
+		} `json:"candidates"`
+		Usage *struct {
+			Prompt     int `json:"promptTokenCount,omitempty"`
+			Candidates int `json:"candidatesTokenCount,omitempty"`
+			Total      int `json:"totalTokenCount,omitempty"`
+			Cached     int `json:"cachedContentTokenCount,omitempty"`
+			Thoughts   int `json:"thoughtsTokenCount,omitempty"`
+		} `json:"usageMetadata"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&result); err != nil || len(result.Candidates) == 0 {
+		return "invalid generation response", true
+	}
+	var text strings.Builder
+	for _, part := range result.Candidates[0].Content.Parts {
+		if !part.Thought {
+			text.WriteString(part.Text)
+		}
+	}
+	if strings.TrimSpace(text.String()) == "" {
+		return "generation returned no text", true
+	}
+	out, _ := json.Marshal(map[string]any{"model": model, "text": text.String(), "finishReason": result.Candidates[0].FinishReason, "usage": result.Usage})
+	return string(out), false
 }
 
 const (
@@ -250,6 +487,9 @@ func formatCompactStats(raw any) string {
 	summary, ok := raw.(map[string]any)
 	if !ok || summary == nil {
 		b, _ := json.MarshalIndent(raw, "", "  ")
+		if len(b) > maxMCPStatsBytes {
+			return `{"truncated":true}`
+		}
 		return string(b)
 	}
 	out := make(map[string]any, len(summary))
@@ -302,6 +542,32 @@ func formatCompactStats(raw any) string {
 		out["recentRequestsOmitted"] = true
 		b, _ = json.MarshalIndent(out, "", "  ")
 	}
+	for _, key := range []string{"byModel", "byAccount", "byProvider", "bySubagent"} {
+		entries, ok := out[key].([]any)
+		if !ok || len(entries) == 0 {
+			continue
+		}
+		out[key+"Total"] = len(entries)
+		for len(entries) > 0 {
+			entries = entries[:len(entries)/2]
+			out[key] = entries
+			b, _ = json.MarshalIndent(out, "", "  ")
+			if len(b) <= maxMCPStatsBytes {
+				return string(b)
+			}
+		}
+	}
+	if len(b) > maxMCPStatsBytes {
+		out = map[string]any{"estimatedCostUsd": summary["estimatedCostUsd"], "savings": summary["savings"], "truncated": true}
+		b, _ = json.MarshalIndent(out, "", "  ")
+		if len(b) > maxMCPStatsBytes {
+			out = map[string]any{"truncated": true}
+			if cost, ok := summary["estimatedCostUsd"].(float64); ok {
+				out["estimatedCostUsd"] = cost
+			}
+			b, _ = json.MarshalIndent(out, "", "  ")
+		}
+	}
 	return string(b)
 }
 
@@ -313,7 +579,7 @@ func formatCompactStats(raw any) string {
 // utils.scrubMessage when a SessionStart hook returns an injectSteps payload
 // (its proto scrubber mishandles the metadata map). The plugin therefore no
 // longer registers any lifecycle hooks; status is surfaced via the Studio UI
-// and the read-only MCP tools instead. This stub makes sure a stale hooks.json
+// and MCP telemetry tools instead. This stub makes sure a stale hooks.json
 // from an old install can never take a session down.
 func RunSessionStartHook(gatewayBaseURL string) {
 	// Drain stdin with a short bound so an unclosed pipe never hangs session start

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -92,6 +93,9 @@ func validateConfig(cfg *Config, strictSubagentEfforts bool) error {
 				p.BaseURL = "https://api.openai.com/v1"
 			}
 		}
+		if err := ExpandProviderAccountID(p); err != nil {
+			return fmt.Errorf("provider %q: %w", p.ID, err)
+		}
 		if err := ValidateUpstreamURL(p.BaseURL, cfg.Server.AllowInsecureLAN); err != nil {
 			return fmt.Errorf("provider %q: %w", p.ID, err)
 		}
@@ -118,6 +122,16 @@ func validateConfig(cfg *Config, strictSubagentEfforts bool) error {
 				return fmt.Errorf("duplicate model alias %q", m.Alias)
 			}
 			seenAliases[m.Alias] = true
+			m.CompactionEffort = strings.ToLower(strings.TrimSpace(m.CompactionEffort))
+			if !isCompactionEffortSupported(m.CompactionEffort) {
+				return fmt.Errorf("provider %q model %q: unsupported compactionEffort %q", p.ID, m.ID, m.CompactionEffort)
+			}
+			if m.CompactionThresholdPct != 0 && (m.CompactionThresholdPct < 10 || m.CompactionThresholdPct > 90) {
+				return fmt.Errorf("provider %q model %q: compactionThresholdPercent must be 0 or between 10 and 90", p.ID, m.ID)
+			}
+			if m.Pricing != nil && (m.Pricing.InputPerM < 0 || m.Pricing.OutputPerM < 0 || m.Pricing.CacheReadPerM < 0) {
+				return fmt.Errorf("provider %q model %q: pricing cannot be negative", p.ID, m.ID)
+			}
 			if len(m.Inputs) == 0 {
 				m.Inputs = []string{"text"}
 			}
@@ -134,6 +148,11 @@ func validateConfig(cfg *Config, strictSubagentEfforts bool) error {
 				m.DefaultMaxOut = m.MaxTokens
 			}
 		}
+	}
+
+	cfg.Routing.CompactionEffort = strings.ToLower(strings.TrimSpace(cfg.Routing.CompactionEffort))
+	if !isCompactionEffortSupported(cfg.Routing.CompactionEffort) {
+		return fmt.Errorf("routing.compactionEffort has unsupported value %q", cfg.Routing.CompactionEffort)
 	}
 
 	knownSubagentModes := map[string]bool{
@@ -189,6 +208,117 @@ func validateConfig(cfg *Config, strictSubagentEfforts bool) error {
 		return errors.New("guardrails.maxRetries must be between 0 and 5")
 	}
 
+	return nil
+}
+
+func isCompactionEffortSupported(effort string) bool {
+	switch effort {
+	case "", "none", "off", "minimal", "low", "medium", "high", "xhigh":
+		return true
+	default:
+		return false
+	}
+}
+
+// ExpandProviderAccountID safely expands an account ID in a provider URL template.
+func ExpandProviderAccountID(p *ProviderConfig) error {
+	const placeholder = "{accountId}"
+	if !strings.Contains(p.BaseURL, placeholder) {
+		return nil
+	}
+	id := strings.TrimSpace(p.AccountID)
+	if id == "" {
+		return errors.New("accountId is required for this baseUrl")
+	}
+	for _, r := range id {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
+			return errors.New("accountId must contain only letters, digits, '-' or '_'")
+		}
+	}
+	p.AccountID = id
+	p.BaseURL = strings.ReplaceAll(p.BaseURL, placeholder, id)
+	return nil
+}
+
+// CanonicalURLOrigin returns a normalized scheme, hostname and effective port.
+// Invalid, ambiguous or credential-bearing URLs never compare as the same origin.
+func CanonicalURLOrigin(raw string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" || u.Hostname() == "" || u.User != nil || u.Opaque != "" || strings.HasSuffix(u.Host, ":") {
+		return "", false
+	}
+	scheme, host, port := strings.ToLower(u.Scheme), strings.ToLower(u.Hostname()), u.Port()
+	if port == "" {
+		switch scheme {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		default:
+			return "", false
+		}
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return "", false
+	}
+	return scheme + "://" + net.JoinHostPort(host, strconv.Itoa(n)), true
+}
+
+// SameBaseURLOrigin only matches valid origins, including their effective port.
+func SameBaseURLOrigin(a, b string) bool {
+	first, ok := CanonicalURLOrigin(a)
+	if !ok {
+		return false
+	}
+	second, ok := CanonicalURLOrigin(b)
+	return ok && first == second
+}
+
+func maskedCredential(value string) bool {
+	return strings.Contains(value, "••••") || value == "[REDACTED]"
+}
+
+// ResolveProviderCredentials restores placeholders only for the same origin.
+// Callers may require an explicit new key before testing an origin change.
+func ResolveProviderCredentials(p *ProviderConfig, saved *ProviderConfig, requireKeyOnChange bool) error {
+	if err := ExpandProviderAccountID(p); err != nil {
+		return err
+	}
+	var previous ProviderConfig
+	sameOrigin := false
+	if saved != nil {
+		previous = *saved
+		if err := ExpandProviderAccountID(&previous); err != nil {
+			return err
+		}
+		sameOrigin = SameBaseURLOrigin(p.BaseURL, previous.BaseURL)
+	}
+	key := p.APIKey.Expose()
+	if sameOrigin && (key == "" || maskedCredential(key)) {
+		p.APIKey = previous.APIKey
+	} else if maskedCredential(key) {
+		return fmt.Errorf("provider %q: replace masked apiKey with a real key", p.ID)
+	} else if saved != nil && !sameOrigin && requireKeyOnChange && key == "" && !previous.APIKey.IsEmpty() && p.AuthType != "none" && p.AuthType != "chatgpt-oauth" {
+		return fmt.Errorf("provider %q: apiKey is required when changing origin", p.ID)
+	}
+	for name, value := range p.CustomHeaders {
+		var old string
+		found := false
+		if saved != nil {
+			for oldName, oldValue := range previous.CustomHeaders {
+				if strings.EqualFold(name, oldName) {
+					old, found = oldValue, true
+					break
+				}
+			}
+		}
+		if sameOrigin && found && (value == "" || maskedCredential(value)) {
+			p.CustomHeaders[name] = old
+		} else if maskedCredential(value) || (saved != nil && !sameOrigin && found && old != "" && value == "") {
+			return fmt.Errorf("provider %q header %q: replace credential placeholder when changing origin or adding a header", p.ID, name)
+		}
+	}
 	return nil
 }
 

@@ -49,6 +49,10 @@ const app = new SidecarApp();
 app.page('/', () => new Response(loadHTML(), { contentType: 'text/html; charset=utf-8' }));
 
 app.api('/api/overview', () => proxyGateway('/api/v1/overview'), 'GET');
+app.api('/api/presets', () => proxyGateway('/api/v1/presets'), 'GET');
+app.api('/api/config/export', () => proxyGateway('/api/v1/config/export?format=json'), 'GET');
+app.api('/api/config/export/base64', () => proxyGateway('/api/v1/config/export?format=base64'), 'GET');
+app.api('/api/config/import', (data) => proxyGateway('/api/v1/config/import', { method: 'POST', body: JSON.stringify(data || {}) }), 'POST');
 app.api('/api/config', () => proxyGateway('/api/v1/config'), 'GET');
 app.api('/api/config', (data) => proxyGateway('/api/v1/config?sync=1', { method: 'PUT', body: JSON.stringify(data || {}) }), 'PUT');
 app.api('/api/test', (data) => proxyGateway('/api/v1/providers/test', {
