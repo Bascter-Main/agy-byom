@@ -268,15 +268,15 @@ func TestSlotExhaustionRemovesPlannedStaleKeysAndPreservesNativeEntries(t *testi
 func TestCatalogCapacityRespectsOccupiedSlots(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
-		legacy   bool
+		unlock   bool
 		capacity int
 	}{
 		{name: "ordinary catalog", capacity: 979},
-		{name: "legacy catalog", legacy: true, capacity: 32},
+		{name: "unlocked orchestrator catalog", unlock: true, capacity: 979},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := config.DefaultConfig()
-			cfg.Antigravity.UnlockOrchestrator = tc.legacy
+			cfg.Antigravity.UnlockOrchestrator = tc.unlock
 			provider := config.ProviderConfig{ID: "p", Enabled: true}
 			for i := range 985 {
 				id := fmt.Sprintf("model-%03d", i)
@@ -290,16 +290,11 @@ func TestCatalogCapacityRespectsOccupiedSlots(t *testing.T) {
 				t.Fatalf("got %d rows including native; want %d with native slot intact", len(rows), tc.capacity)
 			}
 			allowed := map[string]bool{}
-			for slot := 334; slot <= 365; slot++ {
+			for slot := 334; slot <= 399; slot++ {
 				allowed[modelSlot(slot)] = true
 			}
-			if !tc.legacy {
-				for slot := 366; slot <= 399; slot++ {
-					allowed[modelSlot(slot)] = true
-				}
-				for slot := 738; slot <= 1650; slot++ {
-					allowed[modelSlot(slot)] = true
-				}
+			for slot := 738; slot <= 1650; slot++ {
+				allowed[modelSlot(slot)] = true
 			}
 			for key, raw := range rows {
 				slot := raw.(map[string]any)["model"].(string)
@@ -646,4 +641,173 @@ func containsString(values []any, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestRoleFlagsFilterUnsafeAndSlotExhaustedModels(t *testing.T) {
+	t.Run("unsafe case-colliding model excluded from role flags", func(t *testing.T) {
+		for _, unlock := range []bool{false, true} {
+			cfg := config.DefaultConfig()
+			cfg.Antigravity.UnlockOrchestrator = unlock
+			cfg.Providers = []config.ProviderConfig{
+				{ID: "p", Enabled: true, Models: []config.ModelConfig{{ID: "foo", Alias: "shared", Name: "Lower", Enabled: true, Roles: []string{"orchestrator", "executor"}}}},
+				{ID: "P", Enabled: true, Models: []config.ModelConfig{{ID: "foo", Alias: "shared", Name: "Upper", Enabled: true, Roles: []string{"orchestrator", "executor"}}}},
+			}
+			flags := []any{map[string]any{
+				"name":        "orchestrator-model-roles",
+				"stringValue": `{"orchestrators":["native-orch"],"executors":["native-exec"]}`,
+			}}
+			experiments := map[string]any{"flags": flags}
+			InjectOrchestratorRolesIntoExperiments(experiments, cfg)
+			orch, exec := decodeRoleListsForTest(t, experiments["flags"].([]any))
+			for _, list := range [][]string{orch, exec} {
+				for _, k := range list {
+					if k == "byom/P/foo" {
+						t.Fatalf("unlock=%t: unsafe unemitted key byom/P/foo advertised in roles: orch=%v exec=%v", unlock, orch, exec)
+					}
+				}
+			}
+			wantOrch := "native-orch,byom/shared"
+			wantExec := "native-exec,byom/shared"
+			if unlock {
+				wantOrch = "byom/shared,native-orch"
+				wantExec = "byom/shared,native-exec"
+			}
+			if strings.Join(orch, ",") != wantOrch || strings.Join(exec, ",") != wantExec {
+				t.Fatalf("unlock=%t: roles=(%v, %v), want (%s, %s)", unlock, orch, exec, wantOrch, wantExec)
+			}
+		}
+	})
+
+	t.Run("slot-exhausted models excluded over HTTP", func(t *testing.T) {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/v1internal:fetchAvailableModels":
+				models := map[string]any{}
+				for slot := 334; slot <= 399; slot++ {
+					models[fmt.Sprintf("native-%d", slot)] = map[string]any{"model": fmt.Sprintf("MODEL_PLACEHOLDER_M%d", slot), "displayName": "Native"}
+				}
+				for slot := 738; slot <= 1649; slot++ {
+					models[fmt.Sprintf("native-%d", slot)] = map[string]any{"model": fmt.Sprintf("MODEL_PLACEHOLDER_M%d", slot), "displayName": "Native"}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"models": models})
+			case "/v1internal:listExperiments":
+				_ = json.NewEncoder(w).Encode(map[string]any{"flags": []any{map[string]any{
+					"name": "orchestrator-model-roles", "stringValue": `{"orchestrators":["native-orch"],"executors":["native-exec"]}`,
+				}}})
+			case "/v1alpha:fetchConfig":
+				_ = json.NewEncoder(w).Encode(map[string]any{"experimentConfig": map[string]any{"experimentFlags": []any{map[string]any{
+					"name": "orchestrator-model-roles", "stringValue": `{"orchestrators":["native-orch"],"executors":["native-exec"]}`,
+				}}}})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer upstream.Close()
+
+		dir := t.TempDir()
+		store, err := config.NewStore(filepath.Join(dir, "config.json"))
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		cfg := store.Get()
+		cfg.Antigravity.UnlockOrchestrator = true
+		cfg.Providers = []config.ProviderConfig{{
+			ID: "p", Name: "P", Enabled: true, API: "openai-compatible", BaseURL: "https://api.example.com", APIKey: config.NewSecret("test"),
+			Models: []config.ModelConfig{
+				{ID: "fits", Alias: "fits", Name: "Fits", Enabled: true, Roles: []string{"orchestrator", "executor"}},
+				{ID: "overflow", Alias: "overflow", Name: "Overflow", Enabled: true, Roles: []string{"orchestrator", "executor"}},
+			},
+		}}
+		if err := store.Save(cfg); err != nil {
+			t.Fatalf("Save: %v", err)
+		}
+		srv := New(store, telemetry.NewStore(filepath.Join(dir, "data")))
+		srv.cloudCode.overrideURL = upstream.URL
+		srv.cloudCode.aiCodeOverride = upstream.URL
+		app := httptest.NewServer(srv.Handler())
+		defer app.Close()
+
+		resp, err := http.Post(app.URL+"/v1internal:fetchAvailableModels", "application/json", strings.NewReader(`{}`))
+		if err != nil {
+			t.Fatalf("fetchAvailableModels: %v", err)
+		}
+		var catalog map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&catalog); err != nil {
+			t.Fatalf("decode catalog: %v", err)
+		}
+		resp.Body.Close()
+		models := catalog["models"].(map[string]any)
+		if _, ok := models["byom/fits"]; !ok {
+			t.Fatal("first model should fit into M1650")
+		}
+		if _, ok := models["byom/overflow"]; ok {
+			t.Fatal("overflow model should be omitted on slot exhaustion")
+		}
+
+		// Verify both experiments endpoints advertise only byom/fits, never byom/overflow.
+		expResp, err := http.Post(app.URL+"/v1internal:listExperiments", "application/json", strings.NewReader(`{}`))
+		if err != nil {
+			t.Fatalf("listExperiments: %v", err)
+		}
+		var expDoc map[string]any
+		_ = json.NewDecoder(expResp.Body).Decode(&expDoc)
+		expResp.Body.Close()
+		orch, exec := decodeRoleListsForTest(t, expDoc["flags"].([]any))
+		if strings.Join(orch, ",") != "byom/fits,native-orch" || strings.Join(exec, ",") != "byom/fits,native-exec" {
+			t.Fatalf("listExperiments advertised slot-exhausted model: orch=%v exec=%v", orch, exec)
+		}
+
+		aiResp, err := http.Get(app.URL + "/v1alpha:fetchConfig")
+		if err != nil {
+			t.Fatalf("fetchConfig: %v", err)
+		}
+		var aiDoc map[string]any
+		_ = json.NewDecoder(aiResp.Body).Decode(&aiDoc)
+		aiResp.Body.Close()
+		expFlags := aiDoc["experimentConfig"].(map[string]any)["experimentFlags"].([]any)
+		orch, exec = decodeRoleListsForTest(t, expFlags)
+		if strings.Join(orch, ",") != "byom/fits,native-orch" || strings.Join(exec, ",") != "byom/fits,native-exec" {
+			t.Fatalf("fetchConfig advertised slot-exhausted model: orch=%v exec=%v", orch, exec)
+		}
+	})
+}
+
+func TestCatalogNormalIDsNeverPercentEscaped(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Providers = []config.ProviderConfig{{
+		ID: "openrouter", Name: "OpenRouter", Enabled: true,
+		Models: []config.ModelConfig{
+			{ID: "anthropic/claude-sonnet-4:free", Alias: "sonnet-free", Name: "Sonnet Free", Enabled: true},
+			{
+				ID: "accounts/fireworks/models/deepseek-v3.1_beta", Alias: "fw-ds", Name: "FW DS", Enabled: true, Reasoning: true,
+				Thinking: config.ThinkingConfig{Mode: "anthropic-adaptive", DefaultLevel: "ultra", Efforts: []string{"ultra"}},
+			},
+		},
+	}}
+	doc := map[string]any{"models": map[string]any{}}
+	InjectBYOMModelsIntoCatalog(doc, cfg)
+
+	for _, tc := range []struct {
+		key     string
+		wantURL string
+		wantRef string
+	}{
+		{"byom/sonnet-free", "gemini-api://anthropic/claude-sonnet-4:free", "openrouter/anthropic/claude-sonnet-4:free"},
+		{"byom/fw-ds", "gemini-api://accounts/fireworks/models/deepseek-v3.1_beta@ultra", "openrouter/accounts/fireworks/models/deepseek-v3.1_beta"},
+	} {
+		entry := doc["models"].(map[string]any)[tc.key].(map[string]any)
+		if entry["modelUrl"] != tc.wantURL {
+			t.Fatalf("%s modelUrl = %v, want unescaped %v", tc.key, entry["modelUrl"], tc.wantURL)
+		}
+		if strings.Contains(tc.wantURL, "%") {
+			t.Fatalf("expected no percent escaping in %q", tc.wantURL)
+		}
+		rawRef := strings.TrimPrefix(entry["modelUrl"].(string), "gemini-api://")
+		modelRef, _ := splitModelEffortSuffix(cfg, rawRef)
+		target, ok := router.ResolveExplicitModel(cfg, modelRef)
+		if !ok || target.Ref != tc.wantRef {
+			t.Fatalf("round-trip failed for %q -> %q: target=%+v ok=%t", tc.wantURL, modelRef, target, ok)
+		}
+	}
 }

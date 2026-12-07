@@ -28,7 +28,6 @@ const (
 	aiCodeDefaultUpstream  = "https://aicode.googleapis.com"
 
 	byomCatalogSlotStart     = 334
-	byomCatalogSlotLegacyEnd = 365
 	byomCatalogSlotLowEnd    = 399
 	byomCatalogSlotHighStart = 738
 	byomCatalogSlotHighEnd   = 1650
@@ -45,7 +44,13 @@ type cloudCodeClient struct {
 
 	// Latest ordinary fetchAvailableModels snapshot; role flags use
 	// config-only collision planning before the first snapshot is available.
-	occupiedCatalogKeys map[string]bool
+	catalogSnap catalogSnapshot
+}
+
+type catalogSnapshot struct {
+	occupiedKeys map[string]bool
+	usedSlots    map[string]bool
+	useGrouped   bool
 }
 
 func newCloudCodeClient() *cloudCodeClient {
@@ -67,16 +72,24 @@ func cloneCatalogKeys(keys map[string]bool) map[string]bool {
 	return clone
 }
 
-func (c *cloudCodeClient) setOccupiedCatalogKeys(keys map[string]bool) {
+func (c *cloudCodeClient) setCatalogSnapshot(snap catalogSnapshot) {
 	c.mu.Lock()
-	c.occupiedCatalogKeys = cloneCatalogKeys(keys)
+	c.catalogSnap = catalogSnapshot{
+		occupiedKeys: cloneCatalogKeys(snap.occupiedKeys),
+		usedSlots:    cloneCatalogKeys(snap.usedSlots),
+		useGrouped:   snap.useGrouped,
+	}
 	c.mu.Unlock()
 }
 
-func (c *cloudCodeClient) occupiedCatalogKeysSnapshot() map[string]bool {
+func (c *cloudCodeClient) getCatalogSnapshot() catalogSnapshot {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return cloneCatalogKeys(c.occupiedCatalogKeys)
+	return catalogSnapshot{
+		occupiedKeys: cloneCatalogKeys(c.catalogSnap.occupiedKeys),
+		usedSlots:    cloneCatalogKeys(c.catalogSnap.usedSlots),
+		useGrouped:   c.catalogSnap.useGrouped,
+	}
 }
 
 func (c *cloudCodeClient) aiCodeUpstreams() []string {
@@ -220,12 +233,12 @@ func (s *Server) handleCloudCode(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1internal:fetchAvailableModels":
 			s.proxyUpstreamAndMutateJSON(w, r, upstreams, true, func(doc map[string]any, cfg config.Config) {
-				s.cloudCode.setOccupiedCatalogKeys(injectBYOMModelsIntoCatalog(doc, cfg))
+				s.cloudCode.setCatalogSnapshot(injectBYOMModelsIntoCatalog(doc, cfg))
 			})
 			return
 		case "/v1internal:listExperiments":
 			s.proxyUpstreamAndMutateJSON(w, r, upstreams, true, func(doc map[string]any, cfg config.Config) {
-				injectOrchestratorRolesIntoExperiments(doc, cfg, s.cloudCode.occupiedCatalogKeysSnapshot())
+				injectOrchestratorRolesIntoExperiments(doc, cfg, s.cloudCode.getCatalogSnapshot())
 			})
 			return
 		}
@@ -237,7 +250,7 @@ func (s *Server) handleAICode(w http.ResponseWriter, r *http.Request) {
 	upstreams := s.cloudCode.aiCodeUpstreams()
 	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, ":fetchConfig") {
 		s.proxyUpstreamAndMutateJSON(w, r, upstreams, false, func(doc map[string]any, cfg config.Config) {
-			injectOrchestratorRolesIntoAICodeConfig(doc, cfg, s.cloudCode.occupiedCatalogKeysSnapshot())
+			injectOrchestratorRolesIntoAICodeConfig(doc, cfg, s.cloudCode.getCatalogSnapshot())
 		})
 		return
 	}
@@ -459,7 +472,7 @@ func planBYOMCatalogModels(cfg config.Config, useGrouped bool, occupiedKeys map[
 				provider: p,
 				model:    m,
 				baseKey:  baseKey,
-				wireID:   catalogWireID(m, p.ID, seenWireIDs, true),
+				wireID:   catalogWireID(m, p.ID, seenWireIDs),
 				levels:   levels,
 				grouped:  useGrouped && variants,
 			})
@@ -496,7 +509,7 @@ func isBYOMCatalogSlot(slot string) bool {
 }
 
 func isOwnedBYOMCatalogEntry(key string, raw any, index *router.ModelIndex) bool {
-	if !strings.HasPrefix(key, "byom/") {
+	if !strings.HasPrefix(key, "byom/") && key != "gemini-pro-orchestrator" {
 		return false
 	}
 	entry, ok := raw.(map[string]any)
@@ -618,183 +631,28 @@ func InjectBYOMModelsIntoCatalog(doc map[string]any, cfg config.Config) {
 	_ = injectBYOMModelsIntoCatalog(doc, cfg)
 }
 
-func injectBYOMModelsIntoCatalog(doc map[string]any, cfg config.Config) map[string]bool {
-	if cfg.Antigravity.UnlockOrchestrator {
-		injectLegacyUnlockedCatalog(doc, cfg)
-		return nil
-	}
+func injectBYOMModelsIntoCatalog(doc map[string]any, cfg config.Config) catalogSnapshot {
 	return injectOrdinaryBYOMCatalog(doc, cfg)
 }
 
-func injectLegacyUnlockedCatalog(doc map[string]any, cfg config.Config) {
-	modelsMap, ok := doc["models"].(map[string]any)
-	if !ok || modelsMap == nil {
-		modelsMap = map[string]any{}
-		doc["models"] = modelsMap
-	}
-
-	allocSlot := newCatalogSlotAllocator(modelsMap, false)
-
-	groupedMap, hasGrouped := doc["groupedModels"].(map[string]any)
-	useGrouped := hasGrouped && len(groupedMap) > 0
-
-	var addedKeys []string
-	// Catalog keys and wire model IDs must be unique across providers: two
-	// enabled providers exposing the same model ID (e.g. openai + chatgpt-sub
-	// with gpt-5.4) would otherwise overwrite each other's picker entries and
-	// both route to whichever provider registered last.
-	seenCatalogKeys := map[string]bool{}
-	seenWireIDs := map[string]bool{}
-	for _, p := range cfg.Providers {
-		if !p.Enabled {
-			continue
-		}
-		for _, m := range p.Models {
-			if !m.Enabled {
-				continue
-			}
-			alias := byomModelAlias(m)
-			displayName := m.Name
-			if displayName == "" {
-				displayName = m.ID
-			}
-			baseKey := "byom/" + alias
-			if seenCatalogKeys[baseKey] {
-				log.Printf("[cloudcode] warning: duplicate BYOM model alias %q (provider %q, model %q) collides with an earlier enabled model; the picker entry is disambiguated as %q — set a unique model alias", alias, p.ID, m.ID, p.ID+"/"+m.ID)
-				baseKey = "byom/" + p.ID + "/" + strings.ToLower(m.ID)
-				for seenCatalogKeys[baseKey] {
-					baseKey += "-"
-				}
-			}
-			seenCatalogKeys[baseKey] = true
-			wireID := catalogWireID(m, p.ID, seenWireIDs, false)
-
-			levels := pickDisplayThinkingLevelsWithExtended(m, false)
-			if useGrouped && m.Reasoning && len(levels) > 1 {
-				wantDefault := strings.ToLower(strings.TrimSpace(m.Thinking.DefaultLevel))
-				if wantDefault == "" {
-					wantDefault = "high"
-				}
-				var groupLevels []map[string]any
-				var variantKeys []string
-				var variantSuffixes []string
-				defaultIdx := -1
-				highIdx := -1
-				for _, lvl := range levels {
-					slot := allocSlot()
-					if slot == "" {
-						break
-					}
-					variantKey := baseKey + "-" + lvl.suffix
-					modelsMap[variantKey] = buildCatalogModelEntry(slot, wireID, m, cfg, fmt.Sprintf("%s (%s)", displayName, lvl.display), lvl.suffix, lvl.levelNum)
-					idx := len(variantKeys)
-					variantKeys = append(variantKeys, variantKey)
-					variantSuffixes = append(variantSuffixes, lvl.suffix)
-					if lvl.suffix == wantDefault {
-						defaultIdx = idx
-					}
-					if lvl.suffix == "high" {
-						highIdx = idx
-					}
-					groupLevels = append(groupLevels, map[string]any{
-						"thinkingSuffix":      lvl.suffix,
-						"thinkingDisplayName": lvl.display,
-					})
-				}
-				if defaultIdx < 0 {
-					if highIdx >= 0 {
-						defaultIdx = highIdx
-					} else if len(variantKeys) > 0 {
-						defaultIdx = 0
-					}
-				}
-				defaultSuffix := ""
-				if defaultIdx >= 0 {
-					defaultSuffix = variantSuffixes[defaultIdx]
-					// Place the configured default effort first in agentModelSorts so it is selected by default
-					addedKeys = append(addedKeys, variantKeys[defaultIdx])
-					for i, k := range variantKeys {
-						if i != defaultIdx {
-							addedKeys = append(addedKeys, k)
-						}
-					}
-				}
-				if len(groupLevels) > 0 {
-					groupedMap[baseKey] = map[string]any{
-						"displayName":             displayName,
-						"defaultThinkingSuffix":   defaultSuffix,
-						"supportedThinkingLevels": groupLevels,
-					}
-				}
-			} else {
-				slot := allocSlot()
-				if slot == "" {
-					continue
-				}
-				defSuffix := strings.ToLower(strings.TrimSpace(m.Thinking.DefaultLevel))
-				if defSuffix == "" {
-					defSuffix = "high"
-				}
-				modelsMap[baseKey] = buildCatalogModelEntry(slot, wireID, m, cfg, displayName, defSuffix, defaultThinkingLevelNum(m))
-				addedKeys = append(addedKeys, baseKey)
-			}
-		}
-	}
-
-	if len(addedKeys) == 0 {
-		return
-	}
-
-	// Opt-in: inject Antigravity's tier-gated "Orchestrator" mode selector so
-	// accounts whose catalog lacks it (e.g., free tiers) can use the feature.
-	// The UI only enables the mode (and its settings section) when the catalog
-	// holds an enabled gemini-pro-orchestrator* entry; planner/executor then
-	// default to the BYOM models injected into orchestrator-model-roles.
-	if orch := firstOrchestratorModel(cfg); cfg.Antigravity.UnlockOrchestrator && orch != nil {
-		const placeholderKey = "gemini-pro-orchestrator"
-		if _, exists := modelsMap[placeholderKey]; !exists {
-			if slot := allocSlot(); slot != "" {
-				defSuffix := strings.ToLower(strings.TrimSpace(orch.Thinking.DefaultLevel))
-				if defSuffix == "" {
-					defSuffix = "high"
-				}
-				// The placeholder is another picker row for a model already
-				// injected above; it keeps the plain wire ID so the router
-				// resolves it to the same first provider.
-				entry := buildCatalogModelEntry(slot, orch.ID, *orch, cfg, "Orchestrator", defSuffix, defaultThinkingLevelNum(*orch))
-				entry["recommended"] = false
-				modelsMap[placeholderKey] = entry
-				addedKeys = append(addedKeys, placeholderKey)
-			}
-		}
-	}
-
-	// Add injected model IDs to Recommended agentModelSorts so they appear in the dropdown
-	appendToAgentModelSorts(doc, addedKeys)
+type catalogEmitResult struct {
+	addedKeys    []string
+	emittedPlans []catalogModelPlan
+	index        *router.ModelIndex
 }
 
-func injectOrdinaryBYOMCatalog(doc map[string]any, cfg config.Config) map[string]bool {
-	modelsMap, ok := doc["models"].(map[string]any)
-	if !ok || modelsMap == nil {
-		modelsMap = map[string]any{}
-		doc["models"] = modelsMap
-	}
-
-	groupedMap, hasGrouped := doc["groupedModels"].(map[string]any)
-	useGrouped := hasGrouped && len(groupedMap) > 0
-	allModelsIndex := router.NewModelIndex(allModelsConfig(cfg))
-	ownedModelKeys, unownedModelKeys := partitionBYOMCatalogEntries(modelsMap, allModelsIndex)
-	ownedGroupKeys := ownedBYOMGroupKeys(groupedMap, ownedModelKeys, unownedModelKeys)
-	ownedKeys := unionCatalogKeys(ownedModelKeys, ownedGroupKeys)
-	clearPlannedBYOMEntries(modelsMap, groupedMap, ownedModelKeys, ownedGroupKeys)
-	removeFromAgentModelSorts(doc, ownedKeys)
-	occupiedKeys := remainingCatalogKeys(modelsMap, groupedMap)
+func populateBYOMCatalog(
+	cfg config.Config,
+	useGrouped bool,
+	occupiedKeys map[string]bool,
+	allocSlot func() string,
+	modelsMap map[string]any,
+	groupedMap map[string]any,
+) catalogEmitResult {
 	plans := planBYOMCatalogModels(cfg, useGrouped, occupiedKeys)
 	index := router.NewModelIndex(cfg)
 
-	allocSlot := newCatalogSlotAllocator(modelsMap, true)
-
-	var addedKeys []string
+	res := catalogEmitResult{index: index}
 	for _, planned := range plans {
 		p, m := planned.provider, planned.model
 		baseKey, wireID, levels := planned.baseKey, planned.wireID, planned.levels
@@ -813,19 +671,18 @@ func injectOrdinaryBYOMCatalog(doc map[string]any, cfg config.Config) map[string
 			defaultIdx := -1
 			highIdx := -1
 			for _, lvl := range levels {
-				variantKey := baseKey + "-" + lvl.suffix
-				if _, safe := catalogModelURL(index, cfg, p.ID, wireID, m, lvl.suffix); !safe {
+				modelURL, safe := catalogModelURL(index, cfg, p.ID, wireID, m, lvl.suffix)
+				if !safe {
 					continue
 				}
 				slot := allocSlot()
 				if slot == "" {
 					break
 				}
-				entry, safe := buildBYOMCatalogModelEntry(slot, p.ID, wireID, m, cfg, fmt.Sprintf("%s (%s)", displayName, lvl.display), lvl.suffix, lvl.levelNum, index)
-				if !safe {
-					continue
+				variantKey := baseKey + "-" + lvl.suffix
+				if modelsMap != nil {
+					modelsMap[variantKey] = buildCatalogModelEntry(slot, modelURL, m, cfg, fmt.Sprintf("%s (%s)", displayName, lvl.display), lvl.levelNum)
 				}
-				modelsMap[variantKey] = entry
 				idx := len(variantKeys)
 				variantKeys = append(variantKeys, variantKey)
 				variantSuffixes = append(variantSuffixes, lvl.suffix)
@@ -851,49 +708,98 @@ func injectOrdinaryBYOMCatalog(doc map[string]any, cfg config.Config) map[string
 			if defaultIdx >= 0 {
 				defaultSuffix = variantSuffixes[defaultIdx]
 				// Place the configured default effort first in agentModelSorts so it is selected by default
-				addedKeys = append(addedKeys, variantKeys[defaultIdx])
+				res.addedKeys = append(res.addedKeys, variantKeys[defaultIdx])
 				for i, k := range variantKeys {
 					if i != defaultIdx {
-						addedKeys = append(addedKeys, k)
+						res.addedKeys = append(res.addedKeys, k)
 					}
 				}
 			}
 			if len(groupLevels) > 0 {
-				groupedMap[baseKey] = map[string]any{
-					"displayName":             displayName,
-					"defaultThinkingSuffix":   defaultSuffix,
-					"supportedThinkingLevels": groupLevels,
+				if groupedMap != nil {
+					groupedMap[baseKey] = map[string]any{
+						"displayName":             displayName,
+						"defaultThinkingSuffix":   defaultSuffix,
+						"supportedThinkingLevels": groupLevels,
+					}
 				}
+				res.emittedPlans = append(res.emittedPlans, planned)
 			}
 		} else {
-			defSuffix := strings.ToLower(strings.TrimSpace(m.Thinking.DefaultLevel))
-			if defSuffix == "" {
-				defSuffix = "high"
-			}
-			if _, safe := catalogModelURL(index, cfg, p.ID, wireID, m, defSuffix); !safe {
+			defSuffix := resolveFlatThinkingSuffix(m, levels)
+			modelURL, safe := catalogModelURL(index, cfg, p.ID, wireID, m, defSuffix)
+			if !safe {
 				continue
 			}
 			slot := allocSlot()
 			if slot == "" {
 				continue
 			}
-			entry, safe := buildBYOMCatalogModelEntry(slot, p.ID, wireID, m, cfg, displayName, defSuffix, byomDefaultThinkingLevelNum(m), index)
-			if !safe {
-				continue
+			if modelsMap != nil {
+				modelsMap[baseKey] = buildCatalogModelEntry(slot, modelURL, m, cfg, displayName, thinkingLevelNumForSuffix(defSuffix))
 			}
-			modelsMap[baseKey] = entry
-			addedKeys = append(addedKeys, baseKey)
+			res.addedKeys = append(res.addedKeys, baseKey)
+			res.emittedPlans = append(res.emittedPlans, planned)
+		}
+	}
+	return res
+}
+
+func injectOrdinaryBYOMCatalog(doc map[string]any, cfg config.Config) catalogSnapshot {
+	modelsMap, ok := doc["models"].(map[string]any)
+	if !ok || modelsMap == nil {
+		modelsMap = map[string]any{}
+		doc["models"] = modelsMap
+	}
+
+	groupedMap, hasGrouped := doc["groupedModels"].(map[string]any)
+	useGrouped := hasGrouped && len(groupedMap) > 0
+	allModelsIndex := router.NewModelIndex(allModelsConfig(cfg))
+	ownedModelKeys, unownedModelKeys := partitionBYOMCatalogEntries(modelsMap, allModelsIndex)
+	ownedGroupKeys := ownedBYOMGroupKeys(groupedMap, ownedModelKeys, unownedModelKeys)
+	ownedKeys := unionCatalogKeys(ownedModelKeys, ownedGroupKeys)
+	clearPlannedBYOMEntries(modelsMap, groupedMap, ownedModelKeys, ownedGroupKeys)
+	removeFromAgentModelSorts(doc, ownedKeys)
+	occupiedKeys := remainingCatalogKeys(modelsMap, groupedMap)
+	usedSlots := collectUsedCatalogSlots(modelsMap)
+
+	allocSlot := newCatalogSlotAllocatorFromUsed(usedSlots)
+	res := populateBYOMCatalog(cfg, useGrouped, occupiedKeys, allocSlot, modelsMap, groupedMap)
+
+	// Opt-in: inject Antigravity's tier-gated "Orchestrator" mode selector so
+	// accounts whose catalog lacks it (e.g., free tiers) can use the feature.
+	// The UI only enables the mode (and its settings section) when the catalog
+	// holds an enabled gemini-pro-orchestrator* entry; planner/executor then
+	// default to the BYOM models injected into orchestrator-model-roles.
+	if len(res.addedKeys) > 0 && cfg.Antigravity.UnlockOrchestrator {
+		const placeholderKey = "gemini-pro-orchestrator"
+		if _, exists := modelsMap[placeholderKey]; !exists {
+			if orch, ok := firstEmittedOrchestratorPlan(res.emittedPlans); ok {
+				defSuffix := resolveFlatThinkingSuffix(orch.model, orch.levels)
+				if modelURL, safe := catalogModelURL(res.index, cfg, orch.provider.ID, orch.wireID, orch.model, defSuffix); safe {
+					if slot := allocSlot(); slot != "" {
+						entry := buildCatalogModelEntry(slot, modelURL, orch.model, cfg, "Orchestrator", thinkingLevelNumForSuffix(defSuffix))
+						entry["recommended"] = false
+						modelsMap[placeholderKey] = entry
+						res.addedKeys = append(res.addedKeys, placeholderKey)
+					}
+				}
+			}
 		}
 	}
 
-	if len(addedKeys) > 0 {
+	if len(res.addedKeys) > 0 {
 		// Add injected model IDs to Recommended agentModelSorts so they appear in the dropdown
-		appendToAgentModelSorts(doc, addedKeys)
+		appendToAgentModelSorts(doc, res.addedKeys)
 	}
-	return occupiedKeys
+	return catalogSnapshot{
+		occupiedKeys: occupiedKeys,
+		usedSlots:    usedSlots,
+		useGrouped:   useGrouped,
+	}
 }
 
-func newCatalogSlotAllocator(modelsMap map[string]any, expanded bool) func() string {
+func collectUsedCatalogSlots(modelsMap map[string]any) map[string]bool {
 	usedSlots := map[string]bool{}
 	for _, raw := range modelsMap {
 		if entry, ok := raw.(map[string]any); ok {
@@ -902,18 +808,21 @@ func newCatalogSlotAllocator(modelsMap map[string]any, expanded bool) func() str
 			}
 		}
 	}
-	last := byomCatalogSlotLegacyEnd
-	capacity := byomCatalogSlotLegacyEnd - byomCatalogSlotStart + 1
-	ranges := fmt.Sprintf("MODEL_PLACEHOLDER_M%d..M%d", byomCatalogSlotStart, byomCatalogSlotLegacyEnd)
-	if expanded {
-		last, capacity = byomCatalogSlotHighEnd, maxBYOMCatalogSlots
-		ranges = fmt.Sprintf("MODEL_PLACEHOLDER_M%d..M%d and MODEL_PLACEHOLDER_M%d..M%d", byomCatalogSlotStart, byomCatalogSlotLowEnd, byomCatalogSlotHighStart, byomCatalogSlotHighEnd)
+	return usedSlots
+}
+
+func newCatalogSlotAllocatorFromUsed(used map[string]bool) func() string {
+	usedSlots := cloneCatalogKeys(used)
+	if usedSlots == nil {
+		usedSlots = map[string]bool{}
 	}
+	last, capacity := byomCatalogSlotHighEnd, maxBYOMCatalogSlots
+	ranges := fmt.Sprintf("MODEL_PLACEHOLDER_M%d..M%d and MODEL_PLACEHOLDER_M%d..M%d", byomCatalogSlotStart, byomCatalogSlotLowEnd, byomCatalogSlotHighStart, byomCatalogSlotHighEnd)
 	nextSlot := byomCatalogSlotStart
 	warned := false
 	return func() string {
 		for nextSlot <= last {
-			if expanded && nextSlot == byomCatalogSlotLowEnd+1 {
+			if nextSlot == byomCatalogSlotLowEnd+1 {
 				nextSlot = byomCatalogSlotHighStart
 			}
 			slot := fmt.Sprintf("MODEL_PLACEHOLDER_M%d", nextSlot)
@@ -935,18 +844,11 @@ func newCatalogSlotAllocator(modelsMap map[string]any, expanded bool) func() str
 // Unique IDs keep the plain ID (existing picker/settings compatibility); a
 // duplicate across enabled providers is disambiguated as "provider/model",
 // which the router resolves to that exact provider.
-func catalogWireID(m config.ModelConfig, providerID string, seen map[string]bool, expanded bool) string {
+func catalogWireID(m config.ModelConfig, providerID string, seen map[string]bool) string {
 	wireID := m.ID
 	if seen[strings.ToLower(m.ID)] {
 		wireID = providerID + "/" + m.ID
-		if expanded {
-			log.Printf("[cloudcode] warning: duplicate BYOM model ID %q (provider %q); trying provider-qualified and alias candidates", m.ID, providerID)
-		} else {
-			for seen[strings.ToLower(wireID)] {
-				wireID += "-"
-			}
-			log.Printf("[cloudcode] warning: duplicate BYOM model ID %q (provider %q) collides with an earlier enabled model; routing it as %q — set a unique model alias to keep the plain ID", m.ID, providerID, wireID)
-		}
+		log.Printf("[cloudcode] warning: duplicate BYOM model ID %q (provider %q); trying provider-qualified and alias candidates", m.ID, providerID)
 	}
 	seen[strings.ToLower(wireID)] = true
 	return wireID
@@ -1109,22 +1011,15 @@ func configuredModelCount(cfg config.Config) int {
 	return count
 }
 
-// firstOrchestratorModel returns the first enabled BYOM model allowed in the
-// orchestrator role, used to back the injected Orchestrator mode selector.
-func firstOrchestratorModel(cfg config.Config) *config.ModelConfig {
-	for i := range cfg.Providers {
-		p := &cfg.Providers[i]
-		if !p.Enabled {
-			continue
-		}
-		for j := range p.Models {
-			m := &p.Models[j]
-			if m.Enabled && m.AllowsRole("orchestrator") {
-				return m
-			}
+// firstEmittedOrchestratorPlan returns the first emitted BYOM plan allowed in
+// the orchestrator role, used to back the injected Orchestrator mode selector.
+func firstEmittedOrchestratorPlan(plans []catalogModelPlan) (catalogModelPlan, bool) {
+	for _, p := range plans {
+		if p.model.AllowsRole("orchestrator") {
+			return p, true
 		}
 	}
-	return nil
+	return catalogModelPlan{}, false
 }
 
 func byomModelAlias(m config.ModelConfig) string {
@@ -1135,33 +1030,18 @@ func byomModelAlias(m config.ModelConfig) string {
 }
 
 func enabledBYOMKeysForRole(cfg config.Config, role string) []string {
-	return enabledBYOMKeysForRoleWithOccupied(cfg, role, nil)
+	return enabledBYOMKeysForRoleWithSnapshot(cfg, role, catalogSnapshot{})
 }
 
-func enabledBYOMKeysForRoleWithOccupied(cfg config.Config, role string, occupiedKeys map[string]bool) []string {
-	if cfg.Antigravity.UnlockOrchestrator {
-		var keys []string
-		seen := map[string]bool{}
-		for _, p := range cfg.Providers {
-			if !p.Enabled {
-				continue
-			}
-			for _, m := range p.Models {
-				if !m.Enabled || !m.AllowsRole(role) {
-					continue
-				}
-				k := "byom/" + byomModelAlias(m)
-				if !seen[k] {
-					seen[k] = true
-					keys = append(keys, k)
-				}
-			}
-		}
-		return keys
-	}
+func enabledBYOMKeysForRoleWithSnapshot(cfg config.Config, role string, snap catalogSnapshot) []string {
+	allocSlot := newCatalogSlotAllocatorFromUsed(snap.usedSlots)
+	res := populateBYOMCatalog(cfg, snap.useGrouped, snap.occupiedKeys, allocSlot, nil, nil)
+	return roleKeysFromPlans(res.emittedPlans, role)
+}
 
+func roleKeysFromPlans(plans []catalogModelPlan, role string) []string {
 	var keys []string
-	for _, planned := range planBYOMCatalogModels(cfg, false, occupiedKeys) {
+	for _, planned := range plans {
 		if planned.model.AllowsRole(role) {
 			keys = append(keys, planned.baseKey)
 		}
@@ -1174,29 +1054,29 @@ func enabledBYOMKeysForRoleWithOccupied(cfg config.Config, role string, occupied
 // so they pass Antigravity UI's Orchestrator (Planner) & Executor allowlists
 // alongside native models without patching app binaries.
 func InjectOrchestratorRolesIntoExperiments(doc map[string]any, cfg config.Config) {
-	injectOrchestratorRolesIntoExperiments(doc, cfg, nil)
+	injectOrchestratorRolesIntoExperiments(doc, cfg, catalogSnapshot{})
 }
 
-func injectOrchestratorRolesIntoExperiments(doc map[string]any, cfg config.Config, occupiedKeys map[string]bool) {
+func injectOrchestratorRolesIntoExperiments(doc map[string]any, cfg config.Config, snap catalogSnapshot) {
 	flags, _ := doc["flags"].([]any)
-	doc["flags"] = injectOrchestratorRolesFlagListWithOccupied(flags, cfg, occupiedKeys)
+	doc["flags"] = injectOrchestratorRolesFlagListWithSnapshot(flags, cfg, snap)
 }
 
 // InjectOrchestratorRolesIntoAICodeConfig updates `experimentConfig.experimentFlags`
 // on AICode `/v1alpha:fetchConfig` responses (used when CCPA accounts route Mendel
 // flag polling through AICode instead of `/v1internal:listExperiments`).
 func InjectOrchestratorRolesIntoAICodeConfig(doc map[string]any, cfg config.Config) {
-	injectOrchestratorRolesIntoAICodeConfig(doc, cfg, nil)
+	injectOrchestratorRolesIntoAICodeConfig(doc, cfg, catalogSnapshot{})
 }
 
-func injectOrchestratorRolesIntoAICodeConfig(doc map[string]any, cfg config.Config, occupiedKeys map[string]bool) {
+func injectOrchestratorRolesIntoAICodeConfig(doc map[string]any, cfg config.Config, snap catalogSnapshot) {
 	expCfg, ok := doc["experimentConfig"].(map[string]any)
 	if !ok || expCfg == nil {
 		expCfg = map[string]any{}
 		doc["experimentConfig"] = expCfg
 	}
 	flags, _ := expCfg["experimentFlags"].([]any)
-	expCfg["experimentFlags"] = injectOrchestratorRolesFlagListWithOccupied(flags, cfg, occupiedKeys)
+	expCfg["experimentFlags"] = injectOrchestratorRolesFlagListWithSnapshot(flags, cfg, snap)
 }
 
 func appendUniqueStrings(dst []string, add []string) []string {
@@ -1214,12 +1094,14 @@ func appendUniqueStrings(dst []string, add []string) []string {
 }
 
 func injectOrchestratorRolesFlagList(flags []any, cfg config.Config) []any {
-	return injectOrchestratorRolesFlagListWithOccupied(flags, cfg, nil)
+	return injectOrchestratorRolesFlagListWithSnapshot(flags, cfg, catalogSnapshot{})
 }
 
-func injectOrchestratorRolesFlagListWithOccupied(flags []any, cfg config.Config, occupiedKeys map[string]bool) []any {
-	orchKeys := enabledBYOMKeysForRoleWithOccupied(cfg, "orchestrator", occupiedKeys)
-	execKeys := enabledBYOMKeysForRoleWithOccupied(cfg, "executor", occupiedKeys)
+func injectOrchestratorRolesFlagListWithSnapshot(flags []any, cfg config.Config, snap catalogSnapshot) []any {
+	allocSlot := newCatalogSlotAllocatorFromUsed(snap.usedSlots)
+	emitted := populateBYOMCatalog(cfg, snap.useGrouped, snap.occupiedKeys, allocSlot, nil, nil)
+	orchKeys := roleKeysFromPlans(emitted.emittedPlans, "orchestrator")
+	execKeys := roleKeysFromPlans(emitted.emittedPlans, "executor")
 	var extraOrch []string
 	for _, id := range cfg.Antigravity.ExtraOrchestrators {
 		if trimmed := strings.TrimSpace(id); trimmed != "" {
@@ -1291,10 +1173,6 @@ type thinkingLevelSpec struct {
 }
 
 func pickDisplayThinkingLevels(m config.ModelConfig) []thinkingLevelSpec {
-	return pickDisplayThinkingLevelsWithExtended(m, true)
-}
-
-func pickDisplayThinkingLevelsWithExtended(m config.ModelConfig, includeExtended bool) []thinkingLevelSpec {
 	if !m.Reasoning || strings.EqualFold(m.Thinking.Mode, "off") {
 		return nil
 	}
@@ -1303,12 +1181,8 @@ func pickDisplayThinkingLevelsWithExtended(m config.ModelConfig, includeExtended
 		{suffix: "medium", display: "Medium", levelNum: 2},
 		{suffix: "high", display: "High", levelNum: 3},
 		{suffix: "xhigh", display: "Extra", levelNum: 4},
-	}
-	if includeExtended {
-		want = append(want,
-			thinkingLevelSpec{suffix: "max", display: "Max", levelNum: 4},
-			thinkingLevelSpec{suffix: "ultra", display: "Ultra", levelNum: 4},
-		)
+		{suffix: "max", display: "Max", levelNum: 4},
+		{suffix: "ultra", display: "Ultra", levelNum: 4},
 	}
 	if len(m.Thinking.Efforts) == 0 {
 		return []thinkingLevelSpec{
@@ -1332,13 +1206,51 @@ func pickDisplayThinkingLevelsWithExtended(m config.ModelConfig, includeExtended
 	return out
 }
 
-func defaultThinkingLevelNum(m config.ModelConfig) int {
-	switch strings.ToLower(m.Thinking.DefaultLevel) {
+func isValidCatalogEffortSuffix(suffix string) bool {
+	switch suffix {
+	case "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
+		return true
+	default:
+		return false
+	}
+}
+
+func resolveFlatThinkingSuffix(m config.ModelConfig, levels []thinkingLevelSpec) string {
+	if !m.Reasoning {
+		return ""
+	}
+	defSuffix := strings.ToLower(strings.TrimSpace(m.Thinking.DefaultLevel))
+	if isValidCatalogEffortSuffix(defSuffix) {
+		return defSuffix
+	}
+	if len(m.Thinking.Efforts) == 1 {
+		if single := strings.ToLower(strings.TrimSpace(m.Thinking.Efforts[0])); isValidCatalogEffortSuffix(single) {
+			return single
+		}
+	}
+	if len(levels) == 1 {
+		return levels[0].suffix
+	}
+	for _, lvl := range levels {
+		if lvl.suffix == "high" {
+			return "high"
+		}
+	}
+	if len(levels) > 0 {
+		return levels[0].suffix
+	}
+	return "high"
+}
+
+func thinkingLevelNumForSuffix(suffix string) int {
+	switch strings.ToLower(strings.TrimSpace(suffix)) {
+	case "off":
+		return 0
 	case "minimal", "low":
 		return 1
 	case "medium":
 		return 2
-	case "xhigh", "max":
+	case "xhigh", "max", "ultra":
 		return 4
 	default:
 		return 3
@@ -1346,13 +1258,10 @@ func defaultThinkingLevelNum(m config.ModelConfig) int {
 }
 
 func byomDefaultThinkingLevelNum(m config.ModelConfig) int {
-	if strings.EqualFold(strings.TrimSpace(m.Thinking.DefaultLevel), "ultra") {
-		return 4
-	}
-	return defaultThinkingLevelNum(m)
+	return thinkingLevelNumForSuffix(resolveFlatThinkingSuffix(m, pickDisplayThinkingLevels(m)))
 }
 
-func buildCatalogModelEntry(slot string, wireID string, m config.ModelConfig, cfg config.Config, displayName string, effortSuffix string, thinkingLevel int) map[string]any {
+func buildCatalogModelEntry(slot string, modelURL string, m config.ModelConfig, cfg config.Config, displayName string, thinkingLevel int) map[string]any {
 	supportsImg := m.SupportsMedia("image") || cfg.Routing.MultimodalAutoRoute
 	supportsVid := m.SupportsMedia("video") || cfg.Routing.MultimodalAutoRoute
 
@@ -1382,11 +1291,6 @@ func buildCatalogModelEntry(slot string, wireID string, m config.ModelConfig, cf
 	// catalog maxTokens by that reserve to avoid premature compaction.
 	catalogMaxTok := maxTok + max(maxOut, hostOutputReserve)
 
-	modelURL := "gemini-api://" + wireID
-	if m.Reasoning && effortSuffix != "" {
-		modelURL += "@" + effortSuffix
-	}
-
 	entry := map[string]any{
 		"model":                      slot,
 		"displayName":                displayName,
@@ -1411,16 +1315,6 @@ func buildCatalogModelEntry(slot string, wireID string, m config.ModelConfig, cf
 		entry["thinkingLevel"] = thinkingLevel
 	}
 	return entry
-}
-
-func buildBYOMCatalogModelEntry(slot, providerID, wireID string, m config.ModelConfig, cfg config.Config, displayName, effortSuffix string, thinkingLevel int, index *router.ModelIndex) (map[string]any, bool) {
-	modelURL, safe := catalogModelURL(index, cfg, providerID, wireID, m, effortSuffix)
-	if !safe {
-		return nil, false
-	}
-	entry := buildCatalogModelEntry(slot, wireID, m, cfg, displayName, effortSuffix, thinkingLevel)
-	entry["modelUrl"] = modelURL
-	return entry, true
 }
 
 func clearPlannedBYOMEntries(modelsMap, groupedMap map[string]any, ownedModelKeys, ownedGroupKeys map[string]bool) {
