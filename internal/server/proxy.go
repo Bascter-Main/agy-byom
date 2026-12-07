@@ -52,15 +52,16 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cfg := s.store.Get()
+	index := router.NewModelIndex(cfg)
 	// Support explicit variant effort encoded as "<model>@<effort>" (e.g.
 	// "qwen4-max@high"). A literal configured model ID containing '@' wins
 	// over suffix stripping so IDs like "foo@bar" stay routable.
-	requestedModel, explicitEffort := splitModelEffortSuffix(cfg, requestedModel)
-	if shouldPassthroughGemini(r, cfg, requestedModel) {
+	requestedModel, explicitEffort := splitModelEffortSuffixWithIndex(index, requestedModel)
+	if shouldPassthroughGeminiWithIndex(r, index, requestedModel) {
 		s.handleGeminiUpstreamPassthrough(w, r, rawBody)
 		return
 	}
-	if shouldRejectUnmappedNativeGemini(r, cfg, requestedModel) {
+	if shouldRejectUnmappedNativeGeminiWithIndex(r, index, requestedModel) {
 		writeGeminiError(w, http.StatusNotFound, fmt.Sprintf("unmapped Gemini model %q cannot be routed with the local BYOM credential; choose a configured BYOM model or provide a real Google credential", requestedModel))
 		return
 	}
@@ -92,15 +93,15 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 
 	sig := protocol.ExtractRequestSignals(&gReq)
 	subagentMode := router.NormalizeSubagentMode(sig.SubagentMode)
-	plan, err := router.Resolve(cfg, requestedModel, sig, s.guard)
+	plan, err := router.ResolveWithIndex(cfg, index, requestedModel, sig, s.guard)
 	if err != nil {
 		writeGeminiError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
 	// Apply explicit @effort from model picker unless background-guard already
-	// lowered it; carry it onto reasoning fallbacks too so a failover keeps
-	// the effort the user picked in the catalog.
-	if explicitEffort != "" && plan.Primary.Reason != "background-guard" {
+	// lowered it or an explicit subagent route owns the request; carry it onto
+	// reasoning fallbacks too so a failover keeps the effort picked in the catalog.
+	if explicitEffort != "" && plan.Primary.Reason != "background-guard" && !strings.HasPrefix(plan.Primary.Reason, "subagent:") {
 		if plan.Primary.EffortOverride == "" {
 			plan.Primary.EffortOverride = explicitEffort
 		}
@@ -862,9 +863,9 @@ func (s *Server) executeResponsesOnce(
 	actualEffort *string,
 ) (int, int64, protocol.UsageSnapshot, error) {
 	officialOpenAI := isSIWC || isOfficialOpenAIBase(target.Provider.BaseURL)
-	subagentMode := router.NormalizeSubagentMode(target.SubagentMode)
-	if subagentMode == "" && gReq != nil {
-		subagentMode = router.NormalizeSubagentMode(protocol.ExtractRequestSignals(gReq).SubagentMode)
+	subagentMode := ""
+	if cfg.Routing.SubagentRoutingActive() {
+		subagentMode = router.NormalizeSubagentMode(target.SubagentMode)
 	}
 	promptCacheKey := derivePromptCacheKey(target.Provider.ID, target.Model.ID, subagentMode)
 
@@ -1191,8 +1192,12 @@ func sanitizeTelemetryError(statusCode int, safeErr string) string {
 }
 
 func shouldRejectUnmappedNativeGemini(r *http.Request, cfg config.Config, requestedModel string) bool {
+	return shouldRejectUnmappedNativeGeminiWithIndex(r, router.NewModelIndex(cfg), requestedModel)
+}
+
+func shouldRejectUnmappedNativeGeminiWithIndex(r *http.Request, index *router.ModelIndex, requestedModel string) bool {
 	model := strings.ToLower(strings.TrimSpace(requestedModel))
-	if !strings.HasPrefix(model, "gemini-") || router.IsExplicitlyConfiguredModel(cfg, requestedModel) {
+	if !strings.HasPrefix(model, "gemini-") || index.IsExplicitlyConfigured(requestedModel) {
 		return false
 	}
 	if strings.TrimSpace(r.Header.Get("x-goog-api-key")) == "agy-byom-local" ||
@@ -1205,7 +1210,11 @@ func shouldRejectUnmappedNativeGemini(r *http.Request, cfg config.Config, reques
 }
 
 func shouldPassthroughGemini(r *http.Request, cfg config.Config, requestedModel string) bool {
-	if router.IsExplicitlyConfiguredModel(cfg, requestedModel) {
+	return shouldPassthroughGeminiWithIndex(r, router.NewModelIndex(cfg), requestedModel)
+}
+
+func shouldPassthroughGeminiWithIndex(r *http.Request, index *router.ModelIndex, requestedModel string) bool {
+	if index.IsExplicitlyConfigured(requestedModel) {
 		return false
 	}
 	if key := strings.TrimSpace(r.Header.Get("x-goog-api-key")); key != "" && key != "agy-byom-local" {

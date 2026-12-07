@@ -323,3 +323,71 @@ func TestCacheUnknownSurvivesAggregation(t *testing.T) {
 		t.Fatalf("provider = %+v", sum.ByProvider)
 	}
 }
+
+func TestBackgroundGuardDoesNotPolluteBySubagent(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(dir)
+	t1 := time.Now().UTC().Add(-time.Minute)
+	t2 := time.Now().UTC()
+
+	s.Record(RequestEvent{
+		ID:           "req_real",
+		Timestamp:    t1,
+		ProviderID:   "qwen",
+		ModelID:      "qwen4-max",
+		ModelRef:     "qwen/qwen4-max",
+		RouteReason:  "subagent:research",
+		SubagentMode: "research",
+		Effort:       "max",
+		StatusCode:   200,
+		LatencyMs:    300,
+	})
+	s.Record(RequestEvent{
+		ID:           "req_bg",
+		Timestamp:    t2,
+		ProviderID:   "minimax",
+		ModelID:      "MiniMax-M3.1-Flash",
+		ModelRef:     "minimax/MiniMax-M3.1-Flash",
+		RouteReason:  "background-guard",
+		SubagentMode: "research",
+		Effort:       "minimal",
+		StatusCode:   200,
+		LatencyMs:    50,
+	})
+
+	sum := s.Summary(10)
+	if len(sum.RecentRequests) != 2 || sum.RecentRequests[0].RouteReason != "background-guard" || sum.RecentRequests[0].SubagentMode != "research" {
+		t.Fatalf("RecentRequests lost background-guard activity metadata: %+v", sum.RecentRequests)
+	}
+	if len(sum.BySubagent) != 1 {
+		t.Fatalf("expected 1 BySubagent entry, got %+v", sum.BySubagent)
+	}
+	got := sum.BySubagent[0]
+	if got.Mode != "research" || got.Requests != 1 || got.LastModelRef != "qwen/qwen4-max" || got.LastEffort != "max" {
+		t.Fatalf("background-guard polluted BySubagent: %+v", got)
+	}
+
+	// Verify legacy backfill from recent events also skips background-guard.
+	s.Flush()
+	path := filepath.Join(dir, "metrics.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read metrics.json: %v", err)
+	}
+	var st map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatalf("decode metrics.json: %v", err)
+	}
+	delete(st, "bySubagent")
+	rewritten, err := json.Marshal(st)
+	if err != nil {
+		t.Fatalf("marshal metrics.json: %v", err)
+	}
+	if err := os.WriteFile(path, rewritten, 0o600); err != nil {
+		t.Fatalf("write metrics.json: %v", err)
+	}
+	reloaded := NewStore(dir).Summary(10)
+	if len(reloaded.BySubagent) != 1 || reloaded.BySubagent[0].Requests != 1 || reloaded.BySubagent[0].LastModelRef != "qwen/qwen4-max" {
+		t.Fatalf("legacy backfill polluted BySubagent with background-guard: %+v", reloaded.BySubagent)
+	}
+}

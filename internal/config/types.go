@@ -181,7 +181,7 @@ type AntigravityConfig struct {
 // IsSubagentEffortSupported reports whether a normalized subagent effort can be applied.
 func IsSubagentEffortSupported(effort string) bool {
 	switch effort {
-	case "", "off", "minimal", "low", "medium", "high", "xhigh", "max":
+	case "", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
 		return true
 	default:
 		return false

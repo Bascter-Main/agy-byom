@@ -66,7 +66,8 @@ func TestSubagentResponsesWireEffortTelemetryAndCacheKey(t *testing.T) {
 	tel := telemetry.NewStore(filepath.Join(dir, "data"))
 	srv := New(store, tel)
 	srv.httpClient = &http.Client{Transport: transport}
-	for _, tc := range []struct{ mode, system, wantEffort string }{{"research", "You are a research subagent.", "max"}, {"browser", "You are a browser subagent.", "medium"}} {
+	// Official api.openai.com Responses clamps "max" -> "xhigh".
+	for _, tc := range []struct{ mode, system, wantEffort string }{{"research", "You are a research subagent.", "xhigh"}, {"browser", "You are a browser subagent.", "medium"}} {
 		t.Run(tc.mode, func(t *testing.T) {
 			body := `{"systemInstruction":{"parts":[{"text":"` + tc.system + `"}]},"contents":[{"role":"user","parts":[{"text":"Inspect this request."}]}]}`
 			req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gpt-test:generateContent", strings.NewReader(body))
@@ -185,5 +186,132 @@ func TestSubagentAnthropicWireEffortTelemetry(t *testing.T) {
 		if len(recent) != 1 || recent[0].SubagentMode != tc.mode || recent[0].Effort != tc.wantEffort {
 			t.Fatalf("%s telemetry=%+v want effort=%q", tc.mode, recent, tc.wantEffort)
 		}
+	}
+}
+
+func TestSubagentDisabledUsesBaseResponsesPromptCacheKey(t *testing.T) {
+	var gotKey string
+	transport := subagentTestRoundTripper(func(r *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		var payload struct {
+			Key string `json:"prompt_cache_key"`
+		}
+		if err := json.Unmarshal(body, &payload); err != nil {
+			return nil, err
+		}
+		gotKey = payload.Key
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Status:     "200 OK",
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"id":"resp_1","status":"completed","output":[{"type":"function_call","call_id":"call_1","name":"ping","arguments":"{}"}],"usage":{"input_tokens":1,"output_tokens":1}}`)),
+			Request:    r,
+		}, nil
+	})
+
+	dir := t.TempDir()
+	store, err := config.NewStore(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disabled := false
+	cfg := store.Get()
+	cfg.Providers = []config.ProviderConfig{{
+		ID: "openai-resp", Name: "OpenAI Responses", Enabled: true, API: "openai-responses", BaseURL: "https://api.openai.com/v1",
+		AuthType: "bearer", APIKey: config.NewSecret("test-key"),
+		Models: []config.ModelConfig{{ID: "gpt-test", Alias: "gpt-test", Enabled: true, Reasoning: true}},
+	}}
+	cfg.Routing.DefaultModel = "openai-resp/gpt-test"
+	cfg.Routing.FallbackEnabled = false
+	cfg.Routing.PromptCacheControl = true
+	cfg.Routing.SubagentRoutingEnabled = &disabled
+	cfg.Routing.SubagentRoutes = map[string]config.SubagentRouteConfig{"research": {Model: "openai-resp/gpt-test", Effort: "high"}}
+	if err := store.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	srv := New(store, telemetry.NewStore(filepath.Join(dir, "data")))
+	srv.httpClient = &http.Client{Transport: transport}
+	body := `{"systemInstruction":{"parts":[{"text":"You are a research subagent."}]},"contents":[{"role":"user","parts":[{"text":"Inspect this request."}]}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gpt-test:generateContent", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-key", "agy-byom-local")
+	resp := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("proxy status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	wantKey := derivePromptCacheKey("openai-resp", "gpt-test", "")
+	if gotKey != wantKey {
+		t.Fatalf("disabled subagent routing partitioned prompt cache key: got %q, want %q", gotKey, wantKey)
+	}
+}
+
+func TestSubagentModelOnlyOverrideDoesNotInheritParentAtEffort(t *testing.T) {
+	var gotMu sync.Mutex
+	var gotModel, gotEffort string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Model     string `json:"model"`
+			Reasoning struct {
+				Effort string `json:"effort"`
+			} `json:"reasoning"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		gotMu.Lock()
+		gotModel = payload.Model
+		gotEffort = payload.Reasoning.Effort
+		gotMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"resp_1","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`)
+	}))
+	defer upstream.Close()
+
+	dir := t.TempDir()
+	store, err := config.NewStore(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	enabled := true
+	cfg := store.Get()
+	cfg.Providers = []config.ProviderConfig{{
+		ID: "p", Name: "Responses", Enabled: true, API: "openai-responses", BaseURL: upstream.URL,
+		AuthType: "bearer", APIKey: config.NewSecret("test-key"),
+		Models: []config.ModelConfig{
+			{ID: "parent-model", Alias: "parent-model", Enabled: true, Reasoning: true, Thinking: config.ThinkingConfig{Mode: "openai", Efforts: []string{"low", "medium", "high"}, DefaultLevel: "medium"}},
+			{ID: "subagent-model", Alias: "subagent-model", Enabled: true, Reasoning: true, Thinking: config.ThinkingConfig{Mode: "openai", Efforts: []string{"low", "medium", "high"}, DefaultLevel: "high"}},
+		},
+	}}
+	cfg.Routing.DefaultModel = "p/parent-model"
+	cfg.Routing.FallbackEnabled = false
+	cfg.Routing.SubagentRoutingEnabled = &enabled
+	cfg.Routing.SubagentRoutes = map[string]config.SubagentRouteConfig{
+		"research": {Model: "p/subagent-model", Effort: ""},
+	}
+	if err := store.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	tel := telemetry.NewStore(filepath.Join(dir, "data"))
+	srv := New(store, tel)
+
+	body := `{"systemInstruction":{"parts":[{"text":"You are a research subagent."}]},"contents":[{"role":"user","parts":[{"text":"Investigate."}]}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1beta/models/parent-model@low:generateContent", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-key", "agy-byom-local")
+	resp := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("proxy status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	gotMu.Lock()
+	model, effort := gotModel, gotEffort
+	gotMu.Unlock()
+	if model != "subagent-model" || effort != "high" {
+		t.Fatalf("model-only subagent override inherited parent @effort: model=%q effort=%q, want subagent-model/high", model, effort)
 	}
 }

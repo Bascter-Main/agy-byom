@@ -9,6 +9,7 @@
    - Enforces a sliding 60-second rate limit (`MaxRequestsPerMinute`) and concurrency cap (`MaxConcurrent`).
 3. **Smart Router (`internal/router/router.go`)**:
    - **Background Guard**: detects non-interactive utility requests (no tools/media, small prompt size, e.g., title generation or `/compact` summaries) and routes them to `BackgroundModel` at `minimal` effort.
+   - **Subagent Mode**: when `subagentRoutingEnabled` is active and a subagent mode is detected (e.g., `research`, `browser`, `self`, `swarm`, `run-workflow`, `find-skills`, `image-generator`, `boost`, `teamwork`), applies any configured per-mode model override (taking precedence over the parent model) and/or effort override.
    - **Direct Lookup**: resolves `provider/model`, `alias`, or `id` (including optional `@effort` suffix).
    - **Tier Routing**: maps explicit tier aliases (`flash`, `flash_lite`, `pro`, `byom-fast`, `byom-pro`) and `gemini-*` prefixes.
    - **Multimodal Reroute**: automatically upgrades text-only targets to `MultimodalModel` when images or video parts are present.

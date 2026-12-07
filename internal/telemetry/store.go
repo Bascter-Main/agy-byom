@@ -247,7 +247,7 @@ func (s *Store) Record(ev RequestEvent) {
 		}
 		addAccountEvent(s.state.ByAccount, ev)
 	}
-	if ev.SubagentMode != "" {
+	if ev.SubagentMode != "" && ev.RouteReason != "background-guard" {
 		if s.state.BySubagent == nil {
 			s.state.BySubagent = make(map[string]*SubagentStats)
 		}
@@ -599,7 +599,7 @@ func addAccountEvent(m map[string]*AccountStats, ev RequestEvent) {
 }
 
 func addSubagentEvent(m map[string]*SubagentStats, ev RequestEvent) {
-	if ev.SubagentMode == "" {
+	if ev.SubagentMode == "" || ev.RouteReason == "background-guard" {
 		return
 	}
 	stats := m[ev.SubagentMode]

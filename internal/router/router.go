@@ -65,9 +65,17 @@ func (i *ModelIndex) cleanRequestedModel(raw string) string {
 // Gemini request based on requested model ID, tier map, background guard,
 // multimodal requirements, and live circuit-breaker health.
 func Resolve(cfg config.Config, requestedModel string, sig protocol.RequestSignals, guard *Guard) (Plan, error) {
-	// Build catalog index before normalizing the request so an exact configured
-	// provider/model ref always wins over a colliding ModelPrefix.
-	index := NewModelIndex(cfg)
+	return ResolveWithIndex(cfg, NewModelIndex(cfg), requestedModel, sig, guard)
+}
+
+// ResolveWithIndex resolves a request using a caller-supplied ModelIndex so
+// request handlers can reuse a single catalog build across preflight checks and routing.
+func ResolveWithIndex(cfg config.Config, index *ModelIndex, requestedModel string, sig protocol.RequestSignals, guard *Guard) (Plan, error) {
+	if index == nil {
+		// Build catalog index before normalizing the request so an exact configured
+		// provider/model ref always wins over a colliding ModelPrefix.
+		index = NewModelIndex(cfg)
+	}
 	catalog := index.catalog
 	if len(catalog) == 0 {
 		return Plan{}, fmt.Errorf("no enabled providers or models configured")
@@ -191,7 +199,7 @@ func Resolve(cfg config.Config, requestedModel string, sig protocol.RequestSigna
 		return Plan{}, fmt.Errorf("could not resolve target model for %q", requestedModel)
 	}
 
-	if subagentEffort != "" && primary.EffortOverride == "" {
+	if subagentEffort != "" && (primary.EffortOverride == "" || primary.Reason == "orchestrator-placeholder") {
 		primary.EffortOverride = subagentEffort
 	}
 

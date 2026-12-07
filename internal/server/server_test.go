@@ -1112,7 +1112,14 @@ func TestSubagentRoutingTelemetryTracksActualChatWireEffort(t *testing.T) {
 			if len(recent) == 0 || recent[0].SubagentMode != "research" || recent[0].Effort != tc.wantEffort {
 				t.Fatalf("telemetry does not reflect mode/wire effort: %+v", recent)
 			}
+			if tc.backgroundGuard && recent[0].RouteReason != "background-guard" {
+				t.Fatalf("expected background-guard route reason in recent requests, got %+v", recent[0])
+			}
 		})
+	}
+	sum := tel.Summary(10)
+	if len(sum.BySubagent) != 1 || sum.BySubagent[0].Mode != "research" || sum.BySubagent[0].Requests != 2 || sum.BySubagent[0].LastModelRef != "mock/direct-model" || sum.BySubagent[0].LastEffort != "medium" {
+		t.Fatalf("background-guard polluted BySubagent stats: %+v", sum.BySubagent)
 	}
 }
 

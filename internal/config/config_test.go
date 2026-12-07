@@ -514,8 +514,13 @@ func TestValidateConfigRejectsCustomAndSelfSubagentAliases(t *testing.T) {
 	}
 }
 
-func TestValidateConfigRejectsUnsupportedSubagentEffort(t *testing.T) {
-	for _, effort := range []string{"unbounded", "ultra"} {
+func TestValidateConfigSupportsUltraAndRejectsUnsupportedSubagentEffort(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Routing.SubagentRoutes = map[string]SubagentRouteConfig{"research": {Effort: "ultra"}}
+	if err := ValidateConfig(&cfg); err != nil {
+		t.Fatalf("expected subagent effort %q to be supported: %v", "ultra", err)
+	}
+	for _, effort := range []string{"unbounded", "turbo"} {
 		cfg := DefaultConfig()
 		cfg.Routing.SubagentRoutes = map[string]SubagentRouteConfig{"research": {Effort: effort}}
 		if err := ValidateConfig(&cfg); err == nil {
@@ -526,7 +531,7 @@ func TestValidateConfigRejectsUnsupportedSubagentEffort(t *testing.T) {
 
 func TestSubagentUnsupportedEffortLoadsButCannotBeSaved(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
-	data := []byte(`{"routing":{"subagentRoutes":{"research":{"model":"p/m","effort":"ultra"}}}}`)
+	data := []byte(`{"routing":{"subagentRoutes":{"research":{"model":"p/m","effort":"turbo"}}}}`)
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -535,13 +540,13 @@ func TestSubagentUnsupportedEffortLoadsButCannotBeSaved(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := store.Get()
-	if got := cfg.Routing.SubagentRoutes["research"]; got.Effort != "ultra" || got.Model != "p/m" {
+	if got := cfg.Routing.SubagentRoutes["research"]; got.Effort != "turbo" || got.Model != "p/m" {
 		t.Fatalf("stored route disappeared or changed: %+v", got)
 	}
 	if err := store.Save(cfg); err == nil {
 		t.Fatal("unsupported known effort was accepted on save")
 	}
-	cfg.Routing.SubagentRoutes["research"] = SubagentRouteConfig{Model: "p/m", Effort: "max"}
+	cfg.Routing.SubagentRoutes["research"] = SubagentRouteConfig{Model: "p/m", Effort: "ultra"}
 	if err := store.Save(cfg); err != nil {
 		t.Fatalf("corrected config could not be saved: %v", err)
 	}

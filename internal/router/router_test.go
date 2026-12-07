@@ -554,10 +554,35 @@ func TestSubagentEffortSurvivesMissingOrDisabledRouteModel(t *testing.T) {
 func TestSubagentRoutingIgnoresUnsupportedLegacyEffort(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Routing.SubagentRoutes = map[string]config.SubagentRouteConfig{
-		"research": {Model: "p/m", Effort: "ultra"},
+		"research": {Model: "p/m", Effort: "turbo"},
+		"browser":  {Model: "p/m", Effort: "ultra"},
 	}
 	got, ok := ResolveSubagentRoute(cfg, "research")
 	if !ok || got.Model != "p/m" || got.Effort != "" {
 		t.Fatalf("legacy effort should not apply, got %+v (ok=%t)", got, ok)
+	}
+	gotUltra, ok := ResolveSubagentRoute(cfg, "browser")
+	if !ok || gotUltra.Model != "p/m" || gotUltra.Effort != "ultra" {
+		t.Fatalf("ultra effort should be supported, got %+v (ok=%t)", gotUltra, ok)
+	}
+}
+
+func TestSubagentEffortOnlyOverridesOrchestratorPlaceholder(t *testing.T) {
+	cfg := testConfig()
+	cfg.Antigravity.UnlockOrchestrator = true
+	cfg.Routing.SubagentRoutes = map[string]config.SubagentRouteConfig{
+		"research": {Effort: "max"},
+	}
+	guard := NewGuard(cfg.Guardrails)
+
+	plan, err := Resolve(cfg, "gemini-pro-orchestrator", protocol.RequestSignals{SubagentMode: "research"}, guard)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if plan.Primary.Reason != "orchestrator-placeholder" || plan.Primary.Ref != "minimax/MiniMax-M3.1-Flash" {
+		t.Fatalf("unexpected orchestrator placeholder target: %+v", plan.Primary)
+	}
+	if plan.Primary.EffortOverride != "max" {
+		t.Fatalf("effort-only subagent route did not override orchestrator placeholder default: got %q, want %q", plan.Primary.EffortOverride, "max")
 	}
 }
