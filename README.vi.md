@@ -45,6 +45,7 @@ Mục 6 trong [Điều khoản bổ sung của Antigravity](https://antigravity.
 - **Pool nhiều tài khoản ChatGPT Subscription** (Free/Plus/Pro qua Codex OAuth hoặc nhập `~/.codex/auth.json`): xoay vòng Fill-First / Round-Robin với sticky window giữ cache nóng, tự động cooldown khi gặp 429, và thanh quota trực tiếp từng tài khoản kèm đếm ngược reset.
 - **Kiro subscription:** đăng nhập qua trình duyệt hoặc dùng lại phiên `kiro-cli` / Kiro IDE, kèm mức dùng credit trực tiếp và thời điểm reset trong Studio.
 - **Orchestrator + Executor + `/swarm`:** pha trộn tự do BYOM với model gốc; `ReplayCache` phía server có giới hạn thay cho `thoughtSignature` của Gemini, tránh lỗi HTTP 400 `INVALID_THOUGHT_SIGNATURE` khi đổi model.
+- **Định tuyến subagent tùy chọn & mức thinking mở rộng:** gán model/effort riêng cho 9 chế độ subagent (`Research`, `Browser`, `Self`, `Swarm`, `Image generator`, `Run workflow`, `Teamwork`, `Boost`, `Find skills`) kèm thống kê `BySubagent` trong Studio, hỗ trợ effort `max`/`ultra` có tự clamp theo từng provider, và mở rộng lên 979 slot placeholder trong catalog.
 - **BYOM Studio 5 tab** (`Models`, `Usage`, `Connect`, `More`, `Advanced`) lấy style từ chính theme token của Antigravity — bật/tắt model tức thì, số liệu theo provider, và cả trên trình duyệt tại `/studio`.
 - **LLM cục bộ + MCP + thông báo cập nhật:** tự phát hiện Ollama / LM Studio / vLLM / llama.cpp, kiểm tra gọi tool thật (`Test tools`), telemetry chỉ đọc (`byom_status`, `byom_stats`, `byom_routes`), và báo bản phát hành mới trong Studio, MCP và CLI.
 
@@ -198,7 +199,7 @@ Về báo lỗi (GitHub, email, hoặc qua AI agent của bạn), xem [docs/BUG_
 Cảm ơn tất cả những người đã đóng góp code, chẩn đoán kỹ thuật và báo lỗi:
 
 - [MinhBienK2](https://github.com/MinhBienK2) — hỗ trợ Orchestrator/Executor tùy chọn ([PR #1](https://github.com/minhdevtry/agy-byom/pull/1))
-- [Talya1412](https://github.com/Talya1412) — tùy chọn cấu hình `antigravity.extraOrchestrators` ([PR #3](https://github.com/minhdevtry/agy-byom/pull/3))
+- [Talya1412](https://github.com/Talya1412) — tùy chọn cấu hình `antigravity.extraOrchestrators` ([PR #3](https://github.com/minhdevtry/agy-byom/pull/3)), mở rộng effort `max`/`ultra` & 979 slot catalog ([PR #13](https://github.com/minhdevtry/agy-byom/pull/13)), và định tuyến riêng theo từng chế độ subagent kèm giao diện Studio ([PR #14](https://github.com/minhdevtry/agy-byom/pull/14))
 - [monkira99](https://github.com/monkira99) — provider Kiro subscription, đăng nhập, credit và `/studio` trên trình duyệt ([PR #6](https://github.com/minhdevtry/agy-byom/pull/6))
 - [HuyVibeCode](https://github.com/HuyVibeCode) — chẩn đoán lỗi kẹt catalog upstream trên CloudCode ([Issue #4](https://github.com/minhdevtry/agy-byom/issues/4))
 - [DoNguyenHoangNhan](https://github.com/DoNguyenHoangNhan) — định tuyến model Gemini gốc, preset Google AI Studio và chẩn đoán model picker ([Issue #5](https://github.com/minhdevtry/agy-byom/issues/5))

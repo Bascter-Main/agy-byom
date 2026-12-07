@@ -6,6 +6,22 @@ All notable changes to **agy-byom** are documented here. Format follows
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-07
+
+### Added
+- **Opt-in per-subagent mode routing & BYOM Studio controls** (PR #14 + follow-up hardening):
+  - Added `routing.subagentRoutingEnabled` and `routing.subagentRoutes` for 9 recognized subagent modes (`research`, `browser`, `self`, `swarm`, `image-generator`, `run-workflow`, `teamwork`, `boost`, `find-skills`), leaving native Google OAuth / CloudCode passthrough untouched.
+  - Added the **Subagent modes** card in BYOM Studio (`More → Routing`) with draft-safe editing, **Auto-assign suggestions**, **Reset overrides**, capability warnings, and live `BySubagent` stats + `Mode:` badges in Activity and MCP (`byom_routes`, `byom_stats`).
+  - Added `ui.html` mtime hot-reloading in the Studio sidecar bridge (`main.mjs`).
+- **Extended `max` / `ultra` thinking efforts & 979-slot catalog support** (PR #13 + follow-up hardening):
+  - Added `"max"` and `"ultra"` thinking effort levels across protocol translators and subagent routing (`config.IsSubagentEffortSupported` and Studio dropdown), with provider-aware clamping for ChatGPT Codex (`codexSupportedEfforts`), official OpenAI Responses (`officialOpenAIResponsesEfforts`), Anthropic adaptive, and Kiro context-headroom protection.
+  - Expanded ordinary BYOM catalog capacity from 32 to 979 placeholder slots (`MODEL_PLACEHOLDER_M334..M399` and `MODEL_PLACEHOLDER_M738..M1650`, filling `M334..M365` first) with shared catalog/role key planning, duplicate-ID disambiguation, and `router.ModelIndex` reuse across request handling.
+
+### Fixed
+- **Unified `UnlockOrchestrator` catalog pipeline:** Merged the legacy `UnlockOrchestrator` branch into the main catalog pipeline so unlocked tiers also receive expanded slots, `max`/`ultra` efforts, and collision-safe key planning while keeping `gemini-pro-orchestrator` injection and BYOM-first role ordering.
+- **Protocol & Kiro sibling parity:** Restored official `api.openai.com` Responses clamping on direct requests, clamped `"ultra"` safely on `anthropic-adaptive` with empty `Efforts`, aligned `"off"` handling across all four dialects, unified Kiro `"minimal"`/`"low"`/`Model.Reasoning: false` behavior through `GeminiToAnthropic` with a 1,024-token output headroom reserve and single-translation 403 retries, and prevented flat reasoning models with unrecognized `DefaultLevel` from disappearing from the picker.
+- **Subagent signal, cache & telemetry hardening:** Tightened `detectSubagentMode` against turn-1 user-text hijacking, main `"you are antigravity"` prompts, and generic `send_message` MCP tools; removed duplicate `ExtractRequestSignals` execution on ordinary OpenAI Responses requests; prevented parent `@effort` from leaking onto model-only subagent overrides; gated `:subagent:<mode>` prompt cache key partitioning on `SubagentRoutingActive()`; excluded `background-guard` hits from `BySubagent` aggregates; and unified 4-dialect wire-effort telemetry.
+
 ## [1.4.4] - 2026-12-07
 
 ### Fixed
