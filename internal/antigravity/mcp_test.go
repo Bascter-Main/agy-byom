@@ -117,6 +117,12 @@ func TestHandleMCPToolStatsStaysLean(t *testing.T) {
 					"requests":        100,
 					"cacheHitRatePct": 72.5,
 				}},
+				"bySubagent": []any{map[string]any{
+					"mode":         "research",
+					"requests":     12,
+					"errors":       0,
+					"avgLatencyMs": 380,
+				}},
 				"hourly":         hourly,
 				"daily":          daily,
 				"recentRequests": recent,
@@ -137,7 +143,7 @@ func TestHandleMCPToolStatsStaysLean(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatalf("unmarshal byom_stats: %v\n%s", err, out)
 	}
-	for _, required := range []string{"totalRequests", "totalErrors", "avgLatencyMs", "overallCacheHitPct", "byModel", "byAccount"} {
+	for _, required := range []string{"totalRequests", "totalErrors", "avgLatencyMs", "overallCacheHitPct", "byModel", "byAccount", "bySubagent"} {
 		if _, ok := got[required]; !ok {
 			t.Fatalf("byom_stats dropped required key %q: %v", required, got)
 		}

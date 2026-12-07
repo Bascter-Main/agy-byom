@@ -1684,7 +1684,7 @@
           <div class="ch">
             <span class="ch-title">Subagent modes <span class="badge b-gray" id="rt-subagent-count">9 modes</span></span>
           </div>
-          <div class="mut" style="margin-bottom:8px;">Choose an optional BYOM model and effort for recognized subagent requests. Empty means no override; Antigravity keeps its own default.</div>
+          <div class="mut" style="margin-bottom:8px;">Choose an optional BYOM model and effort for recognized subagent requests. Empty means no override; Antigravity keeps its own default. Overrides apply only to BYOM-routed requests; native Google OAuth requests pass through untouched.</div>
           <div class="toggle-row">
             <div><div class="toggle-label">Enable subagent routing</div><div class="mut">Turn off to retain selections without applying them.</div></div>
             <label class="switch"><input type="checkbox" id="rt-subagent-enabled" aria-label="Enable subagent routing" checked /><span class="switch-track" aria-hidden="true"></span></label>
@@ -2522,7 +2522,19 @@ async function toggleCatalogModel(pid, mid, checkboxEl) {
     } else {
       const draftProvider = (state.config.providers || []).find((x) => x.id === pid);
       const draftModel = draftProvider && (draftProvider.models || []).find((x) => x.id === mid);
-      if (draftModel && !!draftModel.enabled === prevLocalEnabled) draftModel.enabled = nextEnabled;
+      if (draftModel && !!draftModel.enabled === prevLocalEnabled) {
+        draftModel.enabled = nextEnabled;
+        const pi = (state.config.providers || []).indexOf(draftProvider);
+        const mi = (draftProvider.models || []).indexOf(draftModel);
+        const card = Array.from(document.querySelectorAll('#providers-list .prov-card')).find(
+          (el) => el.dataset.pid === pid || (pi >= 0 && Number(el.dataset.pi) === pi)
+        );
+        const item = card && Array.from(card.querySelectorAll('.model-item')).find(
+          (el) => el.dataset.mkey === key || (mi >= 0 && Number(el.dataset.mi) === mi)
+        );
+        const mCheckbox = item?.querySelector('.m-en');
+        if (mCheckbox) mCheckbox.checked = nextEnabled;
+      }
       state.dirty = true;
       rerenderRoutingFormPreservingDrafts();
       renderHeaderAndAlerts();
@@ -2535,11 +2547,6 @@ async function toggleCatalogModel(pid, mid, checkboxEl) {
       toast('Applied ' + displayName + '. Restart Antigravity if it does not appear.');
     } else {
       toast('Applied ' + displayName + '.');
-    }
-    if (state.saveOpSeq === op) {
-      state.savingConfig = false;
-      state.savingModelKey = '';
-      state.savingModelEnabled = null;
     }
     await loadAll(state.dirty || state.draftSeq !== draftSeqAtStart);
   } catch (err) {
@@ -3680,8 +3687,8 @@ const SUBAGENT_MODES = [
   { id: 'find-skills', label: 'Find skills' },
 ];
 const SUBAGENT_MODE_IDS = new Set(SUBAGENT_MODES.map((mode) => mode.id));
-const SUBAGENT_EFFORTS = ['', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-const SUBAGENT_EFFORT_LABELS = { '': 'Antigravity default', off: 'off', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' };
+const SUBAGENT_EFFORTS = ['', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+const SUBAGENT_EFFORT_LABELS = { '': 'Antigravity default', off: 'off', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max', ultra: 'ultra' };
 
 function canonicalSubagentMode(key) {
   const normalized = String(key || '').trim().toLowerCase().replace(/_/g, '-');
@@ -3761,6 +3768,10 @@ function renderSubagentRoutingForm(rt) {
 
 function updateSubagentGridEnabled() {
   const enabled = $('#rt-subagent-enabled')?.checked !== false;
+  ['#rt-subagent-auto', '#rt-subagent-reset'].forEach((selector) => {
+    const btn = $(selector);
+    if (btn) btn.disabled = !enabled;
+  });
   const grid = $('#rt-subagent-grid');
   if (!grid) return;
   grid.classList.toggle('is-disabled', !enabled);
@@ -3877,6 +3888,7 @@ function renderSubagentDiagnostics() {
 
 function suggestedSubagentRoute(mode, options, stats) {
   const candidates = options.filter((item) => item.enabled);
+  if (!candidates.length) return { model: '', effort: '' };
   const prior = stats.get(mode.id)?.lastModelRef || '';
   const needsImage = mode.id === 'browser' || mode.id === 'image-generator';
   const wantsReasoning = mode.id === 'research' || mode.id === 'boost';
@@ -3900,15 +3912,16 @@ function suggestedSubagentRoute(mode, options, stats) {
     return score;
   };
   const selected = candidates.slice().sort((a, b) => scoreModel(b) - scoreModel(a) || a.label.localeCompare(b.label))[0];
+  if (!selected) return { model: '', effort: '' };
   const desired = mode.id === 'find-skills' || mode.id === 'browser' ? 'minimal' : (wantsReasoning ? 'high' : 'medium');
-  let effort = desired;
-  const reasoning = !!selected?.model.reasoning || !!(selected?.model.thinking?.mode && selected.model.thinking.mode !== 'off');
-  const declared = selected && Array.isArray(selected.model.thinking?.efforts) ? selected.model.thinking.efforts.map((x) => String(x).toLowerCase()) : [];
+  const reasoning = !!selected.model.reasoning || !!(selected.model.thinking?.mode && selected.model.thinking.mode !== 'off');
+  let effort = reasoning ? desired : '';
+  const declared = Array.isArray(selected.model.thinking?.efforts) ? selected.model.thinking.efforts.map((x) => String(x).toLowerCase()) : [];
   if (reasoning && declared.length && !declared.includes(desired)) {
-    const preference = desired === 'high' ? ['high', 'medium', 'low', 'minimal', 'xhigh', 'max', 'off'] : ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'off'];
+    const preference = desired === 'high' ? ['high', 'medium', 'low', 'minimal', 'xhigh', 'max', 'ultra', 'off'] : ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'off'];
     effort = preference.find((candidate) => declared.includes(candidate)) || desired;
   }
-  return { model: selected?.ref || '', effort };
+  return { model: selected.ref, effort };
 }
 
 function autoAssignSubagentRoutes() {
@@ -4115,6 +4128,7 @@ async function saveConfig() {
   if (bad) {
     toast('Cannot save: ' + bad.mode.label + ' has unsupported saved effort “' + bad.effort + '”. Choose a supported effort first.', 'err');
     markDirty(true, false);
+    setTab('more', 'routing');
     bad.select?.focus?.();
     return false;
   }
@@ -4133,12 +4147,10 @@ async function saveConfig() {
     const hasNewerDraft = state.draftSeq !== saveDraftSeq;
     if (hasNewerDraft) {
       state.dirty = true;
-      state.savingConfig = false;
       renderHeaderAndAlerts();
       toast('Earlier changes were saved; newer edits remain in the draft. Save & Apply again to persist them.');
     } else {
       state.config = res.config || state.config;
-      state.savingConfig = false;
       markDirty(false, false);
       const changed = extractSettingsChanged(res);
       if (res.syncError) {
@@ -4154,11 +4166,9 @@ async function saveConfig() {
         toast('Saved configuration.');
       }
     }
-    if (state.saveOpSeq === op) state.savingConfig = false;
     await loadAll(hasNewerDraft);
     return true;
   } catch (err) {
-    state.savingConfig = false;
     toast('Save failed: ' + err.message, 'err');
     return false;
   } finally {
@@ -4166,6 +4176,7 @@ async function saveConfig() {
       state.savingConfig = false;
       if (btn) btn.disabled = false;
       if (pendingBtn) pendingBtn.disabled = false;
+      renderModelCatalog();
     }
   }
 }
@@ -4858,7 +4869,8 @@ function init() {
     try { await navigator.clipboard.writeText($('#agy-snippet').textContent); toast('Copied JSON.'); }
     catch { toast('Clipboard unavailable.', 'err'); }
   };
-  $('#rt-subagent-enabled').addEventListener('change', () => {
+  $('#rt-subagent-enabled').addEventListener('change', (e) => {
+    e.stopPropagation();
     updateSubagentGridEnabled();
     renderSubagentDiagnostics();
     markDirty(true);
@@ -4866,6 +4878,7 @@ function init() {
   $('#rt-subagent-auto').onclick = autoAssignSubagentRoutes;
   $('#rt-subagent-reset').onclick = resetSubagentRoutes;
   $('#rt-subagent-grid').addEventListener('change', (e) => {
+    e.stopPropagation();
     const select = e.target;
     if (select.matches('select[id$="-effort"]')) {
       Array.from(select.options || []).forEach((option) => {

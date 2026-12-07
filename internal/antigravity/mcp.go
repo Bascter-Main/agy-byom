@@ -82,7 +82,7 @@ func RunMCPServer(gatewayBaseURL string) error {
 					},
 					{
 						"name":        "byom_stats",
-						"description": "Get token usage, cache hit rate, average latency, per-model/account breakdown, and recent requests from agy-byom.",
+						"description": "Get token usage, cache hit rate, average latency, per-model/account/subagent breakdown, and recent requests from agy-byom.",
 						"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 					},
 					{
