@@ -66,7 +66,7 @@ func TestSubagentResponsesWireEffortTelemetryAndCacheKey(t *testing.T) {
 	tel := telemetry.NewStore(filepath.Join(dir, "data"))
 	srv := New(store, tel)
 	srv.httpClient = &http.Client{Transport: transport}
-	for _, tc := range []struct{ mode, system, wantEffort string }{{"research", "You are a research subagent.", "xhigh"}, {"browser", "You are a browser subagent.", "medium"}} {
+	for _, tc := range []struct{ mode, system, wantEffort string }{{"research", "You are a research subagent.", "max"}, {"browser", "You are a browser subagent.", "medium"}} {
 		t.Run(tc.mode, func(t *testing.T) {
 			body := `{"systemInstruction":{"parts":[{"text":"` + tc.system + `"}]},"contents":[{"role":"user","parts":[{"text":"Inspect this request."}]}]}`
 			req := httptest.NewRequest(http.MethodPost, "/v1beta/models/gpt-test:generateContent", strings.NewReader(body))

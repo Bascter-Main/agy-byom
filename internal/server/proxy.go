@@ -276,20 +276,55 @@ func isAccountPoolCooldown(target router.ResolvedTarget, err error) bool {
 // otherwise the suffix is treated as an effort override only when it names a
 // known reasoning effort level.
 func splitModelEffortSuffix(cfg config.Config, requestedModel string) (model, effort string) {
+	return splitModelEffortSuffixWithIndex(router.NewModelIndex(cfg), requestedModel)
+}
+
+func splitModelEffortSuffixWithIndex(index *router.ModelIndex, requestedModel string) (model, effort string) {
 	model = strings.TrimSpace(requestedModel)
 	at := strings.LastIndex(model, "@")
 	if at <= 0 || at >= len(model)-1 {
 		return model, ""
 	}
-	if router.IsExplicitlyConfiguredModel(cfg, model) {
+	if _, ok := index.ResolveExplicit(model); ok {
 		return model, ""
 	}
 	suffix := strings.ToLower(strings.TrimSpace(model[at+1:]))
 	switch suffix {
-	case "off", "minimal", "low", "medium", "high", "xhigh", "max":
-		return strings.TrimSpace(model[:at]), suffix
+	case "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
+		head := strings.TrimSpace(model[:at])
+		if target, ok := splitBYOMEffortMarker(head); ok {
+			_, headConfigured := index.ResolveExplicit(head)
+			_, targetConfigured := index.ResolveExplicit(target)
+			if !headConfigured && targetConfigured {
+				return target, suffix
+			}
+		}
+		return head, suffix
 	}
 	return model, ""
+}
+
+// splitBYOMEffortMarker recognizes only the private marker syntax emitted for
+// collision-safe catalog URLs. Literal configured IDs continue to win first.
+func splitBYOMEffortMarker(head string) (string, bool) {
+	const marker = "@~byom"
+	at := strings.LastIndex(head, marker)
+	if at < 0 {
+		return "", false
+	}
+	tail := head[at+len(marker):]
+	if tail == "" {
+		return head[:at], true
+	}
+	if len(tail) < 2 || tail[0] != '-' {
+		return "", false
+	}
+	for i := 1; i < len(tail); i++ {
+		if tail[i] < '0' || tail[i] > '9' {
+			return "", false
+		}
+	}
+	return head[:at], true
 }
 
 func (s *Server) executeAnthropicTarget(
@@ -699,6 +734,15 @@ func derivePromptCacheKey(providerID, modelID, subagentMode string) string {
 	return "agy-byom-" + hex.EncodeToString(sum[:8])
 }
 
+func shouldClampResponsesEffort(reason string) bool {
+	switch reason {
+	case "fallback", "breaker-failover", "background-guard", "multimodal-reroute", "default":
+		return true
+	default:
+		return strings.HasPrefix(reason, "tier:")
+	}
+}
+
 func (s *Server) executeResponsesTarget(
 	ctx context.Context,
 	w http.ResponseWriter,
@@ -708,8 +752,10 @@ func (s *Server) executeResponsesTarget(
 	isStream bool,
 	wantSSE bool,
 	approxTokens ...int,
-) (int, int64, protocol.UsageSnapshot, string, error) {
-	return s.executeResponsesTargetWithEffort(ctx, w, cfg, gReq, target, isStream, wantSSE, nil, approxTokens...)
+) (int, int64, protocol.UsageSnapshot, string, string, error) {
+	var actualEffort string
+	status, ttft, usage, accountID, err := s.executeResponsesTargetWithEffort(ctx, w, cfg, gReq, target, isStream, wantSSE, &actualEffort, approxTokens...)
+	return status, ttft, usage, accountID, actualEffort, err
 }
 
 func (s *Server) executeResponsesTargetWithEffort(
@@ -845,9 +891,10 @@ func (s *Server) executeResponsesOnce(
 			PromptCacheKey:    promptCacheKey,
 			ApproxInputTokens: approxInputTokens,
 		},
-		OfficialOpenAI: officialOpenAI,
-		Subscription:   isSIWC && !isCodex,
-		CodexBackend:   isCodex,
+		OfficialOpenAI:   officialOpenAI,
+		Subscription:     isSIWC && !isCodex,
+		CodexBackend:     isCodex,
+		ClampToSupported: shouldClampResponsesEffort(target.Reason),
 	})
 	if err != nil {
 		return http.StatusBadRequest, 0, protocol.UsageSnapshot{}, err
@@ -996,9 +1043,10 @@ func (s *Server) executeResponsesOnce(
 	if isSIWC {
 		w.Header().Set("X-BYOM-Account", ti.Account.ID)
 	}
-	return s.writeGeminiStreamResponse(w, reqStart, wantSSE, target, func(emit func(*protocol.GeminiResponse) error) (protocol.UsageSnapshot, error) {
+	status, ttft, usage, err := s.writeGeminiStreamResponse(w, reqStart, wantSSE, target, func(emit func(*protocol.GeminiResponse) error) (protocol.UsageSnapshot, error) {
 		return protocol.StreamResponsesToGemini(resp.Body, target.Ref, officialOpenAI, emit, protocol.NewToolResponseContext(gReq))
 	})
+	return status, ttft, usage, err
 }
 
 func (s *Server) writeGeminiStreamResponse(

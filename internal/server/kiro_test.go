@@ -47,7 +47,7 @@ func TestKiroEffortTelemetryMatchesEncodedBudget(t *testing.T) {
 		{false, "max", ""},
 		{true, "minimal", "minimal (4000 tokens)"},
 		{true, "medium", "medium (20000 tokens)"},
-		{true, "max", "max (50000 tokens)"},
+		{true, "max", "max (60000 tokens)"},
 	} {
 		if got := formatKiroEffort(tc.thinking, tc.effort); got != tc.want {
 			t.Errorf("formatKiroEffort(%t, %q) = %q, want %q", tc.thinking, tc.effort, got, tc.want)

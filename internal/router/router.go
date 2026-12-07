@@ -22,17 +22,57 @@ type Plan struct {
 	Fallbacks []ResolvedTarget
 }
 
+type ModelIndex struct {
+	catalog            map[string]ResolvedTarget
+	prefix             string
+	unlockOrchestrator bool
+}
+
+func NewModelIndex(cfg config.Config) *ModelIndex {
+	return &ModelIndex{
+		catalog:            buildCatalog(cfg),
+		prefix:             cfg.Antigravity.ModelPrefix,
+		unlockOrchestrator: cfg.Antigravity.UnlockOrchestrator,
+	}
+}
+
+func (i *ModelIndex) ResolveExplicit(requestedModel string) (ResolvedTarget, bool) {
+	if i == nil {
+		return ResolvedTarget{}, false
+	}
+	key := i.cleanRequestedModel(requestedModel)
+	if key == "" {
+		return ResolvedTarget{}, false
+	}
+	return lookupTarget(i.catalog, key)
+}
+
+func (i *ModelIndex) IsExplicitlyConfigured(requestedModel string) bool {
+	if i == nil {
+		return false
+	}
+	if _, ok := i.ResolveExplicit(requestedModel); ok {
+		return true
+	}
+	return i.unlockOrchestrator && isOrchestratorPlaceholder(i.cleanRequestedModel(requestedModel))
+}
+
+func (i *ModelIndex) cleanRequestedModel(raw string) string {
+	return cleanRequestedModel(raw, i.prefix, i.catalog)
+}
+
 // Resolve computes the primary target and ordered fallback chain for an incoming
 // Gemini request based on requested model ID, tier map, background guard,
 // multimodal requirements, and live circuit-breaker health.
 func Resolve(cfg config.Config, requestedModel string, sig protocol.RequestSignals, guard *Guard) (Plan, error) {
-	reqClean := cleanRequestedModel(requestedModel, cfg.Antigravity.ModelPrefix)
-
-	// Build catalog index
-	catalog := buildCatalog(cfg)
+	// Build catalog index before normalizing the request so an exact configured
+	// provider/model ref always wins over a colliding ModelPrefix.
+	index := NewModelIndex(cfg)
+	catalog := index.catalog
 	if len(catalog) == 0 {
 		return Plan{}, fmt.Errorf("no enabled providers or models configured")
 	}
+	reqClean := index.cleanRequestedModel(requestedModel)
 
 	var primary *ResolvedTarget
 
@@ -384,28 +424,30 @@ func buildCatalog(cfg config.Config) map[string]ResolvedTarget {
 // placeholder. Unlike IsConfiguredModel, it never treats a tier-map match as an
 // explicit model, so callers can distinguish native model IDs from tier aliases.
 func IsExplicitlyConfiguredModel(cfg config.Config, requestedModel string) bool {
-	reqClean := cleanRequestedModel(requestedModel, cfg.Antigravity.ModelPrefix)
-	if reqClean == "" {
-		return false
-	}
-	if _, ok := lookupTarget(buildCatalog(cfg), reqClean); ok {
-		return true
-	}
-	return cfg.Antigravity.UnlockOrchestrator && isOrchestratorPlaceholder(reqClean)
+	return NewModelIndex(cfg).IsExplicitlyConfigured(requestedModel)
+}
+
+// ResolveExplicitModel resolves only a configured model ref, ID, or alias. It
+// applies the same catalog-aware ModelPrefix normalization as Resolve, but does
+// not consult tiers, defaults, placeholders, or fallback routing.
+func ResolveExplicitModel(cfg config.Config, requestedModel string) (ResolvedTarget, bool) {
+	return NewModelIndex(cfg).ResolveExplicit(requestedModel)
 }
 
 // IsConfiguredModel reports whether requestedModel resolves to a configured
 // BYOM model, alias, orchestrator placeholder, or tier key.
 func IsConfiguredModel(cfg config.Config, requestedModel string) bool {
-	if IsExplicitlyConfiguredModel(cfg, requestedModel) {
-		return true
-	}
-	reqClean := cleanRequestedModel(requestedModel, cfg.Antigravity.ModelPrefix)
+	index := NewModelIndex(cfg)
+	catalog := index.catalog
+	reqClean := index.cleanRequestedModel(requestedModel)
 	if reqClean == "" {
 		return false
 	}
+	if _, ok := lookupTarget(catalog, reqClean); ok || cfg.Antigravity.UnlockOrchestrator && isOrchestratorPlaceholder(reqClean) {
+		return true
+	}
 	if tierKey := detectTierKey(reqClean); tierKey != "" && cfg.Routing.TierMap[tierKey] != "" {
-		if _, ok := lookupTarget(buildCatalog(cfg), cfg.Routing.TierMap[tierKey]); ok {
+		if _, ok := lookupTarget(catalog, cfg.Routing.TierMap[tierKey]); ok {
 			return true
 		}
 	}
@@ -452,9 +494,17 @@ func lookupTarget(catalog map[string]ResolvedTarget, key string) (ResolvedTarget
 	return t, ok
 }
 
-func cleanRequestedModel(raw, prefix string) string {
+func cleanRequestedModel(raw, prefix string, catalog map[string]ResolvedTarget) string {
 	s := strings.TrimSpace(raw)
+	// Exact configured refs must win before removing Google's models/ path
+	// prefix, which can also be a real provider ID.
+	if _, ok := lookupTarget(catalog, s); ok {
+		return s
+	}
 	s = strings.TrimPrefix(s, "models/")
+	if _, ok := lookupTarget(catalog, s); ok {
+		return s
+	}
 	if prefix != "" {
 		s = strings.TrimPrefix(s, prefix)
 	}

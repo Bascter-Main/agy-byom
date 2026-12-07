@@ -176,8 +176,12 @@ func KiroThinkingBudget(effort string) int {
 		return 10000
 	case "high":
 		return 30000
-	case "xhigh", "max":
+	case "xhigh":
 		return 50000
+	case "max":
+		return 60000
+	case "ultra":
+		return 64000
 	}
 	return 20000
 }

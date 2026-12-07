@@ -9,18 +9,30 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"path"
+	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"agy-byom/internal/config"
 	"agy-byom/internal/protocol"
+	"agy-byom/internal/router"
 )
 
 const (
 	cloudCodeDailyUpstream = "https://daily-cloudcode-pa.googleapis.com"
 	cloudCodeProdUpstream  = "https://cloudcode-pa.googleapis.com"
 	aiCodeDefaultUpstream  = "https://aicode.googleapis.com"
+
+	byomCatalogSlotStart     = 334
+	byomCatalogSlotLegacyEnd = 365
+	byomCatalogSlotLowEnd    = 399
+	byomCatalogSlotHighStart = 738
+	byomCatalogSlotHighEnd   = 1650
+	maxBYOMCatalogSlots      = (byomCatalogSlotLowEnd - byomCatalogSlotStart + 1) + (byomCatalogSlotHighEnd - byomCatalogSlotHighStart + 1)
 )
 
 type cloudCodeClient struct {
@@ -30,6 +42,10 @@ type cloudCodeClient struct {
 	prodURL        string // defaults to cloudCodeProdUpstream; overridable in tests
 	overrideURL    string // for unit tests
 	aiCodeOverride string // for unit tests
+
+	// Latest ordinary fetchAvailableModels snapshot; role flags use
+	// config-only collision planning before the first snapshot is available.
+	occupiedCatalogKeys map[string]bool
 }
 
 func newCloudCodeClient() *cloudCodeClient {
@@ -38,6 +54,29 @@ func newCloudCodeClient() *cloudCodeClient {
 		dailyURL:     cloudCodeDailyUpstream,
 		prodURL:      cloudCodeProdUpstream,
 	}
+}
+
+func cloneCatalogKeys(keys map[string]bool) map[string]bool {
+	if keys == nil {
+		return nil
+	}
+	clone := make(map[string]bool, len(keys))
+	for key, occupied := range keys {
+		clone[key] = occupied
+	}
+	return clone
+}
+
+func (c *cloudCodeClient) setOccupiedCatalogKeys(keys map[string]bool) {
+	c.mu.Lock()
+	c.occupiedCatalogKeys = cloneCatalogKeys(keys)
+	c.mu.Unlock()
+}
+
+func (c *cloudCodeClient) occupiedCatalogKeysSnapshot() map[string]bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return cloneCatalogKeys(c.occupiedCatalogKeys)
 }
 
 func (c *cloudCodeClient) aiCodeUpstreams() []string {
@@ -180,10 +219,14 @@ func (s *Server) handleCloudCode(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		switch r.URL.Path {
 		case "/v1internal:fetchAvailableModels":
-			s.proxyUpstreamAndMutateJSON(w, r, upstreams, true, InjectBYOMModelsIntoCatalog)
+			s.proxyUpstreamAndMutateJSON(w, r, upstreams, true, func(doc map[string]any, cfg config.Config) {
+				s.cloudCode.setOccupiedCatalogKeys(injectBYOMModelsIntoCatalog(doc, cfg))
+			})
 			return
 		case "/v1internal:listExperiments":
-			s.proxyUpstreamAndMutateJSON(w, r, upstreams, true, InjectOrchestratorRolesIntoExperiments)
+			s.proxyUpstreamAndMutateJSON(w, r, upstreams, true, func(doc map[string]any, cfg config.Config) {
+				injectOrchestratorRolesIntoExperiments(doc, cfg, s.cloudCode.occupiedCatalogKeysSnapshot())
+			})
 			return
 		}
 	}
@@ -193,7 +236,9 @@ func (s *Server) handleCloudCode(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAICode(w http.ResponseWriter, r *http.Request) {
 	upstreams := s.cloudCode.aiCodeUpstreams()
 	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, ":fetchConfig") {
-		s.proxyUpstreamAndMutateJSON(w, r, upstreams, false, InjectOrchestratorRolesIntoAICodeConfig)
+		s.proxyUpstreamAndMutateJSON(w, r, upstreams, false, func(doc map[string]any, cfg config.Config) {
+			injectOrchestratorRolesIntoAICodeConfig(doc, cfg, s.cloudCode.occupiedCatalogKeysSnapshot())
+		})
 		return
 	}
 	s.handleUpstreamPassthrough(w, r, upstreams, false)
@@ -351,42 +396,244 @@ func (s *Server) doUpstreamRequest(r *http.Request, upstreams []string, body []b
 	return nil, "", lastErr
 }
 
+type catalogModelPlan struct {
+	provider config.ProviderConfig
+	model    config.ModelConfig
+	baseKey  string
+	wireID   string
+	levels   []thinkingLevelSpec
+	grouped  bool
+}
+
+// planBYOMCatalogModels assigns stable config-only catalog keys and wire ID candidates.
+func planBYOMCatalogModels(cfg config.Config, useGrouped bool, occupiedKeys map[string]bool) []catalogModelPlan {
+	seenCatalogKeys := make(map[string]bool, len(occupiedKeys))
+	for key := range occupiedKeys {
+		seenCatalogKeys[key] = true
+	}
+	seenWireIDs := map[string]bool{}
+	keyAvailable := func(key string) bool { return !seenCatalogKeys[key] }
+	catalogKeyAvailable := func(base string, levels []thinkingLevelSpec, variants bool) bool {
+		if !keyAvailable(base) {
+			return false
+		}
+		if variants {
+			for _, level := range levels {
+				if !keyAvailable(base + "-" + level.suffix) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	reserveCatalogKeys := func(base string, levels []thinkingLevelSpec, variants bool) {
+		seenCatalogKeys[base] = true
+		if variants {
+			for _, level := range levels {
+				seenCatalogKeys[base+"-"+level.suffix] = true
+			}
+		}
+	}
+
+	var plans []catalogModelPlan
+	for _, p := range cfg.Providers {
+		if !p.Enabled {
+			continue
+		}
+		for _, m := range p.Models {
+			if !m.Enabled {
+				continue
+			}
+			levels := pickDisplayThinkingLevels(m)
+			variants := m.Reasoning && len(levels) > 1
+			baseKey := "byom/" + byomModelAlias(m)
+			if !catalogKeyAvailable(baseKey, levels, variants) {
+				baseKey = "byom/" + p.ID + "/" + strings.ToLower(m.ID)
+				for !catalogKeyAvailable(baseKey, levels, variants) {
+					baseKey += "-"
+				}
+				log.Printf("[cloudcode] warning: BYOM model alias %q (provider %q, model %q) collides with an earlier model or effort variant; disambiguating as %q — set a unique model alias", byomModelAlias(m), p.ID, m.ID, baseKey)
+			}
+			reserveCatalogKeys(baseKey, levels, variants)
+			plans = append(plans, catalogModelPlan{
+				provider: p,
+				model:    m,
+				baseKey:  baseKey,
+				wireID:   catalogWireID(m, p.ID, seenWireIDs, true),
+				levels:   levels,
+				grouped:  useGrouped && variants,
+			})
+		}
+	}
+	return plans
+}
+
+// allModelsConfig returns an isolated config view that keeps disabled models
+// resolvable while stale catalog rows are identified for cleanup.
+func allModelsConfig(cfg config.Config) config.Config {
+	cfg.Providers = append([]config.ProviderConfig(nil), cfg.Providers...)
+	for i := range cfg.Providers {
+		provider := &cfg.Providers[i]
+		provider.Enabled = true
+		provider.Models = append([]config.ModelConfig(nil), provider.Models...)
+		for j := range provider.Models {
+			provider.Models[j].Enabled = true
+		}
+	}
+	return cfg
+}
+
+func isBYOMCatalogSlot(slot string) bool {
+	const prefix = "MODEL_PLACEHOLDER_M"
+	if !strings.HasPrefix(slot, prefix) {
+		return false
+	}
+	n, err := strconv.Atoi(strings.TrimPrefix(slot, prefix))
+	if err != nil || slot != fmt.Sprintf("%s%d", prefix, n) {
+		return false
+	}
+	return n >= byomCatalogSlotStart && n <= byomCatalogSlotLowEnd || n >= byomCatalogSlotHighStart && n <= byomCatalogSlotHighEnd
+}
+
+func isOwnedBYOMCatalogEntry(key string, raw any, index *router.ModelIndex) bool {
+	if !strings.HasPrefix(key, "byom/") {
+		return false
+	}
+	entry, ok := raw.(map[string]any)
+	if !ok || entry == nil {
+		return false
+	}
+	apiProvider, _ := entry["apiProvider"].(string)
+	modelProvider, _ := entry["modelProvider"].(string)
+	toolFormatter, _ := entry["toolFormatterType"].(string)
+	if apiProvider != "" || modelProvider != "" || toolFormatter != "" {
+		if apiProvider != "API_PROVIDER_GOOGLE_GEMINI" || modelProvider != "MODEL_PROVIDER_GOOGLE" || toolFormatter != "TOOL_FORMATTER_TYPE_NONE" {
+			return false
+		}
+	}
+	slot, _ := entry["model"].(string)
+	if !isBYOMCatalogSlot(slot) {
+		return false
+	}
+	rawURL, _ := entry["modelUrl"].(string)
+	const prefix = "gemini-api://"
+	if !strings.HasPrefix(rawURL, prefix) {
+		return false
+	}
+	candidate := strings.TrimPrefix(rawURL, prefix)
+	if candidate == "" || strings.Contains(candidate, "://") {
+		return false
+	}
+	modelRef, ok := catalogCandidateModelRef(candidate)
+	if !ok {
+		return false
+	}
+	modelRef, _ = splitModelEffortSuffixWithIndex(index, modelRef)
+	_, ok = index.ResolveExplicit(modelRef)
+	return ok
+}
+
+func partitionBYOMCatalogEntries(modelsMap map[string]any, index *router.ModelIndex) (owned, unowned map[string]bool) {
+	owned = make(map[string]bool)
+	unowned = make(map[string]bool)
+	for key, raw := range modelsMap {
+		if isOwnedBYOMCatalogEntry(key, raw, index) {
+			owned[key] = true
+		} else {
+			unowned[key] = true
+		}
+	}
+	return owned, unowned
+}
+
+func catalogGroupModelKeys(groupKey string, raw any) []string {
+	suffixes := map[string]bool{
+		"off": true, "minimal": true, "low": true, "medium": true,
+		"high": true, "xhigh": true, "max": true, "ultra": true,
+	}
+	if group, ok := raw.(map[string]any); ok {
+		if levels, ok := group["supportedThinkingLevels"].([]any); ok {
+			for _, rawLevel := range levels {
+				if level, ok := rawLevel.(map[string]any); ok {
+					if suffix, ok := level["thinkingSuffix"].(string); ok && suffix != "" {
+						suffixes[suffix] = true
+					}
+				}
+			}
+		}
+	}
+	keys := []string{groupKey}
+	for suffix := range suffixes {
+		keys = append(keys, groupKey+"-"+suffix)
+	}
+	return keys
+}
+
+func ownedBYOMGroupKeys(groupedMap map[string]any, ownedModelKeys, unownedModelKeys map[string]bool) map[string]bool {
+	owned := make(map[string]bool)
+	for groupKey, raw := range groupedMap {
+		related := false
+		conflict := false
+		for _, modelKey := range catalogGroupModelKeys(groupKey, raw) {
+			if unownedModelKeys[modelKey] {
+				conflict = true
+			}
+			if ownedModelKeys[modelKey] {
+				related = true
+			}
+		}
+		if related && !conflict {
+			owned[groupKey] = true
+		}
+	}
+	return owned
+}
+
+func unionCatalogKeys(first, second map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(first)+len(second))
+	for key := range first {
+		out[key] = true
+	}
+	for key := range second {
+		out[key] = true
+	}
+	return out
+}
+
+func remainingCatalogKeys(modelsMap, groupedMap map[string]any) map[string]bool {
+	keys := make(map[string]bool, len(modelsMap)+len(groupedMap))
+	for key := range modelsMap {
+		keys[key] = true
+	}
+	for key := range groupedMap {
+		keys[key] = true
+	}
+	return keys
+}
+
 // InjectBYOMModelsIntoCatalog injects enabled agy-byom models (e.g. MiniMax M3.1 Flash
 // and Qwen 4 Max) directly into Antigravity Desktop App's FetchAvailableModelsResponse
 // so they appear side-by-side with native Gemini models in the model picker.
 func InjectBYOMModelsIntoCatalog(doc map[string]any, cfg config.Config) {
+	_ = injectBYOMModelsIntoCatalog(doc, cfg)
+}
+
+func injectBYOMModelsIntoCatalog(doc map[string]any, cfg config.Config) map[string]bool {
+	if cfg.Antigravity.UnlockOrchestrator {
+		injectLegacyUnlockedCatalog(doc, cfg)
+		return nil
+	}
+	return injectOrdinaryBYOMCatalog(doc, cfg)
+}
+
+func injectLegacyUnlockedCatalog(doc map[string]any, cfg config.Config) {
 	modelsMap, ok := doc["models"].(map[string]any)
 	if !ok || modelsMap == nil {
 		modelsMap = map[string]any{}
 		doc["models"] = modelsMap
 	}
 
-	// Find unused MODEL_PLACEHOLDER_M334..M365 enum slots
-	usedSlots := map[string]bool{}
-	for _, v := range modelsMap {
-		if m, ok := v.(map[string]any); ok {
-			if slot, _ := m["model"].(string); slot != "" {
-				usedSlots[slot] = true
-			}
-		}
-	}
-	nextSlot := 334
-	slotCapWarned := false
-	allocSlot := func() string {
-		for nextSlot <= 365 {
-			s := fmt.Sprintf("MODEL_PLACEHOLDER_M%d", nextSlot)
-			nextSlot++
-			if !usedSlots[s] {
-				usedSlots[s] = true
-				return s
-			}
-		}
-		if !slotCapWarned {
-			slotCapWarned = true
-			log.Printf("[cloudcode] warning: BYOM catalog placeholder slots exhausted (MODEL_PLACEHOLDER_M334..M365, 32 slots); remaining models are hidden from the Antigravity picker — disable models or effort variants (grouped reasoning models use one slot per effort level)")
-		}
-		return ""
-	}
+	allocSlot := newCatalogSlotAllocator(modelsMap, false)
 
 	groupedMap, hasGrouped := doc["groupedModels"].(map[string]any)
 	useGrouped := hasGrouped && len(groupedMap) > 0
@@ -420,9 +667,9 @@ func InjectBYOMModelsIntoCatalog(doc map[string]any, cfg config.Config) {
 				}
 			}
 			seenCatalogKeys[baseKey] = true
-			wireID := catalogWireID(m, p.ID, seenWireIDs)
+			wireID := catalogWireID(m, p.ID, seenWireIDs, false)
 
-			levels := pickDisplayThinkingLevels(m)
+			levels := pickDisplayThinkingLevelsWithExtended(m, false)
 			if useGrouped && m.Reasoning && len(levels) > 1 {
 				wantDefault := strings.ToLower(strings.TrimSpace(m.Thinking.DefaultLevel))
 				if wantDefault == "" {
@@ -526,21 +773,340 @@ func InjectBYOMModelsIntoCatalog(doc map[string]any, cfg config.Config) {
 	appendToAgentModelSorts(doc, addedKeys)
 }
 
+func injectOrdinaryBYOMCatalog(doc map[string]any, cfg config.Config) map[string]bool {
+	modelsMap, ok := doc["models"].(map[string]any)
+	if !ok || modelsMap == nil {
+		modelsMap = map[string]any{}
+		doc["models"] = modelsMap
+	}
+
+	groupedMap, hasGrouped := doc["groupedModels"].(map[string]any)
+	useGrouped := hasGrouped && len(groupedMap) > 0
+	allModelsIndex := router.NewModelIndex(allModelsConfig(cfg))
+	ownedModelKeys, unownedModelKeys := partitionBYOMCatalogEntries(modelsMap, allModelsIndex)
+	ownedGroupKeys := ownedBYOMGroupKeys(groupedMap, ownedModelKeys, unownedModelKeys)
+	ownedKeys := unionCatalogKeys(ownedModelKeys, ownedGroupKeys)
+	clearPlannedBYOMEntries(modelsMap, groupedMap, ownedModelKeys, ownedGroupKeys)
+	removeFromAgentModelSorts(doc, ownedKeys)
+	occupiedKeys := remainingCatalogKeys(modelsMap, groupedMap)
+	plans := planBYOMCatalogModels(cfg, useGrouped, occupiedKeys)
+	index := router.NewModelIndex(cfg)
+
+	allocSlot := newCatalogSlotAllocator(modelsMap, true)
+
+	var addedKeys []string
+	for _, planned := range plans {
+		p, m := planned.provider, planned.model
+		baseKey, wireID, levels := planned.baseKey, planned.wireID, planned.levels
+		displayName := m.Name
+		if displayName == "" {
+			displayName = m.ID
+		}
+		if planned.grouped {
+			wantDefault := strings.ToLower(strings.TrimSpace(m.Thinking.DefaultLevel))
+			if wantDefault == "" {
+				wantDefault = "high"
+			}
+			var groupLevels []map[string]any
+			var variantKeys []string
+			var variantSuffixes []string
+			defaultIdx := -1
+			highIdx := -1
+			for _, lvl := range levels {
+				variantKey := baseKey + "-" + lvl.suffix
+				if _, safe := catalogModelURL(index, cfg, p.ID, wireID, m, lvl.suffix); !safe {
+					continue
+				}
+				slot := allocSlot()
+				if slot == "" {
+					break
+				}
+				entry, safe := buildBYOMCatalogModelEntry(slot, p.ID, wireID, m, cfg, fmt.Sprintf("%s (%s)", displayName, lvl.display), lvl.suffix, lvl.levelNum, index)
+				if !safe {
+					continue
+				}
+				modelsMap[variantKey] = entry
+				idx := len(variantKeys)
+				variantKeys = append(variantKeys, variantKey)
+				variantSuffixes = append(variantSuffixes, lvl.suffix)
+				if lvl.suffix == wantDefault {
+					defaultIdx = idx
+				}
+				if lvl.suffix == "high" {
+					highIdx = idx
+				}
+				groupLevels = append(groupLevels, map[string]any{
+					"thinkingSuffix":      lvl.suffix,
+					"thinkingDisplayName": lvl.display,
+				})
+			}
+			if defaultIdx < 0 {
+				if highIdx >= 0 {
+					defaultIdx = highIdx
+				} else if len(variantKeys) > 0 {
+					defaultIdx = 0
+				}
+			}
+			defaultSuffix := ""
+			if defaultIdx >= 0 {
+				defaultSuffix = variantSuffixes[defaultIdx]
+				// Place the configured default effort first in agentModelSorts so it is selected by default
+				addedKeys = append(addedKeys, variantKeys[defaultIdx])
+				for i, k := range variantKeys {
+					if i != defaultIdx {
+						addedKeys = append(addedKeys, k)
+					}
+				}
+			}
+			if len(groupLevels) > 0 {
+				groupedMap[baseKey] = map[string]any{
+					"displayName":             displayName,
+					"defaultThinkingSuffix":   defaultSuffix,
+					"supportedThinkingLevels": groupLevels,
+				}
+			}
+		} else {
+			defSuffix := strings.ToLower(strings.TrimSpace(m.Thinking.DefaultLevel))
+			if defSuffix == "" {
+				defSuffix = "high"
+			}
+			if _, safe := catalogModelURL(index, cfg, p.ID, wireID, m, defSuffix); !safe {
+				continue
+			}
+			slot := allocSlot()
+			if slot == "" {
+				continue
+			}
+			entry, safe := buildBYOMCatalogModelEntry(slot, p.ID, wireID, m, cfg, displayName, defSuffix, byomDefaultThinkingLevelNum(m), index)
+			if !safe {
+				continue
+			}
+			modelsMap[baseKey] = entry
+			addedKeys = append(addedKeys, baseKey)
+		}
+	}
+
+	if len(addedKeys) > 0 {
+		// Add injected model IDs to Recommended agentModelSorts so they appear in the dropdown
+		appendToAgentModelSorts(doc, addedKeys)
+	}
+	return occupiedKeys
+}
+
+func newCatalogSlotAllocator(modelsMap map[string]any, expanded bool) func() string {
+	usedSlots := map[string]bool{}
+	for _, raw := range modelsMap {
+		if entry, ok := raw.(map[string]any); ok {
+			if slot, _ := entry["model"].(string); slot != "" {
+				usedSlots[slot] = true
+			}
+		}
+	}
+	last := byomCatalogSlotLegacyEnd
+	capacity := byomCatalogSlotLegacyEnd - byomCatalogSlotStart + 1
+	ranges := fmt.Sprintf("MODEL_PLACEHOLDER_M%d..M%d", byomCatalogSlotStart, byomCatalogSlotLegacyEnd)
+	if expanded {
+		last, capacity = byomCatalogSlotHighEnd, maxBYOMCatalogSlots
+		ranges = fmt.Sprintf("MODEL_PLACEHOLDER_M%d..M%d and MODEL_PLACEHOLDER_M%d..M%d", byomCatalogSlotStart, byomCatalogSlotLowEnd, byomCatalogSlotHighStart, byomCatalogSlotHighEnd)
+	}
+	nextSlot := byomCatalogSlotStart
+	warned := false
+	return func() string {
+		for nextSlot <= last {
+			if expanded && nextSlot == byomCatalogSlotLowEnd+1 {
+				nextSlot = byomCatalogSlotHighStart
+			}
+			slot := fmt.Sprintf("MODEL_PLACEHOLDER_M%d", nextSlot)
+			nextSlot++
+			if !usedSlots[slot] {
+				usedSlots[slot] = true
+				return slot
+			}
+		}
+		if !warned {
+			warned = true
+			log.Printf("[cloudcode] warning: BYOM catalog placeholder slots exhausted (%s, %d slots); remaining models are hidden from the Antigravity picker — disable models or effort variants (grouped reasoning models use one slot per effort level)", ranges, capacity)
+		}
+		return ""
+	}
+}
+
 // catalogWireID picks the model ID embedded in a catalog entry's modelUrl.
 // Unique IDs keep the plain ID (existing picker/settings compatibility); a
 // duplicate across enabled providers is disambiguated as "provider/model",
 // which the router resolves to that exact provider.
-func catalogWireID(m config.ModelConfig, providerID string, seen map[string]bool) string {
+func catalogWireID(m config.ModelConfig, providerID string, seen map[string]bool, expanded bool) string {
 	wireID := m.ID
 	if seen[strings.ToLower(m.ID)] {
 		wireID = providerID + "/" + m.ID
-		for seen[strings.ToLower(wireID)] {
-			wireID += "-"
+		if expanded {
+			log.Printf("[cloudcode] warning: duplicate BYOM model ID %q (provider %q); trying provider-qualified and alias candidates", m.ID, providerID)
+		} else {
+			for seen[strings.ToLower(wireID)] {
+				wireID += "-"
+			}
+			log.Printf("[cloudcode] warning: duplicate BYOM model ID %q (provider %q) collides with an earlier enabled model; routing it as %q — set a unique model alias to keep the plain ID", m.ID, providerID, wireID)
 		}
-		log.Printf("[cloudcode] warning: duplicate BYOM model ID %q (provider %q) collides with an earlier enabled model; routing it as %q — set a unique model alias to keep the plain ID", m.ID, providerID, wireID)
 	}
 	seen[strings.ToLower(wireID)] = true
 	return wireID
+}
+
+func catalogModelURL(index *router.ModelIndex, cfg config.Config, providerID, wireID string, m config.ModelConfig, effortSuffix string) (string, bool) {
+	refs := uniqueCatalogRefs(wireID, providerID+"/"+m.ID, m.ID, m.Alias)
+	if m.Reasoning && effortSuffix != "" {
+		for _, candidate := range catalogURLCandidates(refs, "", effortSuffix) {
+			if catalogURLResolvesToTarget(index, candidate, providerID, m, effortSuffix) {
+				return "gemini-api://" + candidate, true
+			}
+		}
+		markerLimit := 2*configuredModelCount(cfg) + 4
+		for i := 0; i < markerLimit; i++ {
+			marker := "@~byom"
+			if i > 0 {
+				marker += fmt.Sprintf("-%d", i)
+			}
+			for _, candidate := range catalogURLCandidates(refs, marker, effortSuffix) {
+				if catalogURLResolvesToTarget(index, candidate, providerID, m, effortSuffix) {
+					return "gemini-api://" + candidate, true
+				}
+			}
+		}
+	} else {
+		for _, candidate := range catalogURLCandidates(refs, "", "") {
+			if catalogURLResolvesToTarget(index, candidate, providerID, m, "") {
+				return "gemini-api://" + candidate, true
+			}
+		}
+	}
+	log.Printf("[cloudcode] error: no collision-free catalog URL for effort variant %q of configured model %q/%q", effortSuffix, providerID, m.ID)
+	return "", false
+}
+
+func catalogURLCandidates(refs []string, marker, effort string) []string {
+	var out []string
+	appendCandidate := func(ref string) {
+		candidate := ref + marker
+		if effort != "" {
+			candidate += "@" + effort
+		}
+		out = append(out, candidate)
+	}
+	for _, ref := range refs {
+		candidate := ref + marker
+		if effort != "" {
+			candidate += "@" + effort
+		}
+		if isSafeRawCatalogCandidate(candidate) {
+			out = append(out, candidate)
+		}
+	}
+	for _, ref := range refs {
+		escaped, ok := escapeCatalogPathRef(ref)
+		if ok {
+			appendCandidate(escaped)
+		}
+	}
+	return uniqueCatalogRefs(out...)
+}
+
+func isSafeRawCatalogCandidate(candidate string) bool {
+	if candidate == "" || strings.HasPrefix(candidate, "/") || strings.HasSuffix(candidate, "/") ||
+		strings.Contains(candidate, "//") || strings.Contains(candidate, "://") {
+		return false
+	}
+	for _, r := range candidate {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || r == '#' || r == '?' {
+			return false
+		}
+	}
+	for i := 0; i < len(candidate); i++ {
+		if candidate[i] != '%' {
+			continue
+		}
+		if i+2 >= len(candidate) || !isHexByte(candidate[i+1]) || !isHexByte(candidate[i+2]) {
+			return false
+		}
+		i += 2
+	}
+	return true
+}
+
+func isHexByte(b byte) bool {
+	return b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F'
+}
+
+func escapeCatalogPathRef(ref string) (string, bool) {
+	if ref == "" || strings.HasPrefix(ref, "/") || strings.HasSuffix(ref, "/") || strings.Contains(ref, "//") {
+		return "", false
+	}
+	segments := strings.Split(ref, "/")
+	for i, segment := range segments {
+		if segment == "" {
+			return "", false
+		}
+		for _, r := range segment {
+			if unicode.IsControl(r) {
+				return "", false
+			}
+		}
+		segments[i] = url.PathEscape(segment)
+	}
+	return strings.Join(segments, "/"), true
+}
+
+func catalogCandidateModelRef(candidate string) (string, bool) {
+	if !isSafeRawCatalogCandidate(candidate) {
+		return "", false
+	}
+	u, err := url.Parse("/v1beta/models/" + candidate + ":generateContent")
+	if err != nil || u.RawQuery != "" || u.Fragment != "" || path.Clean(u.Path) != u.Path {
+		return "", false
+	}
+	for _, r := range u.Path {
+		if unicode.IsControl(r) {
+			return "", false
+		}
+	}
+	modelRef, action, ok := parseGeminiActionPath(u.Path)
+	if !ok || action != "generateContent" {
+		return "", false
+	}
+	return modelRef, true
+}
+
+func uniqueCatalogRefs(refs ...string) []string {
+	seen := make(map[string]bool, len(refs))
+	out := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		ref = strings.TrimSpace(ref)
+		if ref != "" && !seen[ref] {
+			seen[ref] = true
+			out = append(out, ref)
+		}
+	}
+	return out
+}
+
+func catalogURLResolvesToTarget(index *router.ModelIndex, candidate, providerID string, model config.ModelConfig, effort string) bool {
+	modelRef, ok := catalogCandidateModelRef(candidate)
+	if !ok {
+		return false
+	}
+	modelRef, gotEffort := splitModelEffortSuffixWithIndex(index, modelRef)
+	if !strings.EqualFold(gotEffort, effort) {
+		return false
+	}
+	target, ok := index.ResolveExplicit(modelRef)
+	return ok && target.Provider.ID == providerID && reflect.DeepEqual(target.Model, model)
+}
+
+func configuredModelCount(cfg config.Config) int {
+	count := 0
+	for _, provider := range cfg.Providers {
+		count += len(provider.Models)
+	}
+	return count
 }
 
 // firstOrchestratorModel returns the first enabled BYOM model allowed in the
@@ -569,21 +1135,35 @@ func byomModelAlias(m config.ModelConfig) string {
 }
 
 func enabledBYOMKeysForRole(cfg config.Config, role string) []string {
-	var keys []string
-	seen := map[string]bool{}
-	for _, p := range cfg.Providers {
-		if !p.Enabled {
-			continue
-		}
-		for _, m := range p.Models {
-			if !m.Enabled || !m.AllowsRole(role) {
+	return enabledBYOMKeysForRoleWithOccupied(cfg, role, nil)
+}
+
+func enabledBYOMKeysForRoleWithOccupied(cfg config.Config, role string, occupiedKeys map[string]bool) []string {
+	if cfg.Antigravity.UnlockOrchestrator {
+		var keys []string
+		seen := map[string]bool{}
+		for _, p := range cfg.Providers {
+			if !p.Enabled {
 				continue
 			}
-			k := "byom/" + byomModelAlias(m)
-			if !seen[k] {
-				seen[k] = true
-				keys = append(keys, k)
+			for _, m := range p.Models {
+				if !m.Enabled || !m.AllowsRole(role) {
+					continue
+				}
+				k := "byom/" + byomModelAlias(m)
+				if !seen[k] {
+					seen[k] = true
+					keys = append(keys, k)
+				}
 			}
+		}
+		return keys
+	}
+
+	var keys []string
+	for _, planned := range planBYOMCatalogModels(cfg, false, occupiedKeys) {
+		if planned.model.AllowsRole(role) {
+			keys = append(keys, planned.baseKey)
 		}
 	}
 	return keys
@@ -594,21 +1174,29 @@ func enabledBYOMKeysForRole(cfg config.Config, role string) []string {
 // so they pass Antigravity UI's Orchestrator (Planner) & Executor allowlists
 // alongside native models without patching app binaries.
 func InjectOrchestratorRolesIntoExperiments(doc map[string]any, cfg config.Config) {
+	injectOrchestratorRolesIntoExperiments(doc, cfg, nil)
+}
+
+func injectOrchestratorRolesIntoExperiments(doc map[string]any, cfg config.Config, occupiedKeys map[string]bool) {
 	flags, _ := doc["flags"].([]any)
-	doc["flags"] = injectOrchestratorRolesFlagList(flags, cfg)
+	doc["flags"] = injectOrchestratorRolesFlagListWithOccupied(flags, cfg, occupiedKeys)
 }
 
 // InjectOrchestratorRolesIntoAICodeConfig updates `experimentConfig.experimentFlags`
 // on AICode `/v1alpha:fetchConfig` responses (used when CCPA accounts route Mendel
 // flag polling through AICode instead of `/v1internal:listExperiments`).
 func InjectOrchestratorRolesIntoAICodeConfig(doc map[string]any, cfg config.Config) {
+	injectOrchestratorRolesIntoAICodeConfig(doc, cfg, nil)
+}
+
+func injectOrchestratorRolesIntoAICodeConfig(doc map[string]any, cfg config.Config, occupiedKeys map[string]bool) {
 	expCfg, ok := doc["experimentConfig"].(map[string]any)
 	if !ok || expCfg == nil {
 		expCfg = map[string]any{}
 		doc["experimentConfig"] = expCfg
 	}
 	flags, _ := expCfg["experimentFlags"].([]any)
-	expCfg["experimentFlags"] = injectOrchestratorRolesFlagList(flags, cfg)
+	expCfg["experimentFlags"] = injectOrchestratorRolesFlagListWithOccupied(flags, cfg, occupiedKeys)
 }
 
 func appendUniqueStrings(dst []string, add []string) []string {
@@ -626,8 +1214,12 @@ func appendUniqueStrings(dst []string, add []string) []string {
 }
 
 func injectOrchestratorRolesFlagList(flags []any, cfg config.Config) []any {
-	orchKeys := enabledBYOMKeysForRole(cfg, "orchestrator")
-	execKeys := enabledBYOMKeysForRole(cfg, "executor")
+	return injectOrchestratorRolesFlagListWithOccupied(flags, cfg, nil)
+}
+
+func injectOrchestratorRolesFlagListWithOccupied(flags []any, cfg config.Config, occupiedKeys map[string]bool) []any {
+	orchKeys := enabledBYOMKeysForRoleWithOccupied(cfg, "orchestrator", occupiedKeys)
+	execKeys := enabledBYOMKeysForRoleWithOccupied(cfg, "executor", occupiedKeys)
 	var extraOrch []string
 	for _, id := range cfg.Antigravity.ExtraOrchestrators {
 		if trimmed := strings.TrimSpace(id); trimmed != "" {
@@ -699,6 +1291,10 @@ type thinkingLevelSpec struct {
 }
 
 func pickDisplayThinkingLevels(m config.ModelConfig) []thinkingLevelSpec {
+	return pickDisplayThinkingLevelsWithExtended(m, true)
+}
+
+func pickDisplayThinkingLevelsWithExtended(m config.ModelConfig, includeExtended bool) []thinkingLevelSpec {
 	if !m.Reasoning || strings.EqualFold(m.Thinking.Mode, "off") {
 		return nil
 	}
@@ -707,6 +1303,12 @@ func pickDisplayThinkingLevels(m config.ModelConfig) []thinkingLevelSpec {
 		{suffix: "medium", display: "Medium", levelNum: 2},
 		{suffix: "high", display: "High", levelNum: 3},
 		{suffix: "xhigh", display: "Extra", levelNum: 4},
+	}
+	if includeExtended {
+		want = append(want,
+			thinkingLevelSpec{suffix: "max", display: "Max", levelNum: 4},
+			thinkingLevelSpec{suffix: "ultra", display: "Ultra", levelNum: 4},
+		)
 	}
 	if len(m.Thinking.Efforts) == 0 {
 		return []thinkingLevelSpec{
@@ -741,6 +1343,13 @@ func defaultThinkingLevelNum(m config.ModelConfig) int {
 	default:
 		return 3
 	}
+}
+
+func byomDefaultThinkingLevelNum(m config.ModelConfig) int {
+	if strings.EqualFold(strings.TrimSpace(m.Thinking.DefaultLevel), "ultra") {
+		return 4
+	}
+	return defaultThinkingLevelNum(m)
 }
 
 func buildCatalogModelEntry(slot string, wireID string, m config.ModelConfig, cfg config.Config, displayName string, effortSuffix string, thinkingLevel int) map[string]any {
@@ -802,6 +1411,48 @@ func buildCatalogModelEntry(slot string, wireID string, m config.ModelConfig, cf
 		entry["thinkingLevel"] = thinkingLevel
 	}
 	return entry
+}
+
+func buildBYOMCatalogModelEntry(slot, providerID, wireID string, m config.ModelConfig, cfg config.Config, displayName, effortSuffix string, thinkingLevel int, index *router.ModelIndex) (map[string]any, bool) {
+	modelURL, safe := catalogModelURL(index, cfg, providerID, wireID, m, effortSuffix)
+	if !safe {
+		return nil, false
+	}
+	entry := buildCatalogModelEntry(slot, wireID, m, cfg, displayName, effortSuffix, thinkingLevel)
+	entry["modelUrl"] = modelURL
+	return entry, true
+}
+
+func clearPlannedBYOMEntries(modelsMap, groupedMap map[string]any, ownedModelKeys, ownedGroupKeys map[string]bool) {
+	for key := range ownedModelKeys {
+		delete(modelsMap, key)
+	}
+	for key := range ownedGroupKeys {
+		delete(groupedMap, key)
+	}
+}
+
+func removeFromAgentModelSorts(doc map[string]any, ownedKeys map[string]bool) {
+	sorts, _ := doc["agentModelSorts"].([]any)
+	for _, rawSort := range sorts {
+		sort, _ := rawSort.(map[string]any)
+		groups, _ := sort["groups"].([]any)
+		for _, rawGroup := range groups {
+			group, _ := rawGroup.(map[string]any)
+			ids, _ := group["modelIds"].([]any)
+			if len(ids) == 0 {
+				continue
+			}
+			kept := make([]any, 0, len(ids))
+			for _, id := range ids {
+				if key, ok := id.(string); ok && ownedKeys[key] {
+					continue
+				}
+				kept = append(kept, id)
+			}
+			group["modelIds"] = kept
+		}
+	}
 }
 
 func appendToAgentModelSorts(doc map[string]any, keys []string) {

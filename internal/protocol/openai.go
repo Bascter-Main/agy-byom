@@ -332,7 +332,7 @@ func mapOpenAIEffort(effort string) string {
 		return "low"
 	case "medium":
 		return "medium"
-	case "high", "xhigh", "max":
+	case "high", "xhigh", "max", "ultra":
 		return "high"
 	default:
 		return "high"

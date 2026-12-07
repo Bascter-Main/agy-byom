@@ -422,6 +422,7 @@ func applyThinkingConfig(out *AnthropicRequest, req *GeminiRequest, opts Transla
 			out.Thinking = &AnthropicThinking{Type: "disabled"}
 			return
 		}
+		explicitBudget := requestedBudget > 0 || opts.Model.Thinking.BudgetTokens > 0
 		budget := requestedBudget
 		if budget <= 0 {
 			budget = opts.Model.Thinking.BudgetTokens
@@ -429,8 +430,16 @@ func applyThinkingConfig(out *AnthropicRequest, req *GeminiRequest, opts Transla
 		if budget <= 0 {
 			budget = effortToBudget(requestedEffort)
 		}
-		if out.MaxTokens > 0 && budget >= out.MaxTokens {
-			budget = min(max(1024, out.MaxTokens/2), out.MaxTokens-1)
+		if out.MaxTokens > 0 {
+			if explicitBudget {
+				if budget >= out.MaxTokens {
+					budget = min(max(1024, out.MaxTokens/2), out.MaxTokens-1)
+				}
+			} else {
+				maxBudget := max(out.MaxTokens/2, out.MaxTokens-4096)
+				capBudget := min(max(1024, maxBudget), out.MaxTokens-1)
+				budget = min(budget, capBudget)
+			}
 		}
 		out.Thinking = &AnthropicThinking{
 			Type:         "enabled",
@@ -457,6 +466,7 @@ func clampEffort(desired string, supported []string) string {
 		"high":    4,
 		"xhigh":   5,
 		"max":     6,
+		"ultra":   7,
 	}
 	wantRank, ok := rank[desired]
 	if !ok {
@@ -490,6 +500,8 @@ func effortToBudget(effort string) int {
 		return 16384
 	case "xhigh", "max":
 		return 32768
+	case "ultra":
+		return 49152
 	default:
 		return 8192
 	}
