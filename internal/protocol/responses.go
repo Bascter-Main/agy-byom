@@ -432,7 +432,7 @@ func GeminiToResponses(req *GeminiRequest, opts ResponsesOptions) (*ResponsesReq
 		}
 		input = append(input, fallback)
 	}
-	if developerPrefix != "" {
+	if developerPrefix != "" && developerPrefix != out.Instructions {
 		prefix := ResponsesInputMessage{Type: "message", Role: "developer", Content: []ResponsesInputPart{
 			{Type: "input_text", Text: developerPrefix},
 		}}

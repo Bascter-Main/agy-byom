@@ -155,6 +155,7 @@ func TestGeminiToResponsesCodexInstructionPlacement(t *testing.T) {
 		{"cache disabled", astra, true, false, false, multipart, conversation, joined, userOnly},
 		{"cache skipped", sol, true, true, true, multipart, conversation, joined, userOnly},
 		{"regular Responses", sol, false, true, false, multipart, conversation, joined, []any{ResponsesInputMessage{Role: "user", Content: user}}},
+		{"unchanged default", astra, true, true, false, &GeminiContent{Parts: []GeminiPart{{Text: defaultInstructions}}}, conversation, defaultInstructions, userOnly},
 		{"blank system", astra, true, true, false, blank, conversation, defaultInstructions, userOnly},
 		{"system only", sol, true, true, false, multipart, nil, defaultInstructions, []any{typed("developer", joined), typed("user", "Hello")}},
 	} {
