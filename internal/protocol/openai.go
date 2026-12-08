@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -29,11 +30,12 @@ type OpenAIStreamOptions struct {
 }
 
 type OpenAIMessage struct {
-	Role       string           `json:"role"` // system, user, assistant, tool
-	Content    any              `json:"content,omitempty"`
-	ToolCalls  []OpenAIToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string           `json:"tool_call_id,omitempty"`
-	Name       string           `json:"name,omitempty"`
+	Role             string           `json:"role"` // system, user, assistant, tool
+	Content          any              `json:"content,omitempty"`
+	ReasoningContent string           `json:"reasoning_content,omitempty"`
+	ToolCalls        []OpenAIToolCall `json:"tool_calls,omitempty"`
+	ToolCallID       string           `json:"tool_call_id,omitempty"`
+	Name             string           `json:"name,omitempty"`
 }
 
 type OpenAIContentPart struct {
@@ -133,6 +135,11 @@ func GeminiToOpenAI(req *GeminiRequest, opts TranslateOptions) (*OpenAIRequest, 
 	}
 
 	maxOut := resolveMaxOutputTokens(req, opts)
+	toolCtx := NewToolResponseContext(req)
+	cache := opts.ReplayCache
+	if cache == nil {
+		cache = DefaultReplayCache
+	}
 
 	out := &OpenAIRequest{
 		Model:               opts.Model.ID,
@@ -143,20 +150,20 @@ func GeminiToOpenAI(req *GeminiRequest, opts TranslateOptions) (*OpenAIRequest, 
 		out.StreamOptions = &OpenAIStreamOptions{IncludeUsage: true}
 	}
 
-	// 1. System prompt
+	// 1. Keep the IDE instruction before model-specific guidance.
+	var systemTexts []string
 	if sys := req.EffectiveSystem(); sys != nil {
-		var texts []string
 		for _, p := range sys.Parts {
 			if strings.TrimSpace(p.Text) != "" {
-				texts = append(texts, p.Text)
+				systemTexts = append(systemTexts, p.Text)
 			}
 		}
-		if len(texts) > 0 {
-			out.Messages = append(out.Messages, OpenAIMessage{
-				Role:    "system",
-				Content: strings.Join(texts, "\n\n"),
-			})
-		}
+	}
+	if prompt := strings.TrimSpace(opts.Model.SystemPrompt); prompt != "" {
+		systemTexts = append(systemTexts, prompt)
+	}
+	if len(systemTexts) > 0 {
+		out.Messages = append(out.Messages, OpenAIMessage{Role: "system", Content: strings.Join(systemTexts, "\n\n")})
 	}
 
 	// 2. Tools & tool_choice (only emit tool_choice when tools are present)
@@ -209,14 +216,52 @@ func GeminiToOpenAI(req *GeminiRequest, opts TranslateOptions) (*OpenAIRequest, 
 	for msgIdx, c := range req.Contents {
 		role := normalizeRole(c.Role)
 		var textParts []string
+		var thoughtParts []string
 		var multiParts []OpenAIContentPart
 		var toolCalls []OpenAIToolCall
 		var toolMsgs []OpenAIMessage
 		hasMedia := false
+		var addVisiblePart func(GeminiPart, int)
+		addVisiblePart = func(p GeminiPart, depth int) {
+			addText := func(text string) {
+				textParts = append(textParts, text)
+				multiParts = append(multiParts, OpenAIContentPart{Type: "text", Text: text})
+			}
+			switch {
+			case p.Thought:
+				return
+			case p.FunctionResponse != nil:
+				if len(p.FunctionResponse.Response) > 0 {
+					addText(serializeToolResponse(p.FunctionResponse.Response))
+				}
+				if depth < 4 {
+					for _, nested := range p.FunctionResponse.Parts {
+						addVisiblePart(nested, depth+1)
+					}
+				}
+			case p.InlineData != nil && isMimePrefix(p.InlineData.MimeType, "image/") && opts.Model.SupportsMedia("image"):
+				hasMedia = true
+				multiParts = append(multiParts, OpenAIContentPart{Type: "image_url", ImageURL: &OpenAIImageURL{URL: fmt.Sprintf("data:%s;base64,%s", p.InlineData.MimeType, p.InlineData.Data)}})
+			case p.InlineData != nil:
+				addText(fmt.Sprintf("[Attached inline media (%s) — not supported by selected model or transport]", p.InlineData.MimeType))
+			case p.FileData != nil && strings.TrimSpace(p.FileData.FileURI) == "":
+				return
+			case p.FileData != nil && isMimePrefix(p.FileData.MimeType, "image/") && opts.Model.SupportsMedia("image") && strings.TrimSpace(p.FileData.FileURI) != "":
+				hasMedia = true
+				multiParts = append(multiParts, OpenAIContentPart{Type: "image_url", ImageURL: &OpenAIImageURL{URL: p.FileData.FileURI}})
+			case p.FileData != nil:
+				addText(fmt.Sprintf("[Attached file (%s) — not supported by selected model or transport]", p.FileData.MimeType))
+			case p.Text != "":
+				addText(p.Text)
+			}
+		}
 
 		for partIdx, p := range c.Parts {
 			switch {
 			case p.Thought:
+				if role == "assistant" && p.Text != "" {
+					thoughtParts = append(thoughtParts, p.Text)
+				}
 				continue
 			case p.FunctionCall != nil:
 				callSeq++
@@ -255,48 +300,40 @@ func GeminiToOpenAI(req *GeminiRequest, opts TranslateOptions) (*OpenAIRequest, 
 					Name:       p.FunctionResponse.Name,
 					Content:    serializeToolResponse(p.FunctionResponse.Response),
 				})
-			case p.InlineData != nil && isMimePrefix(p.InlineData.MimeType, "image/"):
-				hasMedia = true
-				multiParts = append(multiParts, OpenAIContentPart{
-					Type:     "image_url",
-					ImageURL: &OpenAIImageURL{URL: fmt.Sprintf("data:%s;base64,%s", p.InlineData.MimeType, p.InlineData.Data)},
-				})
-			case p.InlineData != nil:
-				note := fmt.Sprintf("[Attached inline media (%s, %d base64 bytes) — not supported by OpenAI-compatible text/image transport]", p.InlineData.MimeType, len(p.InlineData.Data))
-				textParts = append(textParts, note)
-				multiParts = append(multiParts, OpenAIContentPart{Type: "text", Text: note})
-			case p.FileData != nil:
-				if isMimePrefix(p.FileData.MimeType, "image/") && strings.TrimSpace(p.FileData.FileURI) != "" {
-					hasMedia = true
-					multiParts = append(multiParts, OpenAIContentPart{
-						Type:     "image_url",
-						ImageURL: &OpenAIImageURL{URL: p.FileData.FileURI},
-					})
-				} else if strings.TrimSpace(p.FileData.FileURI) != "" {
-					note := fmt.Sprintf("[Attached file (%s): %s]", p.FileData.MimeType, p.FileData.FileURI)
-					textParts = append(textParts, note)
-					multiParts = append(multiParts, OpenAIContentPart{Type: "text", Text: note})
+				for _, nested := range p.FunctionResponse.Parts {
+					addVisiblePart(nested, 1)
 				}
-			case p.Text != "":
-				textParts = append(textParts, p.Text)
-				multiParts = append(multiParts, OpenAIContentPart{Type: "text", Text: p.Text})
+			default:
+				addVisiblePart(p, 0)
 			}
 		}
 
 		if len(toolCalls) > 0 {
-			msg := OpenAIMessage{Role: "assistant", ToolCalls: toolCalls}
-			if len(textParts) > 0 {
+			msg := OpenAIMessage{Role: "assistant", ToolCalls: toolCalls, ReasoningContent: strings.Join(thoughtParts, "")}
+			if role == "assistant" && msg.ReasoningContent == "" {
+				for _, tc := range toolCalls {
+					args := NormalizeOutgoingToolCall(tc.Function.Name, decodeToolArgs(tc.Function.Arguments), toolCtx)
+					if thought := cache.lookupOpenAIReasoning(toolCtx.SessionScope, opts.TargetRef, tc.ID, tc.Function.Name, args); thought != "" {
+						msg.ReasoningContent = thought
+						break
+					}
+				}
+			}
+			if len(toolMsgs) == 0 && len(textParts) > 0 {
 				msg.Content = strings.Join(textParts, "\n")
 			}
 			out.Messages = append(out.Messages, msg)
-		} else if hasMedia {
-			out.Messages = append(out.Messages, OpenAIMessage{Role: role, Content: multiParts})
-		} else if len(textParts) > 0 {
-			out.Messages = append(out.Messages, OpenAIMessage{Role: role, Content: strings.Join(textParts, "\n")})
 		}
-
 		if len(toolMsgs) > 0 {
 			out.Messages = append(out.Messages, toolMsgs...)
+			role = "user"
+		}
+		if len(toolCalls) == 0 || len(toolMsgs) > 0 {
+			if hasMedia {
+				out.Messages = append(out.Messages, OpenAIMessage{Role: role, Content: multiParts})
+			} else if len(textParts) > 0 {
+				out.Messages = append(out.Messages, OpenAIMessage{Role: role, Content: strings.Join(textParts, "\n")})
+			}
 		}
 	}
 
@@ -310,7 +347,7 @@ func GeminiToOpenAI(req *GeminiRequest, opts TranslateOptions) (*OpenAIRequest, 
 		}
 	}
 
-	if opts.Model.Reasoning && !strings.EqualFold(opts.Model.Thinking.Mode, "off") {
+	if opts.Model.Reasoning && !thinkingOff(opts.Model.Thinking.Mode) {
 		effort := strings.ToLower(strings.TrimSpace(opts.EffortOverride))
 		if effort == "" && req.GenerationConfig != nil && req.GenerationConfig.ThinkingConfig != nil {
 			effort = strings.ToLower(strings.TrimSpace(req.GenerationConfig.ThinkingConfig.ThinkingLevel))
@@ -318,7 +355,7 @@ func GeminiToOpenAI(req *GeminiRequest, opts TranslateOptions) (*OpenAIRequest, 
 		if effort == "" {
 			effort = strings.ToLower(strings.TrimSpace(opts.Model.Thinking.DefaultLevel))
 		}
-		if effort != "" && !strings.EqualFold(effort, "off") {
+		if effort != "" && !thinkingOff(effort) {
 			out.ReasoningEffort = mapOpenAIEffort(effort)
 		}
 	}
@@ -350,10 +387,56 @@ func ValidateOpenAIUnary(resp *OpenAIResponse) error {
 	return nil
 }
 
-// OpenAIUnaryToGemini converts a Chat Completions response to Gemini. An
-// optional trailing *ToolResponseContext normalizes outgoing tool calls.
-func OpenAIUnaryToGemini(resp *OpenAIResponse, modelLabel string, toolCtxs ...*ToolResponseContext) (*GeminiResponse, UsageSnapshot) {
-	toolCtx := firstToolResponseContext(toolCtxs)
+var (
+	dsmlInvokePattern  = regexp.MustCompile(`(?s)<DSML\|invoke name="([^"]+)">(.*?)</DSML\|invoke>`)
+	dsmlParamPattern   = regexp.MustCompile(`(?s)<DSML\|parameter name="([^"]+)"(?: string="([^"]+)")?>(.*?)</DSML\|parameter>`)
+	dsmlWrapperPattern = regexp.MustCompile(`(?s)<DSML\|tool_calls>(.*?)</DSML\|tool_calls>`)
+)
+
+// parseDSMLToolCalls recognizes the provider's text-encoded tool-call fallback.
+// Unmatched or incomplete markup is left untouched.
+func parseDSMLToolCalls(text string) (string, []GeminiFunctionCall) {
+	matches := dsmlInvokePattern.FindAllStringSubmatchIndex(text, -1)
+	if len(matches) == 0 {
+		return text, nil
+	}
+	var clean strings.Builder
+	var calls []GeminiFunctionCall
+	last := 0
+	for _, match := range matches {
+		clean.WriteString(text[last:match[0]])
+		name := text[match[2]:match[3]]
+		body := text[match[4]:match[5]]
+		args := map[string]any{}
+		for _, param := range dsmlParamPattern.FindAllStringSubmatch(body, -1) {
+			value := strings.TrimSpace(param[3])
+			var parsed any = value
+			if param[2] != "true" {
+				if err := json.Unmarshal([]byte(value), &parsed); err != nil {
+					parsed = value
+				}
+			}
+			args[param[1]] = parsed
+		}
+		calls = append(calls, GeminiFunctionCall{Name: name, Args: args})
+		last = match[1]
+	}
+	clean.WriteString(text[last:])
+	return dsmlWrapperPattern.ReplaceAllString(clean.String(), "${1}"), calls
+}
+
+// OpenAIUnaryToGemini converts a Chat Completions response to Gemini.
+// Optional trailing arguments are a *ReplayCache and/or a *ToolResponseContext.
+func OpenAIUnaryToGemini(resp *OpenAIResponse, modelLabel string, extras ...any) (*GeminiResponse, UsageSnapshot) {
+	toolCtx := firstToolResponseContext(toolContextsFromExtras(extras))
+	cache := replayCacheFromExtras(extras)
+	if cache == nil {
+		cache = DefaultReplayCache
+	}
+	var sessionScope string
+	if toolCtx != nil {
+		sessionScope = toolCtx.SessionScope
+	}
 	var usage UsageSnapshot
 	usage.ResponseID = resp.ID
 	if resp.Usage != nil {
@@ -383,12 +466,27 @@ func OpenAIUnaryToGemini(resp *OpenAIResponse, modelLabel string, toolCtxs ...*T
 			if thought != "" {
 				parts = append(parts, GeminiPart{Text: thought, Thought: true})
 			}
-			if ch.Message.Content != "" {
-				parts = append(parts, GeminiPart{Text: ch.Message.Content})
+			content := ch.Message.Content
+			var dsmlCalls []GeminiFunctionCall
+			if len(ch.Message.ToolCalls) == 0 && content != "" {
+				content, dsmlCalls = parseDSMLToolCalls(content)
+				if len(dsmlCalls) > 0 {
+					finish = "STOP"
+				}
+			}
+			if content != "" {
+				parts = append(parts, GeminiPart{Text: content})
+			}
+			for _, fc := range dsmlCalls {
+				fc.Args = NormalizeOutgoingToolCall(fc.Name, fc.Args, toolCtx)
+				cache.storeOpenAIReasoning(sessionScope, modelLabel, "", fc.Name, fc.Args, thought)
+				call := fc
+				parts = append(parts, GeminiPart{ThoughtSignature: PlaceholderThoughtSignature, FunctionCall: &call})
 			}
 			for _, tc := range ch.Message.ToolCalls {
 				args := decodeToolArgs(tc.Function.Arguments)
 				args = NormalizeOutgoingToolCall(tc.Function.Name, args, toolCtx)
+				cache.storeOpenAIReasoning(sessionScope, modelLabel, tc.ID, tc.Function.Name, args, thought)
 				parts = append(parts, GeminiPart{
 					ThoughtSignature: PlaceholderThoughtSignature,
 					FunctionCall: &GeminiFunctionCall{
@@ -413,10 +511,18 @@ func OpenAIUnaryToGemini(resp *OpenAIResponse, modelLabel string, toolCtxs ...*T
 	}, usage
 }
 
-// StreamOpenAIToGemini reads a Chat Completions SSE stream. An optional
-// trailing *ToolResponseContext normalizes outgoing tool calls.
-func StreamOpenAIToGemini(src io.Reader, modelLabel string, emitChunk func(*GeminiResponse) error, toolCtxs ...*ToolResponseContext) (UsageSnapshot, error) {
-	toolCtx := firstToolResponseContext(toolCtxs)
+// StreamOpenAIToGemini reads a Chat Completions SSE stream. Optional trailing
+// arguments mirror OpenAIUnaryToGemini.
+func StreamOpenAIToGemini(src io.Reader, modelLabel string, emitChunk func(*GeminiResponse) error, extras ...any) (UsageSnapshot, error) {
+	toolCtx := firstToolResponseContext(toolContextsFromExtras(extras))
+	cache := replayCacheFromExtras(extras)
+	if cache == nil {
+		cache = DefaultReplayCache
+	}
+	var sessionScope string
+	if toolCtx != nil {
+		sessionScope = toolCtx.SessionScope
+	}
 	var usage UsageSnapshot
 	type accTool struct {
 		id   string
@@ -425,8 +531,39 @@ func StreamOpenAIToGemini(src io.Reader, modelLabel string, emitChunk func(*Gemi
 	}
 	tools := map[int]*accTool{}
 	var finishReason string
+	var allThought strings.Builder
+	cacheThought := true
+	var pendingPrefix string
+	var heldText strings.Builder
+	holdingDSML := false
+	dsmlDisabled := false
 	sawValidEvent := false
 	var lastMalformed string
+
+	emitText := func(text string) error {
+		if text == "" {
+			return nil
+		}
+		return emitChunk(&GeminiResponse{
+			ResponseID: usage.ResponseID, ModelVersion: modelLabel,
+			Candidates: []GeminiCandidate{{Index: 0, Content: &GeminiContent{Role: "model", Parts: []GeminiPart{{Text: text}}}}},
+		})
+	}
+
+	holdDSML := func(text string) error {
+		const maxDSMLBytes = 4 << 20
+		if len(text) > maxDSMLBytes-heldText.Len() {
+			if err := emitText(heldText.String()); err != nil {
+				return err
+			}
+			heldText.Reset()
+			holdingDSML = false
+			dsmlDisabled = true
+			return emitText(text)
+		}
+		heldText.WriteString(text)
+		return nil
+	}
 
 	scanner := bufio.NewScanner(src)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -487,6 +624,14 @@ func StreamOpenAIToGemini(src io.Reader, modelLabel string, emitChunk func(*Gemi
 			thought = ch.Delta.Reasoning
 		}
 		if thought != "" {
+			if cacheThought {
+				if len(thought) > maxOpenAIReasoningBytes-allThought.Len() {
+					allThought.Reset()
+					cacheThought = false
+				} else {
+					allThought.WriteString(thought)
+				}
+			}
 			if err := emitChunk(&GeminiResponse{
 				ResponseID:   usage.ResponseID,
 				ModelVersion: modelLabel,
@@ -498,16 +643,53 @@ func StreamOpenAIToGemini(src io.Reader, modelLabel string, emitChunk func(*Gemi
 				return usage, err
 			}
 		}
-		if ch.Delta.Content != "" {
-			if err := emitChunk(&GeminiResponse{
-				ResponseID:   usage.ResponseID,
-				ModelVersion: modelLabel,
-				Candidates: []GeminiCandidate{{
-					Index:   0,
-					Content: &GeminiContent{Role: "model", Parts: []GeminiPart{{Text: ch.Delta.Content}}},
-				}},
-			}); err != nil {
+		if len(ch.Delta.ToolCalls) > 0 && !dsmlDisabled {
+			pending := pendingPrefix
+			if holdingDSML {
+				pending = heldText.String()
+			}
+			if err := emitText(pending); err != nil {
 				return usage, err
+			}
+			pendingPrefix = ""
+			heldText.Reset()
+			holdingDSML = false
+			dsmlDisabled = true
+		}
+		if ch.Delta.Content != "" {
+			if dsmlDisabled {
+				if err := emitText(ch.Delta.Content); err != nil {
+					return usage, err
+				}
+			} else if holdingDSML {
+				if err := holdDSML(ch.Delta.Content); err != nil {
+					return usage, err
+				}
+			} else {
+				const marker = "<DSML|"
+				text := pendingPrefix + ch.Delta.Content
+				end := len(text)
+				if index := strings.Index(text, marker); index >= 0 {
+					pendingPrefix = ""
+					holdingDSML = true
+					if err := emitText(text[:index]); err != nil {
+						return usage, err
+					}
+					if err := holdDSML(text[index:]); err != nil {
+						return usage, err
+					}
+				} else {
+					for n := min(len(marker)-1, len(text)); n > 0; n-- {
+						if strings.HasSuffix(text, marker[:n]) {
+							end -= n
+							break
+						}
+					}
+					pendingPrefix = text[end:]
+					if err := emitText(text[:end]); err != nil {
+						return usage, err
+					}
+				}
 			}
 		}
 		for i, tc := range ch.Delta.ToolCalls {
@@ -544,6 +726,34 @@ func StreamOpenAIToGemini(src io.Reader, modelLabel string, emitChunk func(*Gemi
 		return usage, fmt.Errorf("upstream openai stream ended without any valid chunks")
 	}
 
+	// The candidate tail is retained until the provider finishes: a native tool
+	// call takes precedence over DSML, and incomplete markers remain plain text.
+	tail := pendingPrefix
+	if holdingDSML {
+		tail = heldText.String()
+	}
+	var dsmlCalls []GeminiFunctionCall
+	if len(tools) == 0 && holdingDSML {
+		tail, dsmlCalls = parseDSMLToolCalls(tail)
+		if len(dsmlCalls) > 0 {
+			finishReason = "stop"
+		}
+	}
+	if err := emitText(tail); err != nil {
+		return usage, err
+	}
+	for _, fc := range dsmlCalls {
+		fc.Args = NormalizeOutgoingToolCall(fc.Name, fc.Args, toolCtx)
+		cache.storeOpenAIReasoning(sessionScope, modelLabel, "", fc.Name, fc.Args, allThought.String())
+		call := fc
+		if err := emitChunk(&GeminiResponse{
+			ResponseID: usage.ResponseID, ModelVersion: modelLabel,
+			Candidates: []GeminiCandidate{{Index: 0, Content: &GeminiContent{Role: "model", Parts: []GeminiPart{{ThoughtSignature: PlaceholderThoughtSignature, FunctionCall: &call}}}}},
+		}); err != nil {
+			return usage, err
+		}
+	}
+
 	// Emit assembled tool calls in sorted index order before final stop chunk
 	indices := make([]int, 0, len(tools))
 	for idx := range tools {
@@ -557,6 +767,7 @@ func StreamOpenAIToGemini(src io.Reader, modelLabel string, emitChunk func(*Gemi
 		}
 		args := decodeToolArgs(at.args.String())
 		args = NormalizeOutgoingToolCall(at.name, args, toolCtx)
+		cache.storeOpenAIReasoning(sessionScope, modelLabel, at.id, at.name, args, allThought.String())
 		if err := emitChunk(&GeminiResponse{
 			ResponseID:   usage.ResponseID,
 			ModelVersion: modelLabel,
@@ -659,6 +870,9 @@ func sanitizeOpenAIMessages(messages []OpenAIMessage) []OpenAIMessage {
 				}
 			}
 			m.ToolCalls = kept
+			if len(m.ToolCalls) == 0 {
+				m.ReasoningContent = ""
+			}
 			if len(notes) > 0 {
 				prefix := strings.Join(notes, "\n")
 				if s, ok := m.Content.(string); ok && strings.TrimSpace(s) != "" {

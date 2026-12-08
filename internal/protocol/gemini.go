@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"strings"
@@ -103,6 +104,37 @@ func (r *GeminiRequest) EffectiveSystem() *GeminiContent {
 type GeminiContent struct {
 	Role  string       `json:"role,omitempty"`
 	Parts []GeminiPart `json:"parts"`
+
+	// Records whether wire parts contained fields discarded by GeminiPart.
+	// Used only for strict plain-text compaction classification.
+	nonPlainTextJSON bool
+}
+
+func (c *GeminiContent) UnmarshalJSON(data []byte) error {
+	type contentAlias GeminiContent
+	var value contentAlias
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	var wire struct {
+		Parts []json.RawMessage `json:"parts"`
+	}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	for _, raw := range wire.Parts {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return err
+		}
+		text, ok := fields["text"]
+		text = bytes.TrimSpace(text)
+		if !ok || len(fields) != 1 || len(text) == 0 || text[0] != '"' {
+			value.nonPlainTextJSON = true
+		}
+	}
+	*c = GeminiContent(value)
+	return nil
 }
 
 type GeminiPart struct {
@@ -135,6 +167,7 @@ type GeminiFunctionResponse struct {
 	ID       string         `json:"id,omitempty"`
 	Name     string         `json:"name"`
 	Response map[string]any `json:"response"`
+	Parts    []GeminiPart   `json:"parts,omitempty"`
 }
 
 type GeminiTool struct {

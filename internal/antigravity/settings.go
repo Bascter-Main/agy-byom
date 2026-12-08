@@ -325,7 +325,7 @@ func applyCustomModelsWithChange(cfg config.Config, path string) (bool, error) {
 		doc := map[string]any{}
 		var origRaw []byte
 		fileExisted := false
-		if raw, rerr := os.ReadFile(path); rerr == nil {
+		if raw, rerr := readFileRetry(path); rerr == nil {
 			origRaw = raw
 			fileExisted = true
 			if uerr := json.Unmarshal(raw, &doc); uerr != nil {
@@ -382,7 +382,7 @@ func applyCustomModelsWithChange(cfg config.Config, path string) (bool, error) {
 		if len(desired) == 0 {
 			return changed, nil
 		}
-		raw, rerr := os.ReadFile(path)
+		raw, rerr := readFileRetry(path)
 		if rerr != nil {
 			if errors.Is(rerr, os.ErrNotExist) && attempt < maxAttempts-1 {
 				continue
@@ -460,7 +460,7 @@ func RemoveSync(cfg config.Config) (SyncStatus, error) {
 // ends up empty. A missing file, or one without customModelsConfig, is left
 // alone. Callers hold the sync lock.
 func removeCustomModelsWithChange(cfg config.Config, path string) (bool, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := readFileRetry(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
@@ -649,7 +649,7 @@ func writeJSONAtomicIfChanged(path string, doc any) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if existing, rerr := os.ReadFile(path); rerr == nil && bytes.Equal(existing, b) {
+	if existing, rerr := readFileRetry(path); rerr == nil && bytes.Equal(existing, b) {
 		return false, nil
 	}
 	if err := writeBytesAtomic(path, b); err != nil {

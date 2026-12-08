@@ -47,7 +47,10 @@ Section 6 of [Antigravity's Additional Terms](https://antigravity.google/terms/)
 - **Orchestrator + Executor + `/swarm`:** mix BYOM with native models freely; a bounded server-side `ReplayCache` replaces Gemini's `thoughtSignature`, avoiding cross-model `INVALID_THOUGHT_SIGNATURE` 400 errors.
 - **Opt-in subagent routing & extended thinking efforts:** route 9 recognized subagent modes (`Research`, `Browser`, `Self`, `Swarm`, `Image generator`, `Run workflow`, `Teamwork`, `Boost`, `Find skills`) to tailored models/efforts with `BySubagent` stats in Studio, use `max`/`ultra` thinking efforts with provider-aware clamping, and list up to 979 catalog placeholder slots.
 - **5-tab BYOM Studio** (`Models`, `Usage`, `Connect`, `More`, `Advanced`) styled from Antigravity's own theme tokens — instant model toggles, per-provider stats, also in a browser at `/studio`.
-- **Local LLMs + MCP + update notifications:** auto-detect Ollama / LM Studio / vLLM / llama.cpp, real tool-call tests (`Test tools`), read-only telemetry (`byom_status`, `byom_stats`, `byom_routes`), and new-release alerts in Studio, MCP, and CLI.
+- **Local LLMs + MCP + update notifications:** auto-detect Ollama / LM Studio / vLLM / llama.cpp, real tool-call tests (`Test tools`), read-only telemetry and model listing (`byom_status`, `byom_stats`, `byom_routes`, `byom_models`), independent text generation via `byom_delegate`, and new-release alerts in Studio, MCP, and CLI.
+- **Model context & costs:** configure a model system prompt, compaction effort/threshold, and per-million-token pricing. Context is trimmed automatically to fit, unless `antigravity.disableContextTrim` is enabled. Reference API equivalent and configured-pricing estimated cost are separate estimates, not invoices; missing pricing does not mean actual cost is zero.
+- **Redacted config transfer:** export JSON or base64, then import with merge or replace. Credential values and local access-control flags are cleared in exports; existing secrets are preserved only for matching existing providers at the same origin.
+- **Experimental per-model checkpointer:** opt-in BYOM catalog experiment `CASCADE_USE_EXPERIMENT_CHECKPOINTER`; not live-IDE-verified. Compaction supports model/routing effort overrides including `off` and `none`; OpenAI-compatible requests omit the effort field for those values rather than guaranteeing upstream reasoning is disabled.
 
 ## Screenshots
 
@@ -108,7 +111,7 @@ The gateway also checks for updates on its own: BYOM Studio shows a dismissible 
 ### Using BYOM Studio
 
 1. Open **BYOM Studio** → **Connect** and pick a source:
-   - **Add API provider:** choose a preset (OpenAI, OpenAI Responses, Anthropic, OpenRouter, DeepSeek, Groq, Together, Fireworks, Google AI Studio, Qwen, Z.ai/GLM, Kimi, Kiro, Ollama, LM Studio), enter Base URL + API key, then **Fetch models** and **Test** / **Test tools**.
+   - **Add API provider:** choose a preset (`agy-byom presets --json` lists them), enter Base URL + API key, then **Fetch models** and **Test** / **Test tools**. Workers AI also needs its account ID; presets without a default model require one to be added.
    - **Kiro subscription:** click **+ Sign in to Kiro** (Google, GitHub, AWS Builder ID, or IAM Identity Center), reuse an existing `kiro-cli` / Kiro IDE sign-in, or paste a `ksk_…` API key, then **Fetch models**. The card shows the account's plan and live credit use (`163.47 / 1,000 credits · 16.3% used`) with the next reset and **Refresh credits**; the same quota appears in `Usage`.
    - **Detect local:** scan localhost for running Ollama, LM Studio, vLLM, or llama.cpp servers.
    - **ChatGPT Sign-in:** **+ Add account** (or **Import `~/.codex`**) → **Fetch & add models**; add multiple accounts for automatic rotation.
@@ -119,15 +122,18 @@ Prefer a browser tab? The same page is served at `http://127.0.0.1:24180/studio`
 ### Using the CLI (non-interactive, `--json`)
 
 ```bash
+agy-byom presets --json                               # current provider preset keys
 agy-byom detect-local --add --sync --json            # find & add local runtimes
 agy-byom add-provider --preset openrouter --api-key-env OPENROUTER_API_KEY \
   --model anthropic/claude-sonnet-4.5 --sync --json  # secrets via env, not shell history
 agy-byom test-tools --provider openrouter --model anthropic/claude-sonnet-4.5 --json
 agy-byom chatgpt login && agy-byom chatgpt models --add --sync
 agy-byom doctor --json                               # health, sync state, live probes
+agy-byom export-config --format json --out config-export.json
+agy-byom import-config --file config-export.json --mode merge --sync
 ```
 
-Supported `--preset` values: `anthropic`, `openai`, `openai-responses`, `openrouter`, `deepseek`, `groq`, `together`, `fireworks`, `gemini`, `qwen`, `zai`, `kimi`, `kiro`, `ollama`, `lmstudio`, `chatgpt`.
+Run `agy-byom presets --json` for the full list. It includes Anthropic, OpenAI, OpenRouter, DeepSeek, Groq, Together, Fireworks, Gemini, Qwen/DashScope, Z.ai, Kimi, Kiro, Ollama, LM Studio, vLLM, llama.cpp, ChatGPT, NVIDIA, Mistral/Codestral, Cerebras, SambaNova, SiliconFlow, Novita, Hugging Face, xAI, MiniMax, OpenCode and Workers AI. Supply `--model` when a preset has no default, and `--account-id` for Workers AI.
 
 ## CLI commands
 
@@ -136,14 +142,16 @@ All commands take the `agy-byom` prefix:
 | Command | Purpose |
 |---|---|
 | `serve` | Run the loopback gateway (`127.0.0.1:24180`) |
-| `add-provider` / `detect-local [--add] [--sync]` | Add providers / scan local runtimes non-interactively |
+| `presets [--json]` | List available provider preset keys |
+| `add-provider` / `detect-local [--add] [--sync]` | Add providers / scan local runtimes non-interactively (`--account-id` for Workers AI) |
+| `export-config` / `import-config` | Export redacted JSON/base64; import with merge or replace |
 | `test-tools --provider <id>` | Verify function calling against Antigravity's tool format |
 | `chatgpt <login\|status\|models\|use\|logout>` | Manage ChatGPT OAuth accounts, pool rotation, and models |
 | `agy [--model ...]` | Isolated `agy` CLI session routed through the gateway |
 | `sync-antigravity [--remove] [--unlock-orchestrator]` | Apply or remove integration across App 2.0, IDE, and CLI |
 | `status` / `doctor [--json]` / `check-update` | Live status, upstream probes, and update check |
 | `install` / `uninstall [--purge]` / `install-plugin` | Manage the service, integrations, and Studio plugin |
-| `mcp` | Read-only stdio MCP server (`byom_status`, `byom_stats`, `byom_routes`) |
+| `mcp` | Stdio MCP: read-only `byom_status`, `byom_stats`, `byom_routes`, `byom_models`; `byom_delegate` performs independent text-only generation without history or tools and may incur inference costs |
 
 ## Optional BYOM Orchestrator support
 

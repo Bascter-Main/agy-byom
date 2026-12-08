@@ -12,6 +12,7 @@ import (
 
 	"agy-byom/internal/auth"
 	"agy-byom/internal/config"
+	"agy-byom/internal/protocol"
 	"agy-byom/internal/router"
 	"agy-byom/internal/telemetry"
 )
@@ -918,5 +919,39 @@ func TestProxyCapsOutputToContextHeadroom(t *testing.T) {
 	}
 	if gotMax != 1892 {
 		t.Fatalf("upstream max_tokens = %v, want 1892 (context headroom)", gotMax)
+	}
+}
+
+func TestProxyCompactionIgnoresExplicitEffortAndSkipsCache(t *testing.T) {
+	payloads := make(chan string, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		payloads <- string(body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"msg","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}`)
+	}))
+	defer upstream.Close()
+	srv := geminiProxyTestServer(t, "anthropic-messages", upstream.URL, config.ModelConfig{
+		ID: "compact-model", Alias: "compact-model", Enabled: true, Reasoning: true,
+		ContextWindow: 100000, MaxTokens: 8192, DefaultMaxOut: 8192,
+		Thinking: config.ThinkingConfig{Mode: "anthropic-adaptive", DefaultLevel: "high"},
+	})
+	cfg := srv.store.Get()
+	cfg.Routing.BackgroundGuard = false
+	cfg.Routing.CompactionEffort = "low"
+	cfg.Routing.PromptCacheControl = true
+	if err := srv.store.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	prompt := "Your main task now is to generate a continuation summary of this session. Another agent will read ONLY this summary to continue the work. " + strings.Repeat("history ", 3000) + " 1. Outstanding User Requests 2. User Knowledge 3. Work Accomplished 4. Model Knowledge 5. Files and Code 6. Current Work and Next Steps Do not call any tools. You must respond directly with the summary without calling any tools or attempting further investigation."
+	body, _ := json.Marshal(protocol.GeminiRequest{SystemInstruction: &protocol.GeminiContent{Parts: []protocol.GeminiPart{{Text: "system"}}}, Contents: []protocol.GeminiContent{{Role: "user", Parts: []protocol.GeminiPart{{Text: prompt}}}}})
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1beta/models/compact-model@high:generateContent", strings.NewReader(string(body))))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	payload := <-payloads
+	if !strings.Contains(payload, `"effort":"low"`) || strings.Contains(payload, "cache_control") {
+		t.Fatalf("compaction did not use low effort or skip prompt cache: %s", payload[:min(len(payload), 500)])
 	}
 }

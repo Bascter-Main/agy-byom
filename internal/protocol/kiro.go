@@ -238,6 +238,19 @@ func BuildKiroRequest(req *AnthropicRequest, model, profile string, thinking boo
 					u.Images = append(u.Images, img)
 				}
 			case "tool_result":
+				if blocks, ok := structuredToolResultBlocks(p.Content); ok {
+					for _, block := range blocks {
+						if block.Type != "image" || block.Source == nil || block.Source.Type != "base64" || !isMimePrefix(block.Source.MediaType, "image/") || block.Source.Data == "" {
+							continue
+						}
+						if _, err := base64.StdEncoding.Strict().DecodeString(block.Source.Data); err != nil {
+							continue
+						}
+						img := kiroImage{Format: kiroImageFormat(block.Source.MediaType)}
+						img.Source.Bytes = block.Source.Data
+						u.Images = append(u.Images, img)
+					}
+				}
 				out := kiroResultText(p.Content)
 				if len(out) > kiroResultLimit {
 					out = out[:kiroResultLimit] + "\n… (cut)"
@@ -429,18 +442,7 @@ func kiroToolInput(v any) json.RawMessage {
 }
 
 func kiroResultText(v any) string {
-	switch t := v.(type) {
-	case nil:
-		return ""
-	case string:
-		return t
-	default:
-		b, err := json.Marshal(t)
-		if err != nil {
-			return fmt.Sprint(t)
-		}
-		return string(b)
-	}
+	return toolResultContentText(v, "")
 }
 
 func hasKiroCall(calls []kiroToolUse, id string) bool {

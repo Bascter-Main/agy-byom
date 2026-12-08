@@ -1261,6 +1261,46 @@ func byomDefaultThinkingLevelNum(m config.ModelConfig) int {
 	return thinkingLevelNumForSuffix(resolveFlatThinkingSuffix(m, pickDisplayThinkingLevels(m)))
 }
 
+func nativeCheckpointConfig(m config.ModelConfig, cfg config.Config) (rawJSON string, hasThreshold bool, ok bool) {
+	if !cfg.Antigravity.NativeCheckpointer || m.ContextWindow <= 0 || m.MaxTokens <= 0 || m.ContextWindow <= m.MaxTokens {
+		return "", false, false
+	}
+	checkpoint := struct {
+		UseLastPlannerModel bool `json:"useLastPlannerModel,omitempty"`
+		MaxOutputTokens     int  `json:"maxOutputTokens,omitempty"`
+		TokenThreshold      int  `json:"tokenThreshold,omitempty"`
+		MaxTokenLimit       int  `json:"maxTokenLimit,omitempty"`
+	}{}
+	effort := strings.ToLower(strings.TrimSpace(m.CompactionEffort))
+	if effort == "" {
+		effort = strings.ToLower(strings.TrimSpace(cfg.Routing.CompactionEffort))
+	}
+	switch effort {
+	case "none", "off", "minimal", "low", "medium", "high", "xhigh":
+		checkpoint.UseLastPlannerModel = true
+		checkpoint.MaxOutputTokens = min(8192, m.MaxTokens)
+	}
+	pct := m.CompactionThresholdPct
+	if pct >= 10 && pct <= 90 {
+		limit := m.ContextWindow - m.MaxTokens - 1024
+		threshold := (m.ContextWindow/100)*pct + (m.ContextWindow%100)*pct/100
+		threshold = min(threshold, limit)
+		if limit >= 50000 && threshold >= 1024 {
+			checkpoint.TokenThreshold = threshold
+			checkpoint.MaxTokenLimit = limit
+			hasThreshold = true
+		}
+	}
+	if !checkpoint.UseLastPlannerModel && !hasThreshold {
+		return "", false, false
+	}
+	raw, err := json.Marshal(checkpoint)
+	if err != nil {
+		return "", false, false
+	}
+	return string(raw), hasThreshold, true
+}
+
 func buildCatalogModelEntry(slot string, modelURL string, m config.ModelConfig, cfg config.Config, displayName string, thinkingLevel int) map[string]any {
 	supportsImg := m.SupportsMedia("image") || cfg.Routing.MultimodalAutoRoute
 	supportsVid := m.SupportsMedia("video") || cfg.Routing.MultimodalAutoRoute
@@ -1290,6 +1330,10 @@ func buildCatalogModelEntry(slot string, modelURL string, m config.ModelConfig, 
 	// Antigravity compacts at maxTokens - max(maxOutputTokens, 40000), so pad
 	// catalog maxTokens by that reserve to avoid premature compaction.
 	catalogMaxTok := maxTok + max(maxOut, hostOutputReserve)
+	checkpointJSON, hasThreshold, hasCheckpoint := nativeCheckpointConfig(m, cfg)
+	if hasThreshold {
+		catalogMaxTok = max(m.ContextWindow, 50000+max(m.MaxTokens, hostOutputReserve))
+	}
 
 	entry := map[string]any{
 		"model":                      slot,
@@ -1313,6 +1357,11 @@ func buildCatalogModelEntry(slot string, modelURL string, m config.ModelConfig, 
 	}
 	if m.Reasoning {
 		entry["thinkingLevel"] = thinkingLevel
+	}
+	if hasCheckpoint {
+		entry["experiments"] = map[string]any{
+			"CASCADE_USE_EXPERIMENT_CHECKPOINTER": map[string]any{"stringValue": checkpointJSON},
+		}
 	}
 	return entry
 }

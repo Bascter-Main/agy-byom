@@ -6,6 +6,28 @@ import (
 	"agy-byom/internal/config"
 )
 
+func TestThinkingOffAndNoneAcrossTranslators(t *testing.T) {
+	model := config.ModelConfig{ID: "test", Reasoning: true, MaxTokens: 4096, DefaultMaxOut: 4096, Thinking: config.ThinkingConfig{Mode: "anthropic-adaptive", DefaultLevel: "high"}}
+	req := &GeminiRequest{Contents: []GeminiContent{{Role: "user", Parts: []GeminiPart{{Text: "hi"}}}}}
+	for _, effort := range []string{"off", "none"} {
+		t.Run(effort, func(t *testing.T) {
+			opts := TranslateOptions{Model: model, EffortOverride: effort}
+			anthropic, err := GeminiToAnthropic(req, opts)
+			if err != nil || anthropic.Thinking == nil || anthropic.Thinking.Type != "disabled" {
+				t.Fatalf("Anthropic thinking=%+v err=%v", anthropic.Thinking, err)
+			}
+			openai, err := GeminiToOpenAI(req, opts)
+			if err != nil || openai.ReasoningEffort != "" {
+				t.Fatalf("OpenAI reasoning=%q err=%v", openai.ReasoningEffort, err)
+			}
+			responses, err := GeminiToResponses(req, ResponsesOptions{TranslateOptions: opts, OfficialOpenAI: true})
+			if err != nil || responses.Reasoning != nil {
+				t.Fatalf("Responses reasoning=%+v err=%v", responses.Reasoning, err)
+			}
+		})
+	}
+}
+
 func TestKiroThinkingBudgetMaxAndUltra(t *testing.T) {
 	for effort, want := range map[string]int{"max": 60000, "ultra": 64000, " Max ": 60000, " ULTRA ": 64000} {
 		if got := KiroThinkingBudget(effort); got != want {

@@ -1,13 +1,313 @@
 package antigravity
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
+
+func TestMCPServerHelperProcess(t *testing.T) {
+	base := os.Getenv("AGY_BYOM_TEST_MCP_GATEWAY")
+	if base == "" {
+		return
+	}
+	if err := RunMCPServer(base); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+type mcpTestResult struct {
+	Text    string
+	IsError bool
+}
+
+func callMCPBatch(t *testing.T, base string, calls ...map[string]any) []mcpTestResult {
+	t.Helper()
+	var input bytes.Buffer
+	enc := json.NewEncoder(&input)
+	for i, call := range calls {
+		if err := enc.Encode(map[string]any{"jsonrpc": "2.0", "id": i + 1, "method": "tools/call", "params": call}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestMCPServerHelperProcess$")
+	cmd.Env = append(os.Environ(), "AGY_BYOM_TEST_MCP_GATEWAY="+base)
+	cmd.Stdin = &input
+	output, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("MCP subprocess: %v", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(output))
+	results := make([]mcpTestResult, 0, len(calls))
+	for range calls {
+		var response struct {
+			Result struct {
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+				IsError bool `json:"isError"`
+			} `json:"result"`
+		}
+		if err := dec.Decode(&response); err != nil {
+			t.Fatalf("MCP response %s: %v", output, err)
+		}
+		if len(response.Result.Content) != 1 {
+			t.Fatalf("MCP content = %#v", response)
+		}
+		results = append(results, mcpTestResult{Text: response.Result.Content[0].Text, IsError: response.Result.IsError})
+	}
+	return results
+}
+
+func TestMCPModelsFiltersPaginationAndSafeFields(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"models": []any{
+			map[string]any{"ref": "p/alpha-1", "alias": "alpha-1", "name": "Alpha One", "providerId": "p", "enabled": true, "inputs": []string{"text", "image"}, "supportsTools": true, "reasoning": true, "apiKey": "secret-value"},
+			map[string]any{"ref": "p/alpha-2", "alias": "alpha-2", "name": "Alpha Two", "providerId": "p", "enabled": true, "inputs": []string{"text", "video"}, "supportsTools": true},
+			map[string]any{"ref": "q/beta", "alias": "beta", "name": "Beta", "providerId": "q", "enabled": false, "inputs": []string{"text"}},
+		}})
+	}))
+	defer srv.Close()
+	calls := []map[string]any{
+		{"name": "byom_models", "arguments": map[string]any{"provider": "p", "capability": "tools", "query": "alpha", "offset": 1, "limit": 1}},
+		{"name": "byom_models", "arguments": map[string]any{"capability": "image", "limit": 1000}},
+		{"name": "byom_models", "arguments": map[string]any{"capability": "video"}},
+		{"name": "byom_models", "arguments": map[string]any{"capability": "reasoning"}},
+	}
+	results := callMCPBatch(t, srv.URL, calls...)
+	for i, res := range results {
+		if res.IsError {
+			t.Fatalf("call %d: %s", i, res.Text)
+		}
+		if strings.Contains(res.Text, "secret-value") || strings.Contains(res.Text, "apiKey") {
+			t.Fatalf("secret field returned: %s", res.Text)
+		}
+		var got struct {
+			Models []map[string]any `json:"models"`
+			Total  int              `json:"total"`
+			Offset int              `json:"offset"`
+			Limit  int              `json:"limit"`
+		}
+		if err := json.Unmarshal([]byte(res.Text), &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Models) != 1 {
+			t.Fatalf("call %d: %#v", i, got)
+		}
+		if i == 0 && (got.Total != 2 || got.Offset != 1 || got.Limit != 1 || got.Models[0]["ref"] != "p/alpha-2") {
+			t.Fatalf("filter/page = %#v", got)
+		}
+		if i == 1 && (got.Limit != 100 || got.Models[0]["ref"] != "p/alpha-1") {
+			t.Fatalf("image = %#v", got)
+		}
+		if i == 2 && got.Models[0]["ref"] != "p/alpha-2" {
+			t.Fatalf("video = %#v", got)
+		}
+		if i == 3 && got.Models[0]["ref"] != "p/alpha-1" {
+			t.Fatalf("reasoning = %#v", got)
+		}
+	}
+}
+
+func TestMCPDelegateIsTextOnlyValidatedAndNoRedirects(t *testing.T) {
+	redirected := make(chan struct{}, 1)
+	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { redirected <- struct{}{} }))
+	defer foreign.Close()
+	var requests []map[string]any
+	var requestsMu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/overview" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"models": []any{map[string]any{"ref": "p/m", "alias": "alias", "enabled": true}, map[string]any{"ref": "p/off", "alias": "off", "enabled": false}}})
+			return
+		}
+		if r.URL.Path != "/v1beta/models/p/m:generateContent" && r.URL.Path != "/v1beta/models/alias:generateContent" {
+			http.NotFound(w, r)
+			return
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode: %v", err)
+			return
+		}
+		requestsMu.Lock()
+		requests = append(requests, body)
+		requestsMu.Unlock()
+		contents := body["contents"].([]any)
+		parts := contents[0].(map[string]any)["parts"].([]any)
+		prompt := parts[0].(map[string]any)["text"].(string)
+		switch prompt {
+		case "error":
+			http.Error(w, "secret-error-body", 400)
+		case "redirect":
+			http.Redirect(w, r, foreign.URL, http.StatusFound)
+		case "empty":
+			_, _ = io.WriteString(w, `{"candidates":[{"content":{"parts":[{"text":"private thought","thought":true}]},"finishReason":"STOP"}]}`)
+		default:
+			_, _ = io.WriteString(w, `{"candidates":[{"content":{"parts":[{"text":"private thought","thought":true},{"text":"hello"},{"text":" world"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":2}}`)
+		}
+	}))
+	defer srv.Close()
+	calls := []map[string]any{
+		{"name": "byom_delegate", "arguments": map[string]any{"model": "p/m", "prompt": "ok", "system": "be brief", "maxOutput": 123}},
+		{"name": "byom_delegate", "arguments": map[string]any{"model": "alias", "prompt": "ok"}},
+		{"name": "byom_delegate", "arguments": map[string]any{"model": "off", "prompt": "ok"}},
+		{"name": "byom_delegate", "arguments": map[string]any{"model": "missing", "prompt": "ok"}},
+		{"name": "byom_delegate", "arguments": map[string]any{"model": "p/m?x=1", "prompt": "ok"}},
+		{"name": "byom_delegate", "arguments": map[string]any{"model": "p/../m", "prompt": "ok"}},
+		{"name": "byom_delegate", "arguments": map[string]any{"model": "p/m", "prompt": "   "}},
+		{"name": "byom_delegate", "arguments": map[string]any{"model": "p/m", "prompt": "error"}},
+		{"name": "byom_delegate", "arguments": map[string]any{"model": "p/m", "prompt": "redirect"}},
+		{"name": "byom_delegate", "arguments": map[string]any{"model": "p/m", "prompt": "empty"}},
+	}
+	results := callMCPBatch(t, srv.URL, calls...)
+	for i, result := range results {
+		if result.IsError != (i >= 2) {
+			t.Fatalf("call %d: %#v", i, result)
+		}
+		if strings.Contains(result.Text, "private thought") || strings.Contains(result.Text, "secret-error-body") {
+			t.Fatalf("sensitive output: %s", result.Text)
+		}
+		if i < 2 {
+			var got map[string]any
+			if err := json.Unmarshal([]byte(result.Text), &got); err != nil || got["text"] != "hello world" || got["finishReason"] != "STOP" || got["usage"] == nil {
+				t.Fatalf("success = %s (%v)", result.Text, err)
+			}
+		}
+	}
+	select {
+	case <-redirected:
+		t.Fatal("delegate followed redirect")
+	default:
+	}
+	requestsMu.Lock()
+	defer requestsMu.Unlock()
+	if len(requests) != 5 {
+		t.Fatalf("requests = %d, want 5", len(requests))
+	}
+	for _, body := range requests {
+		if _, exists := body["tools"]; exists {
+			t.Fatalf("delegate sent tools: %#v", body)
+		}
+		config := body["toolConfig"].(map[string]any)["functionCallingConfig"].(map[string]any)
+		if config["mode"] != "NONE" {
+			t.Fatalf("function mode = %#v", config)
+		}
+	}
+	if requests[0]["systemInstruction"] == nil || requests[0]["generationConfig"].(map[string]any)["maxOutputTokens"] != float64(123) {
+		t.Fatalf("optional parameters missing: %#v", requests[0])
+	}
+}
+
+func TestMCPDelegateDoesNotFollowOverviewRedirect(t *testing.T) {
+	redirected := make(chan struct{}, 1)
+	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { redirected <- struct{}{} }))
+	defer foreign.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, foreign.URL, http.StatusFound)
+	}))
+	defer srv.Close()
+	result := callMCPBatch(t, srv.URL, map[string]any{"name": "byom_delegate", "arguments": map[string]any{"model": "p/m", "prompt": "hello"}})[0]
+	if !result.IsError {
+		t.Fatalf("redirect unexpectedly succeeded: %#v", result)
+	}
+	select {
+	case <-redirected:
+		t.Fatal("delegate followed an overview redirect")
+	default:
+	}
+}
+
+type mcpRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f mcpRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestMCPDelegateRejectsUnsafeTargetsBeforeHTTP(t *testing.T) {
+	cases := []struct{ base, model string }{
+		{"http://192.0.2.1:24180", "p/m"},
+		{"http://user@127.0.0.1:24180", "p/m"},
+		{"http://127.0.0.1:24180/prefix", "p/m"},
+		{"http://127.0.0.1:24180", "p\\m"},
+		{"http://127.0.0.1:24180", "p/m\x01"},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("%q_%q", tc.base, tc.model), func(t *testing.T) {
+			calls := 0
+			client := &http.Client{Transport: mcpRoundTripFunc(func(*http.Request) (*http.Response, error) {
+				calls++
+				return nil, fmt.Errorf("unexpected HTTP request")
+			})}
+			_, isErr := handleMCPToolWithArgs(client, tc.base, "byom_delegate", map[string]any{"model": tc.model, "prompt": "hello"})
+			if !isErr || calls != 0 {
+				t.Fatalf("unsafe target: error=%v HTTP calls=%d", isErr, calls)
+			}
+		})
+	}
+}
+
+func TestMCPStatsBoundsMalformedSummaries(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		summary any
+		cost    float64
+	}{
+		{"non-map", strings.Repeat("x", 20000), 0},
+		{"huge-savings", map[string]any{"estimatedCostUsd": 1.5, "savings": strings.Repeat("x", 20000)}, 1.5},
+		{"huge-other", map[string]any{"estimatedCostUsd": 2.5, "savings": map[string]any{"totalEquivUsd": 3.0}, "other": strings.Repeat("x", 20000)}, 2.5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := json.Marshal(map[string]any{"summary": tc.summary})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := &http.Client{Transport: mcpRoundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body)), Header: make(http.Header)}, nil
+			})}
+			out, isErr := handleMCPTool(client, "http://127.0.0.1:24180", "byom_stats")
+			if isErr || len(out) > maxMCPStatsBytes || !json.Valid([]byte(out)) {
+				t.Fatalf("invalid or oversized stats: error=%v bytes=%d", isErr, len(out))
+			}
+			if tc.cost != 0 {
+				var got map[string]any
+				if err := json.Unmarshal([]byte(out), &got); err != nil || got["estimatedCostUsd"] != tc.cost {
+					t.Fatalf("cost lost: %s (%v)", out, err)
+				}
+			}
+		})
+	}
+}
+
+func TestMCPStatsKeepsEstimatedCostAndStaysBounded(t *testing.T) {
+	entries := make([]map[string]any, 150)
+	for i := range entries {
+		entries[i] = map[string]any{"modelRef": strings.Repeat("x", 180), "requests": i, "estimatedCostUsd": 0.25}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"summary": map[string]any{"estimatedCostUsd": 1.5, "savings": map[string]any{"totalEquivUsd": 3.0}, "byModel": entries, "byProvider": entries, "byAccount": entries, "bySubagent": entries}})
+	}))
+	defer srv.Close()
+	result := callMCPBatch(t, srv.URL, map[string]any{"name": "byom_stats", "arguments": map[string]any{}})[0]
+	if result.IsError || len(result.Text) > maxMCPStatsBytes {
+		t.Fatalf("stats length=%d error=%v", len(result.Text), result.IsError)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(result.Text), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["estimatedCostUsd"] != 1.5 || got["savings"].(map[string]any)["totalEquivUsd"] != 3.0 {
+		t.Fatalf("costs lost: %#v", got)
+	}
+}
 
 func TestHandleMCPToolStatusIncludesAntigravitySync(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
