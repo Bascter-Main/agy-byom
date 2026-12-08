@@ -381,6 +381,29 @@ func TestInstallPluginWriteFailurePreservesExistingFiles(t *testing.T) {
 	}
 }
 
+func TestInstallPluginFromRejectsSymlinkTargetBeforeReadingInside(t *testing.T) {
+	home := cliEnv(t)
+	realTarget := filepath.Join(home, "real-target")
+	if err := os.MkdirAll(realTarget, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hooksFile := filepath.Join(realTarget, "hooks.json")
+	if err := os.WriteFile(hooksFile, []byte(`{"keep":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	symlinkDst := filepath.Join(home, "symlink-plugin")
+	if err := os.Symlink(realTarget, symlinkDst); err != nil {
+		t.Skipf("symlink creation unsupported: %v", err)
+	}
+	err := installPluginFrom("", symlinkDst)
+	if err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("installPluginFrom through symlink = %v, want symlink error", err)
+	}
+	if _, statErr := os.Stat(hooksFile); statErr != nil {
+		t.Fatalf("hooks.json inside symlink target was modified: %v", statErr)
+	}
+}
+
 func TestRefreshInstalledPluginUpdatesStaleCopy(t *testing.T) {
 	home := cliEnv(t)
 	plugDir := installedPluginDir(home)

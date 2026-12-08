@@ -2,18 +2,14 @@ package antigravity
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"math"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"time"
-	"unicode"
 )
 
 type rpcRequest struct {
@@ -106,16 +102,6 @@ func RunMCPServer(gatewayBaseURL string) error {
 							"limit":      map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
 						}},
 					},
-					{
-						"name":        "byom_delegate",
-						"description": "Run an independent text-only generation with a configured model. This sends the supplied prompt for inference and may incur cost; it has no conversation history or tools.",
-						"inputSchema": map[string]any{"type": "object", "required": []string{"model", "prompt"}, "properties": map[string]any{
-							"model":     map[string]any{"type": "string"},
-							"prompt":    map[string]any{"type": "string"},
-							"system":    map[string]any{"type": "string"},
-							"maxOutput": map[string]any{"type": "integer", "minimum": 1},
-						}},
-					},
 				},
 			}
 
@@ -153,45 +139,22 @@ func handleMCPTool(client *http.Client, baseURL, name string) (string, bool) {
 }
 
 func handleMCPToolWithArgs(client *http.Client, baseURL, name string, args map[string]any) (string, bool) {
-	if name == "byom_delegate" {
-		model, _ := args["model"].(string)
-		prompt, _ := args["prompt"].(string)
-		if !validMCPModel(model) || strings.TrimSpace(prompt) == "" || !mcpLoopbackURL(baseURL) {
-			return "invalid model, prompt, or gateway URL", true
-		}
-		copyClient := *client
-		copyClient.Timeout = 60 * time.Second
-		copyClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		client = &copyClient
-	}
 	endpoint := baseURL + "/api/v1/overview"
 	res, err := client.Get(endpoint)
 	if err != nil {
-		if name == "byom_delegate" {
-			return "gateway not reachable", true
-		}
 		return fmt.Sprintf("agy-byom gateway not reachable at %s: %v. Start it with `agy-byom serve`.", baseURL, err), true
 	}
 	defer res.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if err != nil {
-		if name == "byom_delegate" {
-			return "failed to read gateway response", true
-		}
 		return "failed to read gateway response: " + err.Error(), true
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		if name == "byom_delegate" {
-			return fmt.Sprintf("gateway returned HTTP %d", res.StatusCode), true
-		}
 		return fmt.Sprintf("gateway returned HTTP %d: %s", res.StatusCode, string(body)), true
 	}
 
 	var parsed map[string]any
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		if name == "byom_delegate" {
-			return "invalid gateway response", true
-		}
 		return string(body), false
 	}
 
@@ -216,8 +179,6 @@ func handleMCPToolWithArgs(client *http.Client, baseURL, name string, args map[s
 		return formatCompactStats(parsed["summary"]), false
 	case "byom_models":
 		return formatMCPModels(parsed["models"], args)
-	case "byom_delegate":
-		return runMCPDelegate(client, baseURL, parsed["models"], args)
 	case "byom_routes":
 		compact := map[string]any{
 			"routing":    parsed["routing"],
@@ -230,31 +191,6 @@ func handleMCPToolWithArgs(client *http.Client, baseURL, name string, args map[s
 	}
 }
 
-func mcpLoopbackURL(raw string) bool {
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return false
-	}
-	host := u.Hostname()
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
-}
-
-func validMCPModel(model string) bool {
-	if model == "" || strings.ContainsAny(model, "?#:\\\r\n") || strings.Contains(model, "..") || strings.IndexFunc(model, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
-		return false
-	}
-	for _, segment := range strings.Split(model, "/") {
-		if segment == "" || segment == "." {
-			return false
-		}
-	}
-	return true
-}
-
 func formatMCPModels(raw any, args map[string]any) (string, bool) {
 	provider, _ := args["provider"].(string)
 	capability, _ := args["capability"].(string)
@@ -263,10 +199,18 @@ func formatMCPModels(raw any, args map[string]any) (string, bool) {
 		return "invalid capability", true
 	}
 	offset, limit := 0, 20
-	if n, ok := args["offset"].(float64); ok && n > 0 && n < float64(math.MaxInt32) {
+	if rawOffset, exists := args["offset"]; exists && rawOffset != nil {
+		n, ok := rawOffset.(float64)
+		if !ok || math.IsNaN(n) || math.IsInf(n, 0) || n < 0 || n >= float64(math.MaxInt32) || math.Trunc(n) != n {
+			return "invalid offset", true
+		}
 		offset = int(n)
 	}
-	if n, ok := args["limit"].(float64); ok && n > 0 {
+	if rawLimit, exists := args["limit"]; exists && rawLimit != nil {
+		n, ok := rawLimit.(float64)
+		if !ok || math.IsNaN(n) || math.IsInf(n, 0) || n < 1 || math.Trunc(n) != n {
+			return "invalid limit", true
+		}
 		if n > 100 {
 			limit = 100
 		} else {
@@ -326,87 +270,6 @@ func formatMCPModels(raw any, args map[string]any) (string, bool) {
 	page = append(page, matches[start:end]...)
 	b, _ := json.Marshal(map[string]any{"models": page, "total": total, "offset": offset, "limit": limit})
 	return string(b), false
-}
-
-func runMCPDelegate(client *http.Client, baseURL string, raw any, args map[string]any) (string, bool) {
-	model, _ := args["model"].(string)
-	prompt, _ := args["prompt"].(string)
-	models, _ := raw.([]any)
-	found := false
-	for _, item := range models {
-		m, ok := item.(map[string]any)
-		if ok && m["enabled"] == true && (m["ref"] == model || m["alias"] == model) {
-			found = true
-			break
-		}
-	}
-	if !found {
-		return "model is not enabled or configured", true
-	}
-	payload := map[string]any{
-		"contents":   []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": prompt}}}},
-		"toolConfig": map[string]any{"functionCallingConfig": map[string]any{"mode": "NONE"}},
-	}
-	if system, _ := args["system"].(string); system != "" {
-		payload["systemInstruction"] = map[string]any{"parts": []any{map[string]any{"text": system}}}
-	}
-	if value, exists := args["maxOutput"]; exists {
-		n, ok := value.(float64)
-		if !ok || n < 1 || n > math.MaxInt32 || math.Trunc(n) != n {
-			return "invalid maxOutput", true
-		}
-		payload["generationConfig"] = map[string]any{"maxOutputTokens": int(n)}
-	}
-	body, _ := json.Marshal(payload)
-	segments := strings.Split(model, "/")
-	for i, segment := range segments {
-		segments[i] = url.PathEscape(segment)
-	}
-	req, err := http.NewRequest(http.MethodPost, baseURL+"/v1beta/models/"+strings.Join(segments, "/")+":generateContent", bytes.NewReader(body))
-	if err != nil {
-		return "invalid generation request", true
-	}
-	req.Header.Set("Content-Type", "application/json")
-	res, err := client.Do(req)
-	if err != nil {
-		return "generation request failed", true
-	}
-	defer res.Body.Close()
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return fmt.Sprintf("generation returned HTTP %d", res.StatusCode), true
-	}
-	var result struct {
-		Candidates []struct {
-			Content struct {
-				Parts []struct {
-					Text    string `json:"text"`
-					Thought bool   `json:"thought"`
-				} `json:"parts"`
-			} `json:"content"`
-			FinishReason string `json:"finishReason"`
-		} `json:"candidates"`
-		Usage *struct {
-			Prompt     int `json:"promptTokenCount,omitempty"`
-			Candidates int `json:"candidatesTokenCount,omitempty"`
-			Total      int `json:"totalTokenCount,omitempty"`
-			Cached     int `json:"cachedContentTokenCount,omitempty"`
-			Thoughts   int `json:"thoughtsTokenCount,omitempty"`
-		} `json:"usageMetadata"`
-	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&result); err != nil || len(result.Candidates) == 0 {
-		return "invalid generation response", true
-	}
-	var text strings.Builder
-	for _, part := range result.Candidates[0].Content.Parts {
-		if !part.Thought {
-			text.WriteString(part.Text)
-		}
-	}
-	if strings.TrimSpace(text.String()) == "" {
-		return "generation returned no text", true
-	}
-	out, _ := json.Marshal(map[string]any{"model": model, "text": text.String(), "finishReason": result.Candidates[0].FinishReason, "usage": result.Usage})
-	return string(out), false
 }
 
 const (

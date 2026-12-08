@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -118,142 +117,76 @@ func TestMCPModelsFiltersPaginationAndSafeFields(t *testing.T) {
 			t.Fatalf("reasoning = %#v", got)
 		}
 	}
-}
-
-func TestMCPDelegateIsTextOnlyValidatedAndNoRedirects(t *testing.T) {
-	redirected := make(chan struct{}, 1)
-	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { redirected <- struct{}{} }))
-	defer foreign.Close()
-	var requests []map[string]any
-	var requestsMu sync.Mutex
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/overview" {
-			_ = json.NewEncoder(w).Encode(map[string]any{"models": []any{map[string]any{"ref": "p/m", "alias": "alias", "enabled": true}, map[string]any{"ref": "p/off", "alias": "off", "enabled": false}}})
-			return
-		}
-		if r.URL.Path != "/v1beta/models/p/m:generateContent" && r.URL.Path != "/v1beta/models/alias:generateContent" {
-			http.NotFound(w, r)
-			return
-		}
-		var body map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Errorf("decode: %v", err)
-			return
-		}
-		requestsMu.Lock()
-		requests = append(requests, body)
-		requestsMu.Unlock()
-		contents := body["contents"].([]any)
-		parts := contents[0].(map[string]any)["parts"].([]any)
-		prompt := parts[0].(map[string]any)["text"].(string)
-		switch prompt {
-		case "error":
-			http.Error(w, "secret-error-body", 400)
-		case "redirect":
-			http.Redirect(w, r, foreign.URL, http.StatusFound)
-		case "empty":
-			_, _ = io.WriteString(w, `{"candidates":[{"content":{"parts":[{"text":"private thought","thought":true}]},"finishReason":"STOP"}]}`)
-		default:
-			_, _ = io.WriteString(w, `{"candidates":[{"content":{"parts":[{"text":"private thought","thought":true},{"text":"hello"},{"text":" world"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":2}}`)
-		}
-	}))
-	defer srv.Close()
-	calls := []map[string]any{
-		{"name": "byom_delegate", "arguments": map[string]any{"model": "p/m", "prompt": "ok", "system": "be brief", "maxOutput": 123}},
-		{"name": "byom_delegate", "arguments": map[string]any{"model": "alias", "prompt": "ok"}},
-		{"name": "byom_delegate", "arguments": map[string]any{"model": "off", "prompt": "ok"}},
-		{"name": "byom_delegate", "arguments": map[string]any{"model": "missing", "prompt": "ok"}},
-		{"name": "byom_delegate", "arguments": map[string]any{"model": "p/m?x=1", "prompt": "ok"}},
-		{"name": "byom_delegate", "arguments": map[string]any{"model": "p/../m", "prompt": "ok"}},
-		{"name": "byom_delegate", "arguments": map[string]any{"model": "p/m", "prompt": "   "}},
-		{"name": "byom_delegate", "arguments": map[string]any{"model": "p/m", "prompt": "error"}},
-		{"name": "byom_delegate", "arguments": map[string]any{"model": "p/m", "prompt": "redirect"}},
-		{"name": "byom_delegate", "arguments": map[string]any{"model": "p/m", "prompt": "empty"}},
+	badCalls := []map[string]any{
+		{"name": "byom_models", "arguments": map[string]any{"limit": 0.5}},
+		{"name": "byom_models", "arguments": map[string]any{"limit": 0}},
+		{"name": "byom_models", "arguments": map[string]any{"limit": -1}},
+		{"name": "byom_models", "arguments": map[string]any{"offset": -1}},
+		{"name": "byom_models", "arguments": map[string]any{"offset": 1.5}},
 	}
-	results := callMCPBatch(t, srv.URL, calls...)
-	for i, result := range results {
-		if result.IsError != (i >= 2) {
-			t.Fatalf("call %d: %#v", i, result)
+	for i, res := range callMCPBatch(t, srv.URL, badCalls...) {
+		if !res.IsError {
+			t.Fatalf("invalid pagination call %d unexpectedly succeeded: %#v", i, res)
 		}
-		if strings.Contains(result.Text, "private thought") || strings.Contains(result.Text, "secret-error-body") {
-			t.Fatalf("sensitive output: %s", result.Text)
-		}
-		if i < 2 {
-			var got map[string]any
-			if err := json.Unmarshal([]byte(result.Text), &got); err != nil || got["text"] != "hello world" || got["finishReason"] != "STOP" || got["usage"] == nil {
-				t.Fatalf("success = %s (%v)", result.Text, err)
-			}
-		}
-	}
-	select {
-	case <-redirected:
-		t.Fatal("delegate followed redirect")
-	default:
-	}
-	requestsMu.Lock()
-	defer requestsMu.Unlock()
-	if len(requests) != 5 {
-		t.Fatalf("requests = %d, want 5", len(requests))
-	}
-	for _, body := range requests {
-		if _, exists := body["tools"]; exists {
-			t.Fatalf("delegate sent tools: %#v", body)
-		}
-		config := body["toolConfig"].(map[string]any)["functionCallingConfig"].(map[string]any)
-		if config["mode"] != "NONE" {
-			t.Fatalf("function mode = %#v", config)
-		}
-	}
-	if requests[0]["systemInstruction"] == nil || requests[0]["generationConfig"].(map[string]any)["maxOutputTokens"] != float64(123) {
-		t.Fatalf("optional parameters missing: %#v", requests[0])
 	}
 }
 
-func TestMCPDelegateDoesNotFollowOverviewRedirect(t *testing.T) {
-	redirected := make(chan struct{}, 1)
-	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { redirected <- struct{}{} }))
-	defer foreign.Close()
+func TestMCPToolsListReadOnlyAndRejectsDelegate(t *testing.T) {
+	var input bytes.Buffer
+	enc := json.NewEncoder(&input)
+	_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+	_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": map[string]any{"name": "byom_delegate", "arguments": map[string]any{"model": "p/m", "prompt": "hi"}}})
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, foreign.URL, http.StatusFound)
+		_ = json.NewEncoder(w).Encode(map[string]any{"models": []any{}})
 	}))
 	defer srv.Close()
-	result := callMCPBatch(t, srv.URL, map[string]any{"name": "byom_delegate", "arguments": map[string]any{"model": "p/m", "prompt": "hello"}})[0]
-	if !result.IsError {
-		t.Fatalf("redirect unexpectedly succeeded: %#v", result)
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestMCPServerHelperProcess$")
+	cmd.Env = append(os.Environ(), "AGY_BYOM_TEST_MCP_GATEWAY="+srv.URL)
+	cmd.Stdin = &input
+	output, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("MCP subprocess: %v", err)
 	}
-	select {
-	case <-redirected:
-		t.Fatal("delegate followed an overview redirect")
-	default:
+	dec := json.NewDecoder(bytes.NewReader(output))
+	var listResp struct {
+		Result struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := dec.Decode(&listResp); err != nil {
+		t.Fatalf("decode tools/list: %v", err)
+	}
+	gotNames := make([]string, 0, len(listResp.Result.Tools))
+	for _, tool := range listResp.Result.Tools {
+		gotNames = append(gotNames, tool.Name)
+	}
+	wantNames := []string{"byom_status", "byom_stats", "byom_routes", "byom_models"}
+	if strings.Join(gotNames, ",") != strings.Join(wantNames, ",") {
+		t.Fatalf("tools/list = %v, want %v (ADR 0001 read-only)", gotNames, wantNames)
+	}
+	var callResp struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+			IsError bool `json:"isError"`
+		} `json:"result"`
+	}
+	if err := dec.Decode(&callResp); err != nil {
+		t.Fatalf("decode tools/call: %v", err)
+	}
+	if !callResp.Result.IsError || len(callResp.Result.Content) == 0 || !strings.Contains(callResp.Result.Content[0].Text, "unknown tool") {
+		t.Fatalf("expected unknown tool error for byom_delegate, got %#v", callResp)
 	}
 }
 
 type mcpRoundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f mcpRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-func TestMCPDelegateRejectsUnsafeTargetsBeforeHTTP(t *testing.T) {
-	cases := []struct{ base, model string }{
-		{"http://192.0.2.1:24180", "p/m"},
-		{"http://user@127.0.0.1:24180", "p/m"},
-		{"http://127.0.0.1:24180/prefix", "p/m"},
-		{"http://127.0.0.1:24180", "p\\m"},
-		{"http://127.0.0.1:24180", "p/m\x01"},
-	}
-	for _, tc := range cases {
-		t.Run(fmt.Sprintf("%q_%q", tc.base, tc.model), func(t *testing.T) {
-			calls := 0
-			client := &http.Client{Transport: mcpRoundTripFunc(func(*http.Request) (*http.Response, error) {
-				calls++
-				return nil, fmt.Errorf("unexpected HTTP request")
-			})}
-			_, isErr := handleMCPToolWithArgs(client, tc.base, "byom_delegate", map[string]any{"model": tc.model, "prompt": "hello"})
-			if !isErr || calls != 0 {
-				t.Fatalf("unsafe target: error=%v HTTP calls=%d", isErr, calls)
-			}
-		})
-	}
-}
 
 func TestMCPStatsBoundsMalformedSummaries(t *testing.T) {
 	for _, tc := range []struct {

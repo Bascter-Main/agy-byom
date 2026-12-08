@@ -125,9 +125,8 @@ Usage:
   agy-byom install [--sync] [--unlock-orchestrator]             Install background service, refresh the Studio plugin & optionally enable Orchestrator mode
   agy-byom install-plugin [--source ./plugin]        Install BYOM Studio plugin (Sidecar UI, MCP, Rules, Skill)
   agy-byom uninstall [--keep-settings] [--purge]     Remove service (--purge also deletes vault, metrics & plugin)
-  agy-byom mcp                                       Run stdio MCP server for Antigravity
-    Tools: byom_status, byom_stats, byom_routes, byom_models, byom_delegate
-    byom_delegate performs text generation and may incur inference costs.
+  agy-byom mcp                                       Run read-only stdio MCP server for Antigravity
+    Tools: byom_status, byom_stats, byom_routes, byom_models
 `, version.Version)
 }
 
@@ -1188,6 +1187,14 @@ func installPluginFrom(src, dstDir string) error {
 		if info, err := os.Stat(filepath.Join(src, "plugin.json")); err != nil || info.IsDir() {
 			return fmt.Errorf("plugin.json not found in %s", src)
 		}
+	}
+
+	// Check dstDir symlink before probing inside dstDir (such as staleHooks)
+	// so symlinked directories are never traversed or modified through.
+	if dstInfo, err := os.Lstat(dstDir); err == nil && dstInfo.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to install plugin into symlink %s", dstDir)
+	} else if err != nil && !os.IsNotExist(err) {
+		return err
 	}
 
 	// Migration: plugin <= 1.0.0 shipped a SessionStart hooks.json whose

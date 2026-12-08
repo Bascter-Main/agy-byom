@@ -166,7 +166,7 @@ func customModelsFileStatus(path string, desired []CustomModelEntry) HubSyncStat
 		st.BackupExists = true
 	}
 
-	raw, err := os.ReadFile(path)
+	raw, err := readFileRetry(path)
 	if err != nil {
 		for _, entry := range desired {
 			st.PendingKeys = append(st.PendingKeys, entry.Label)
@@ -512,7 +512,7 @@ func snapshotFile(path string) fileSnapshot {
 	if path == "" {
 		return fileSnapshot{known: true}
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := readFileRetry(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return fileSnapshot{exists: false, known: true}
