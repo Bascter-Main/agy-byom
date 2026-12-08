@@ -1,3 +1,7 @@
+// [INPUT]: Gemini requests and provider options; Responses payloads and SSE events.
+// [OUTPUT]: Responses requests, Gemini replies, and token usage.
+// [POS]: OpenAI Responses translation in the protocol package.
+// [PROTOCOL]: 变更时更新此头部，然后检查Agents.md
 package protocol
 
 import (
@@ -169,6 +173,7 @@ func GeminiToResponses(req *GeminiRequest, opts ResponsesOptions) (*ResponsesReq
 	}
 
 	var input []any
+	var developerPrefix string
 
 	// 1. System prompt
 	if sys := req.EffectiveSystem(); sys != nil {
@@ -181,8 +186,10 @@ func GeminiToResponses(req *GeminiRequest, opts ResponsesOptions) (*ResponsesReq
 		if len(texts) > 0 {
 			joined := strings.Join(texts, "\n\n")
 			switch {
+			case opts.CodexBackend && opts.PromptCache && !opts.SkipCache &&
+				(opts.Model.ID == "gpt-6.2-astra" || opts.Model.ID == "gpt-6.2-sol"):
+				developerPrefix = joined
 			case opts.CodexBackend:
-				// Codex requires non-empty instructions; system text goes here.
 				out.Instructions = joined
 			case opts.Subscription:
 				// ChatGPT subscription caches leading developer messages cleanly
@@ -424,6 +431,12 @@ func GeminiToResponses(req *GeminiRequest, opts ResponsesOptions) (*ResponsesReq
 			fallback.Content = []ResponsesInputPart{{Type: "input_text", Text: "Hello"}}
 		}
 		input = append(input, fallback)
+	}
+	if developerPrefix != "" && developerPrefix != out.Instructions {
+		prefix := ResponsesInputMessage{Type: "message", Role: "developer", Content: []ResponsesInputPart{
+			{Type: "input_text", Text: developerPrefix},
+		}}
+		input = append([]any{prefix}, input...)
 	}
 	out.Input = input
 
