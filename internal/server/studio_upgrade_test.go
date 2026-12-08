@@ -510,6 +510,7 @@ const end = html.lastIndexOf('</script>');
 const source = html.slice(start + 8, end).replace(/\ninit\(\);\s*$/, '\n');
 
 let toasted = [];
+let tabCalls = [];
 const doc = {
   querySelector: () => null,
   querySelectorAll: () => [],
@@ -519,7 +520,7 @@ const doc = {
 const ctx = { console, setInterval: () => {}, document: doc, window: {}, fetch: async () => ({ ok: true, json: async () => ({}) }) };
 vm.runInNewContext(source + '\nglobalThis.test = { state, parseModelPricing, saveConfig, setTab: () => {}, toast: (m, t) => toasted.push([m, t]) };', ctx);
 ctx.toast = (m, t) => toasted.push([m, t]);
-ctx.setTab = () => {};
+ctx.setTab = (...args) => tabCalls.push(args);
 const { state, parseModelPricing, saveConfig } = ctx.test;
 
 const empty = parseModelPricing(['', '', '', '']);
@@ -541,6 +542,7 @@ assert.strictEqual(parseModelPricing(['Infinity', '', '', '']).ok, false);
   const ok = await saveConfig();
   assert.strictEqual(ok, false);
   assert.ok(toasted.length === 1 && toasted[0][1] === 'err', 'saveConfig must show error toast on invalid pricing');
+  assert.deepStrictEqual(tabCalls, [['connect']], 'saveConfig must focus connect tab on invalid pricing');
 })().catch((err) => { console.error(err); process.exitCode = 1; });
 `
 	cmd := exec.Command(node, "-e", script, "../../plugin/sidecars/byom_studio/ui.html")

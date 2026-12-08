@@ -22,6 +22,7 @@ func SwapBinary(stagedPath, targetPath string) error {
 	}
 	err := os.Rename(stagedPath, targetPath)
 	if err == nil {
+		CleanupStaleUpdateFiles(targetPath)
 		return nil
 	}
 	if !errors.Is(err, syscall.EXDEV) {
@@ -74,5 +75,6 @@ func swapBinaryCrossDevice(stagedPath, targetPath string) error {
 	}
 	cleanup = false
 	_ = os.Remove(stagedPath)
+	CleanupStaleUpdateFiles(targetPath)
 	return nil
 }

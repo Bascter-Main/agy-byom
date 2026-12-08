@@ -109,6 +109,7 @@ func StageRelease(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 	if err != nil {
 		return ApplyResult{}, fmt.Errorf("resolve target binary path: %w", err)
 	}
+	CleanupStaleUpdateFiles(targetBin)
 
 	allowLocalHTTP := strings.TrimSpace(opts.APIBaseURL) != ""
 	apiURL, err := resolveStageAPIURL(opts.APIBaseURL, repo)
@@ -583,4 +584,54 @@ func archiveEntryMatchesBinary(entryName, goos, goarch string) bool {
 		return base == "agy-byom.exe" || base == fmt.Sprintf("agy-byom-%s-%s.exe", goos, goarch)
 	}
 	return base == "agy-byom" || base == fmt.Sprintf("agy-byom-%s-%s", goos, goarch)
+}
+
+// CleanupStaleUpdateFiles best-effort removes leftover updater staging files
+// (`.agy-byom-stage-*`, `.agy-byom-copy-*`, `.agy-byom-dl-*`,
+// `.agy-byom-swap-*`) and stale `*.old` backups next to binaryPath, ignoring
+// removal or lock errors.
+func CleanupStaleUpdateFiles(binaryPath string) {
+	trimmed := strings.TrimSpace(binaryPath)
+	if trimmed == "" {
+		return
+	}
+	absBin, err := filepath.Abs(trimmed)
+	if err != nil {
+		return
+	}
+	dir := filepath.Dir(absBin)
+	targetBase := filepath.Base(absBin)
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		if isStaleUpdateSibling(entry.Name(), targetBase) {
+			_ = os.Remove(filepath.Join(dir, entry.Name()))
+		}
+	}
+}
+
+func isStaleUpdateSibling(name, targetBase string) bool {
+	if name == "" || name == targetBase {
+		return false
+	}
+	if runtime.GOOS == "windows" && strings.EqualFold(name, targetBase) {
+		return false
+	}
+	if strings.HasPrefix(name, ".agy-byom-stage-") ||
+		strings.HasPrefix(name, ".agy-byom-copy-") ||
+		strings.HasPrefix(name, ".agy-byom-dl-") ||
+		strings.HasPrefix(name, ".agy-byom-swap-") {
+		return true
+	}
+	if name == targetBase+".old" || (runtime.GOOS == "windows" && strings.EqualFold(name, targetBase+".old")) {
+		return true
+	}
+	lower := strings.ToLower(name)
+	return strings.HasPrefix(lower, "agy-byom") && strings.HasSuffix(lower, ".old")
 }

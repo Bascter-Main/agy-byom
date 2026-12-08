@@ -396,18 +396,53 @@ func TestRestartServiceWindowsStartup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var calls [][]string
-	mockServiceStarter(t, func(name string, args ...string) error {
-		calls = append(calls, append([]string{name}, args...))
-		return nil
+	wantTaskkill := []string{"taskkill", "/F", "/FI", "PID ne " + strconv.Itoa(os.Getpid()), "/IM", "agy-byom.exe"}
+
+	t.Run("stops existing process then launches startup script", func(t *testing.T) {
+		var calls [][]string
+		mockServiceRunner(t, func(name string, args ...string) ([]byte, error) {
+			calls = append(calls, append([]string{name}, args...))
+			return nil, nil
+		})
+		mockServiceStarter(t, func(name string, args ...string) error {
+			calls = append(calls, append([]string{name}, args...))
+			return nil
+		})
+
+		restarted, err := restartServiceForOS("windows")
+		if err != nil || !restarted {
+			t.Fatalf("restartServiceForOS(windows) = (%v, %v), want (true, nil)", restarted, err)
+		}
+		want := [][]string{
+			wantTaskkill,
+			{"wscript.exe", vbsPath},
+		}
+		if !reflect.DeepEqual(calls, want) {
+			t.Fatalf("calls = %#v, want %#v", calls, want)
+		}
 	})
 
-	restarted, err := restartServiceForOS("windows")
-	if err != nil || !restarted {
-		t.Fatalf("restartServiceForOS(windows) = (%v, %v), want (true, nil)", restarted, err)
-	}
-	want := [][]string{{"wscript.exe", vbsPath}}
-	if !reflect.DeepEqual(calls, want) {
-		t.Fatalf("calls = %#v, want %#v", calls, want)
-	}
+	t.Run("launches startup script even when taskkill finds no running process", func(t *testing.T) {
+		var calls [][]string
+		mockServiceRunner(t, func(name string, args ...string) ([]byte, error) {
+			calls = append(calls, append([]string{name}, args...))
+			return []byte("INFO: No tasks are running which match the specified criteria."), errors.New("exit status 128")
+		})
+		mockServiceStarter(t, func(name string, args ...string) error {
+			calls = append(calls, append([]string{name}, args...))
+			return nil
+		})
+
+		restarted, err := restartServiceForOS("windows")
+		if err != nil || !restarted {
+			t.Fatalf("restartServiceForOS(windows) = (%v, %v), want (true, nil)", restarted, err)
+		}
+		want := [][]string{
+			wantTaskkill,
+			{"wscript.exe", vbsPath},
+		}
+		if !reflect.DeepEqual(calls, want) {
+			t.Fatalf("calls = %#v, want %#v", calls, want)
+		}
+	})
 }

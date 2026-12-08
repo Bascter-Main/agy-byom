@@ -4812,7 +4812,7 @@ async function saveConfig() {
   if (pricingEntries.length > 0) {
     const [badKey, badMsg] = pricingEntries[0];
     toast(t('provider.err_invalid_pricing', { key: badKey, error: badMsg }), 'err');
-    setTab('more', 'providers');
+    setTab('connect');
     return false;
   }
   const bad = validateSubagentEffortSelections();

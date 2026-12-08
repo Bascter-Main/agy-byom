@@ -32,6 +32,7 @@ func SwapBinary(stagedPath, targetPath string) error {
 
 	directErr := renameWithRetry(stagedPath, targetPath, 4, 25*time.Millisecond)
 	if directErr == nil {
+		CleanupStaleUpdateFiles(targetPath)
 		return nil
 	}
 
@@ -54,9 +55,10 @@ func SwapBinary(stagedPath, targetPath string) error {
 		return fmt.Errorf("install staged binary failed (rolled back): %w", swapErr)
 	}
 
-	// Best-effort cleanup of .old; if target was a running exe it stays until
-	// the next update removes it.
-	_ = os.Remove(oldPath)
+	// Best-effort cleanup of .old and stale staging siblings; if any file is
+	// still locked by an exiting process it will be cleaned up on next startup
+	// or update.
+	CleanupStaleUpdateFiles(targetPath)
 	return nil
 }
 

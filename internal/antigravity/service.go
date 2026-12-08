@@ -168,6 +168,9 @@ func restartWindowsStartup() (bool, error) {
 		}
 		return false, err
 	}
+	// Best-effort stop any existing agy-byom.exe background serve process (excluding self)
+	// before relaunching via the Startup launcher so the new instance can bind port 24180.
+	_, _ = runServiceCmd("taskkill", "/F", "/FI", fmt.Sprintf("PID ne %d", os.Getpid()), "/IM", "agy-byom.exe")
 	if err := startServiceCmd("wscript.exe", vbsPath); err != nil {
 		return false, fmt.Errorf("relaunch Windows Startup launcher %s: %w", vbsPath, err)
 	}

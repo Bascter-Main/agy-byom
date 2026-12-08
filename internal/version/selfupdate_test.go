@@ -444,3 +444,52 @@ func TestHardenedUpdateClientStripsCredentialsOnCrossOriginRedirect(t *testing.T
 		t.Fatalf("cross-origin redirect leaked headers: auth=%q cookie=%q", seenAuth, seenCookie)
 	}
 }
+
+func TestCleanupStaleUpdateFiles(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "agy-byom.exe")
+	keepFiles := []string{
+		"agy-byom.exe",
+		"config.json",
+		"other-tool.old",
+	}
+	staleFiles := []string{
+		".agy-byom-stage-12345",
+		".agy-byom-stage-67890.exe",
+		".agy-byom-copy-11111.exe",
+		".agy-byom-dl-22222",
+		".agy-byom-swap-33333",
+		"agy-byom.exe.old",
+		"agy-byom.old",
+	}
+	for _, name := range append(keepFiles, staleFiles...) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("data"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Directories matching stale prefixes must not be removed.
+	staleDir := filepath.Join(dir, ".agy-byom-stage-dir")
+	if err := os.Mkdir(staleDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	CleanupStaleUpdateFiles(target)
+
+	for _, name := range keepFiles {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatalf("expected kept file %s to exist: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(staleDir); err != nil {
+		t.Fatalf("expected directory %s to remain untouched: %v", staleDir, err)
+	}
+	for _, name := range staleFiles {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("expected stale file %s to be removed, stat err=%v", name, err)
+		}
+	}
+
+	// Empty path and missing directories must be safe no-ops.
+	CleanupStaleUpdateFiles("")
+	CleanupStaleUpdateFiles(filepath.Join(dir, "nonexistent", "agy-byom"))
+}

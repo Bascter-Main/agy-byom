@@ -159,6 +159,7 @@ func cmdServe(args []string) error {
 	if err != nil {
 		return err
 	}
+	cleanupStaleUpdateFilesOnStartup()
 	syncInstalledPluginOnStartup()
 	tel := telemetry.NewStore(dataDir)
 	srv := server.New(store, tel)
@@ -991,6 +992,16 @@ func cmdInstall(args []string) error {
 	}
 	refreshInstalledPlugin()
 	return nil
+}
+
+// cleanupStaleUpdateFilesOnStartup best-effort removes leftover updater stage
+// and .old files next to the running binary when `agy-byom serve` starts.
+func cleanupStaleUpdateFilesOnStartup() {
+	exe, err := osExecutable()
+	if err != nil {
+		return
+	}
+	version.CleanupStaleUpdateFiles(exe)
 }
 
 // syncInstalledPluginOnStartup keeps an already-installed BYOM Studio plugin

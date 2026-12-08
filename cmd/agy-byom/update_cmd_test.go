@@ -418,3 +418,34 @@ func TestServeReleaseStartupPluginAutoSync(t *testing.T) {
 		t.Fatalf("expected no-op when plugin already matches version, got: %q", stdout2)
 	}
 }
+
+func TestServeStartupCleansStaleUpdateFiles(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "agy-byom.exe")
+	if err := os.WriteFile(exe, []byte("current-bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	staleStage := filepath.Join(dir, ".agy-byom-stage-leftover.exe")
+	staleOld := filepath.Join(dir, "agy-byom.exe.old")
+	if err := os.WriteFile(staleStage, []byte("stage"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staleOld, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	withUpdateTestSeams(t, "")
+	osExecutable = func() (string, error) { return exe, nil }
+
+	cleanupStaleUpdateFilesOnStartup()
+
+	if _, err := os.Stat(exe); err != nil {
+		t.Fatalf("expected target binary to remain: %v", err)
+	}
+	if _, err := os.Stat(staleStage); !os.IsNotExist(err) {
+		t.Fatalf("expected stale stage file to be removed, err=%v", err)
+	}
+	if _, err := os.Stat(staleOld); !os.IsNotExist(err) {
+		t.Fatalf("expected stale .old file to be removed, err=%v", err)
+	}
+}
