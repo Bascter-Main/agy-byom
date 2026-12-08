@@ -1825,12 +1825,40 @@
         </div>
       </div>
 
-      <div class="card">
+      <div class="card" id="update-card">
         <div class="ch">
-          <span class="ch-title">Version &amp; updates</span>
-          <button type="button" class="btn btn-sm" id="btn-check-update">Check for updates</button>
+          <span class="ch-title">Version &amp; updates <span class="badge b-gray" id="update-version-badge">v—</span></span>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <a class="btn btn-sm hidden" id="update-card-release" href="#" target="_blank" rel="noopener noreferrer">Release notes</a>
+            <button type="button" class="btn btn-sm" id="btn-check-update">Check now</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-apply-update">Update now</button>
+          </div>
         </div>
         <div class="mut" id="update-status-line">Installed version: —</div>
+        <div class="mut hidden" id="update-apply-status" style="margin-top:4px;"></div>
+        <div class="grid-2" style="margin-top:10px;">
+          <div class="field">
+            <label for="update-mode">Mode</label>
+            <select id="update-mode">
+              <option value="notify">Notify</option>
+              <option value="off">Off</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="update-interval-hours">Check interval (hours)</label>
+            <input type="number" id="update-interval-hours" min="1" max="168" />
+          </div>
+        </div>
+        <details class="disclosure" id="update-details">
+          <summary>Advanced &amp; build info</summary>
+          <div class="disclosure-body">
+            <div class="toggle-row" style="margin-bottom:8px;">
+              <div><div class="toggle-label">Force reinstall (<code>--force</code>)</div><div class="mut">Re-download and reinstall the latest release even if already up to date.</div></div>
+              <label class="switch"><input type="checkbox" id="update-force" aria-label="Force reinstall" /><span class="switch-track" aria-hidden="true"></span></label>
+            </div>
+            <div class="mut mono" id="update-build-meta">Build: — · Commit: — · Repo: —</div>
+          </div>
+        </details>
       </div>
     </section>
   </main>
@@ -1858,6 +1886,8 @@ const state = {
   modelSearch: '',
   chartRange: 'hourly',
   overview: null,
+  updateStatus: null,
+  updateApplying: false,
   config: null,
   presets: null,
   lastPresetsSig: '',
@@ -2134,10 +2164,11 @@ async function loadAll(preserveDraft = false) {
   const startedLoadSeq = ++state.loadSeq;
   try {
     const skipConfig = (preserveDraft && (state.dirty || state.savingConfig || isConfirmOpen())) && !!state.config;
-    const [ov, cfgRes, presetsRes] = await Promise.all([
+    const [ov, cfgRes, presetsRes, updRes] = await Promise.all([
       api('/api/overview', 'GET'),
       skipConfig ? Promise.resolve(null) : api('/api/config', 'GET'),
       api('/api/presets', 'GET').catch(() => null),
+      api('/api/update/status', 'GET').catch(() => null),
     ]);
     if (startedLoadSeq <= state.lastLoadSettledSeq) return;
     state.lastLoadSettledSeq = startedLoadSeq;
@@ -2146,7 +2177,10 @@ async function loadAll(preserveDraft = false) {
     if (presetsRes?.presets) state.presets = presetsRes.presets;
     const writeStillCurrent = startedWriteSeq === state.configWriteSeq;
     const draftChanged = startedDraftSeq !== state.draftSeq;
-    if (writeStillCurrent) state.overview = ov;
+    if (writeStillCurrent) {
+      state.overview = ov;
+      if (updRes && updRes.ok) state.updateStatus = updRes;
+    }
     const hasDraft = state.dirty || state.savingConfig || draftChanged || isConfirmOpen();
     if (cfgRes && cfgRes.config && writeStillCurrent && !hasDraft) {
       state.config = cfgRes.config;
@@ -2187,17 +2221,62 @@ function dismissedUpdateVersion() {
 }
 
 function renderUpdateStatusLine(info) {
-  const el = $('#update-status-line');
-  if (!el) return;
+  const st = state.updateStatus && typeof state.updateStatus === 'object' ? state.updateStatus : null;
   const ov = state.overview;
-  const cur = ov && ov.version ? 'v' + String(ov.version).replace(/^v/, '') : '—';
-  let tail = '';
-  if (info && info.updateAvailable === true && info.latestVersion) {
-    tail = ' · v' + String(info.latestVersion).replace(/^v/, '') + ' available';
-  } else if (info && info.error) {
-    tail = ' · update check failed';
+  const rawCur = st?.currentVersion || ov?.version || info?.currentVersion || '';
+  const cur = rawCur ? 'v' + String(rawCur).replace(/^v/i, '') : '—';
+
+  const badge = $('#update-version-badge');
+  if (badge) {
+    badge.textContent = cur;
+    badge.className = 'badge ' + (info && info.updateAvailable === true ? 'b-warn' : (rawCur ? 'b-ok' : 'b-gray'));
   }
-  el.textContent = 'Installed version: ' + cur + tail;
+
+  const el = $('#update-status-line');
+  if (el) {
+    let tail = '';
+    if (state.updateApplying || st?.inProgress) {
+      tail = ' · applying update…';
+    } else if (info && info.updateAvailable === true && info.latestVersion) {
+      tail = ' · v' + String(info.latestVersion).replace(/^v/i, '') + ' available';
+    } else if (info && info.error) {
+      tail = ' · ' + info.error;
+    } else if (state.config?.update?.mode === 'off') {
+      tail = ' · automatic checks off';
+    } else if (info && info.latestVersion) {
+      tail = ' · up to date';
+    }
+    el.textContent = 'Installed version: ' + cur + tail;
+  }
+
+  const relLink = $('#update-card-release');
+  if (relLink) {
+    const rawUrl = String((info && info.releaseUrl) || (st?.lastResult && st.lastResult.releaseUrl) || '').trim();
+    const safeUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : '';
+    relLink.classList?.toggle('hidden', !safeUrl);
+    if (safeUrl) relLink.href = safeUrl;
+  }
+
+  const applyStatusEl = $('#update-apply-status');
+  if (applyStatusEl) {
+    const errText = st?.lastError ? ('Last update error: ' + st.lastError) : '';
+    applyStatusEl.textContent = errText;
+    applyStatusEl.classList?.toggle('hidden', !errText);
+  }
+
+  const applyBtn = $('#btn-apply-update');
+  if (applyBtn) {
+    applyBtn.disabled = !!(state.updateApplying || st?.inProgress);
+  }
+
+  const buildEl = $('#update-build-meta');
+  if (buildEl) {
+    const origin = st?.build?.origin || '—';
+    const rawRev = String(st?.build?.vcsRevision || '').trim();
+    const rev = rawRev ? (rawRev.slice(0, 7) + (st?.build?.vcsModified ? ' (dirty)' : '')) : '—';
+    const repo = st?.officialRepo || '—';
+    buildEl.textContent = 'Build: ' + origin + ' · Commit: ' + rev + ' · Repo: ' + repo;
+  }
 }
 
 function renderUpdateBanner() {
@@ -2233,6 +2312,7 @@ async function checkForUpdates() {
   try {
     const info = await api('/api/update/check', 'POST');
     if (state.overview) state.overview.update = info || null;
+    if (state.updateStatus) state.updateStatus.update = info || null;
     renderUpdateBanner();
     if (info && info.updateAvailable === true) {
       toast('Update available: v' + (info.currentVersion || '?') + ' → v' + info.latestVersion);
@@ -2245,6 +2325,55 @@ async function checkForUpdates() {
     toast(err.message || 'Update check failed', 'err');
   } finally {
     buttons.forEach((b) => { b.disabled = false; });
+  }
+}
+
+async function applyUpdate() {
+  if (state.updateApplying) return;
+  const info = updateInfo();
+  const st = state.updateStatus;
+  const repo = st?.officialRepo || 'minhdevtry/agy-byom';
+  const cur = String(st?.currentVersion || state.overview?.version || info?.currentVersion || '').replace(/^v/i, '');
+  const force = !!$('#update-force')?.checked;
+  let msg;
+  if (info && info.updateAvailable === true && info.latestVersion && !force) {
+    msg = 'Update agy-byom from v' + (cur || '?') + ' to v' + info.latestVersion + ' using ' + repo + '? The gateway will restart to apply the update.';
+  } else if (force) {
+    msg = 'Force-reinstall the latest agy-byom release from ' + repo + '? The gateway will restart to apply the update.';
+  } else {
+    msg = 'Check and apply any available agy-byom update from ' + repo + '? The gateway will restart if an update is installed.';
+  }
+  if (!(await confirmAction(msg, 'Update now', 'Update agy-byom'))) return;
+
+  const btn = $('#btn-apply-update');
+  const checkBtns = [$('#btn-update-check'), $('#btn-check-update')].filter(Boolean);
+  state.updateApplying = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Updating…';
+  }
+  checkBtns.forEach((b) => { b.disabled = true; });
+  renderUpdateStatusLine(updateInfo());
+  try {
+    const res = await api('/api/update/apply', 'POST', { force });
+    if (res && res.upToDate) {
+      toast('Already on the latest version (v' + (res.result?.currentVersion || cur || '?') + ').');
+    } else if (res && res.applying) {
+      toast('Update staged (v' + (res.targetVersion || '?') + '). Restarting gateway…');
+      setTimeout(() => { loadAll(true); }, 3000);
+    }
+  } catch (err) {
+    toast('Update failed: ' + err.message, 'err');
+  } finally {
+    state.updateApplying = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Update now';
+    }
+    checkBtns.forEach((b) => { b.disabled = false; });
+    const latestSt = await api('/api/update/status', 'GET').catch(() => null);
+    if (latestSt && latestSt.ok) state.updateStatus = latestSt;
+    renderUpdateStatusLine(updateInfo());
   }
 }
 
@@ -2489,6 +2618,7 @@ function renderAll(isBackgroundPoll = false) {
       g: state.config.guardrails,
       s: state.config.server,
       a: state.config.antigravity,
+      u: state.config.update,
       p: (state.config.providers || []).map((p) => [p.id, p.name, p.enabled, p.api, p.auth, p.accountId, p.baseUrl,
         (p.models || []).map((m) => [m.id, m.name, m.enabled, m.inputs, m.reasoning, m.thinking, m.preserveReasoning, m.compactionEffort, m.systemPrompt, m.pricing])]),
     });
@@ -4073,6 +4203,9 @@ function renderRoutingForm() {
   $('#agy-ide-settings-path').value = agy.ideSettingsPath || '';
   $('#agy-unlock-orch').checked = !!agy.unlockOrchestrator;
   $('#agy-enable-trim').checked = !!agy.enableContextTrim;
+  const upd = state.config.update || {};
+  if ($('#update-mode')) $('#update-mode').value = upd.mode || 'notify';
+  if ($('#update-interval-hours')) $('#update-interval-hours').value = upd.checkIntervalHours ?? 6;
   renderSubagentRoutingForm(rt);
   state.routingFormRendered = true;
 }
@@ -4227,7 +4360,7 @@ function captureRoutingFormValues() {
   const activeId = document.activeElement?.id || '';
   ['#sub-routing', '#sub-integration', '#panel-advanced'].forEach((selector) => {
     $(selector)?.querySelectorAll('input, select, textarea').forEach((el) => {
-      if (!el.id || el.closest?.('#transfer-card')) return;
+      if (!el.id || el.id === 'update-force' || el.closest?.('#transfer-card')) return;
       values[el.id] = el.type === 'checkbox' ? { checked: el.checked } : { value: el.value };
     });
   });
@@ -4306,6 +4439,14 @@ function collectRoutingAndSync() {
   state.config.antigravity.ideSettingsPath = $('#agy-ide-settings-path').value.trim();
   state.config.antigravity.unlockOrchestrator = $('#agy-unlock-orch').checked;
   state.config.antigravity.enableContextTrim = $('#agy-enable-trim').checked;
+  state.config.update = state.config.update || {};
+  const updModeEl = $('#update-mode');
+  if (updModeEl) state.config.update.mode = updModeEl.value || 'notify';
+  const updHoursEl = $('#update-interval-hours');
+  if (updHoursEl) {
+    const hrs = Number(updHoursEl.value);
+    state.config.update.checkIntervalHours = Number.isFinite(hrs) && hrs > 0 ? Math.trunc(hrs) : 6;
+  }
 }
 
 /* ---------- Activity (Feed) ---------- */
@@ -4987,6 +5128,9 @@ function init() {
 
   $('#btn-update-check').onclick = checkForUpdates;
   $('#btn-check-update').onclick = checkForUpdates;
+  $('#btn-apply-update').onclick = applyUpdate;
+  $('#update-force')?.addEventListener('change', (e) => e.stopPropagation());
+  $('#update-force')?.addEventListener('input', (e) => e.stopPropagation());
   $('#btn-update-copy').onclick = copyUpdateCommand;
   $('#btn-update-dismiss').onclick = dismissUpdateBanner;
 

@@ -38,6 +38,7 @@ type persistedConfig struct {
 	Routing       RoutingConfig       `json:"routing"`
 	Guardrails    GuardrailConfig     `json:"guardrails"`
 	Antigravity   AntigravityConfig   `json:"antigravity"`
+	Update        UpdateConfig        `json:"update"`
 	UpdatedAt     time.Time           `json:"updatedAt,omitempty"`
 }
 
@@ -609,6 +610,7 @@ func toPersisted(cfg Config) persistedConfig {
 		Routing:       cfg.Routing,
 		Guardrails:    cfg.Guardrails,
 		Antigravity:   cfg.Antigravity,
+		Update:        cfg.Update,
 		UpdatedAt:     cfg.UpdatedAt,
 	}
 }
@@ -637,6 +639,7 @@ func fromPersisted(pc persistedConfig) Config {
 		Routing:       pc.Routing,
 		Guardrails:    pc.Guardrails,
 		Antigravity:   pc.Antigravity,
+		Update:        pc.Update,
 		UpdatedAt:     pc.UpdatedAt,
 	}
 }
@@ -681,6 +684,13 @@ func applyDefaults(cfg *Config) {
 	}
 	if cfg.Guardrails.BreakerCooldownSec == 0 {
 		cfg.Guardrails.BreakerCooldownSec = def.Guardrails.BreakerCooldownSec
+	}
+	cfg.Update.Mode = strings.ToLower(strings.TrimSpace(cfg.Update.Mode))
+	if cfg.Update.Mode == "" {
+		cfg.Update.Mode = def.Update.Mode
+	}
+	if cfg.Update.CheckIntervalHours == 0 {
+		cfg.Update.CheckIntervalHours = def.Update.CheckIntervalHours
 	}
 	sanitizeLegacySources(cfg)
 }

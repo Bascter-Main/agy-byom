@@ -13,6 +13,7 @@ $ErrorActionPreference = "Stop"
 $Repo = "minhdevtry/agy-byom"
 $BinDir = Join-Path $env:LOCALAPPDATA "agy-byom\bin"
 $BinPath = Join-Path $BinDir "agy-byom.exe"
+$OldBinPath = "$BinPath.old"
 
 $Arch = if ([Environment]::Is64BitOperatingSystem) {
     if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
@@ -32,16 +33,15 @@ New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 $Tmp = Join-Path $env:TEMP "agy-byom-download.exe"
 
 try {
-    Invoke-WebRequest -Uri "$BaseUrl/$Asset" -OutFile $Tmp -UseBasicParsing
-} catch {
-    Remove-Item -Force $Tmp -ErrorAction SilentlyContinue
-    throw "Could not download $Asset. If no release exists yet, clone the repo and run install.ps1 (requires Go 1.26+). Original error: $_"
-}
+    try {
+        Invoke-WebRequest -Uri "$BaseUrl/$Asset" -OutFile $Tmp -UseBasicParsing
+    } catch {
+        throw "Could not download $Asset. If no release exists yet, clone the repo and run install.ps1 (requires Go 1.26+). Original error: $_"
+    }
 
-# Verify SHA-256 checksum. Fail closed: a missing/unreadable SHA256SUMS.txt or
-# a missing entry for this asset aborts the install, unless the user explicitly
-# opts out with $env:AGY_BYOM_SKIP_CHECKSUM = "1".
-try {
+    # Verify SHA-256 checksum. Fail closed: a missing/unreadable SHA256SUMS.txt or
+    # a missing entry for this asset aborts the install, unless the user explicitly
+    # opts out with $env:AGY_BYOM_SKIP_CHECKSUM = "1".
     if ($env:AGY_BYOM_SKIP_CHECKSUM -eq "1") {
         Write-Warning "AGY_BYOM_SKIP_CHECKSUM=1 - skipping SHA-256 verification."
         Write-Warning "The downloaded binary will be installed WITHOUT integrity checks."
@@ -68,11 +68,48 @@ try {
         if ($Actual -ne $Expected) { throw "Checksum mismatch for $Asset - aborting." }
         Write-Host "Checksum verified"
     }
-    Move-Item -Force $Tmp $BinPath
+
+    # Windows locks a running .exe against in-place overwrite (ERROR_ACCESS_DENIED),
+    # so stop existing agy-byom process(es) and stage the old binary out of the way.
+    $MovedOld = $false
+    if (Test-Path $BinPath) {
+        $Procs = Get-Process -Name "agy-byom", "agy-byom.exe" -ErrorAction SilentlyContinue
+        if ($Procs) {
+            Write-Host "Stopping running agy-byom process(es)..."
+            $Procs | Stop-Process -Force -ErrorAction SilentlyContinue
+        }
+
+        $MaxAttempts = 5
+        for ($Attempt = 1; $Attempt -le $MaxAttempts; $Attempt++) {
+            try {
+                if (Test-Path $OldBinPath) {
+                    Remove-Item -Force $OldBinPath -ErrorAction Stop
+                }
+                Move-Item -Force $BinPath $OldBinPath -ErrorAction Stop
+                $MovedOld = $true
+                break
+            } catch {
+                if ($Attempt -eq $MaxAttempts) {
+                    throw "Could not replace $BinPath (is agy-byom still running or locked?): $_"
+                }
+                Start-Sleep -Milliseconds 200
+            }
+        }
+    }
+
+    try {
+        Move-Item -Force $Tmp $BinPath -ErrorAction Stop
+    } catch {
+        if ($MovedOld -and (Test-Path $OldBinPath) -and -not (Test-Path $BinPath)) {
+            Move-Item -Force $OldBinPath $BinPath -ErrorAction SilentlyContinue
+        }
+        throw
+    }
     Write-Host "Downloaded release binary: $BinPath"
-} catch {
-    Remove-Item -Force $Tmp -ErrorAction SilentlyContinue
-    throw
+} finally {
+    if (Test-Path $Tmp) {
+        Remove-Item -Force $Tmp -ErrorAction SilentlyContinue
+    }
 }
 
 # Add BinDir to User PATH if missing
@@ -86,6 +123,10 @@ if (($UserPath -split ";") -notcontains $BinDir) {
 Write-Host "==> Installing background service & Antigravity integration..."
 & $BinPath install --sync
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+if (Test-Path $OldBinPath) {
+    Remove-Item -Force $OldBinPath -ErrorAction SilentlyContinue
+}
 
 Write-Host "==> Installing BYOM Studio plugin..."
 & $BinPath install-plugin

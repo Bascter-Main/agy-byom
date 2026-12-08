@@ -74,6 +74,10 @@ func main() {
 		err = cmdStatus(args)
 	case "check-update":
 		err = cmdCheckUpdate(args)
+	case "update":
+		err = cmdUpdate(args)
+	case "_finish-update":
+		err = cmdFinishUpdate(args)
 	case "doctor":
 		err = cmdDoctor(args)
 	case "install":
@@ -122,6 +126,7 @@ Usage:
   agy-byom sync-antigravity [--remove] [--unlock-orchestrator]  Sync models; optionally enable BYOM Orchestrator mode
   agy-byom status [--json]                                      Show live gateway status & metrics (JSON)
   agy-byom check-update [--json]                                Check GitHub Releases for a newer version (no gateway needed)
+  agy-byom update [--check] [--yes] [--force] [--repo owner/repo] [--json]  Self-update agy-byom from verified GitHub Releases
   agy-byom doctor [--json]                                      Verify vault security, plugin version, Antigravity sync & live upstreams
   agy-byom install [--sync] [--unlock-orchestrator]             Install background service, refresh the Studio plugin & optionally enable Orchestrator mode
   agy-byom install-plugin [--source ./plugin]        Install BYOM Studio plugin (Sidecar UI, MCP, Rules, Skill)
@@ -154,6 +159,7 @@ func cmdServe(args []string) error {
 	if err != nil {
 		return err
 	}
+	syncInstalledPluginOnStartup()
 	tel := telemetry.NewStore(dataDir)
 	srv := server.New(store, tel)
 
@@ -171,6 +177,8 @@ func cmdServe(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	srv.SetShutdownFunc(stop)
 
 	// Bind the background update refresher to the signal context so the
 	// goroutine (and its ticker) stops cleanly on shutdown. The gateway
@@ -983,6 +991,20 @@ func cmdInstall(args []string) error {
 	}
 	refreshInstalledPlugin()
 	return nil
+}
+
+// syncInstalledPluginOnStartup keeps an already-installed BYOM Studio plugin
+// aligned with release binaries when `agy-byom serve` starts. It never fails
+// server startup.
+func syncInstalledPluginOnStartup() {
+	if cliBuildOrigin != "release" {
+		return
+	}
+	st := installedPluginStatus()
+	if !st.Installed || st.InstalledVersion == version.Version {
+		return
+	}
+	refreshInstalledPlugin()
 }
 
 // refreshInstalledPlugin keeps an already-installed BYOM Studio plugin in step

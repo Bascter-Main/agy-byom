@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -15,6 +16,15 @@ func mockServiceRunner(t *testing.T, fn func(name string, args ...string) ([]byt
 	runServiceCmd = fn
 	t.Cleanup(func() {
 		runServiceCmd = orig
+	})
+}
+
+func mockServiceStarter(t *testing.T, fn func(name string, args ...string) error) {
+	t.Helper()
+	orig := startServiceCmd
+	startServiceCmd = fn
+	t.Cleanup(func() {
+		startServiceCmd = orig
 	})
 }
 
@@ -228,5 +238,176 @@ func TestInstallLaunchAgentFailureSurfacesActionableError(t *testing.T) {
 		if !strings.Contains(errText, want) {
 			t.Fatalf("error %q missing expected detail %q", errText, want)
 		}
+	}
+}
+
+func TestRestartServiceNoopWhenNotInstalled(t *testing.T) {
+	home := t.TempDir()
+	setServiceTestHome(t, home)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData"))
+
+	called := false
+	mockServiceRunner(t, func(name string, args ...string) ([]byte, error) {
+		called = true
+		return nil, nil
+	})
+	mockServiceStarter(t, func(name string, args ...string) error {
+		called = true
+		return nil
+	})
+
+	for _, goos := range []string{"linux", "darwin", "windows", "freebsd"} {
+		restarted, err := restartServiceForOS(goos)
+		if err != nil {
+			t.Fatalf("restartServiceForOS(%s) unexpected error: %v", goos, err)
+		}
+		if restarted {
+			t.Fatalf("restartServiceForOS(%s) = true when not installed", goos)
+		}
+	}
+	if called {
+		t.Fatal("service runner must not be called when no service is installed")
+	}
+}
+
+func TestRestartServiceLinuxSystemd(t *testing.T) {
+	home := t.TempDir()
+	setServiceTestHome(t, home)
+	unitPath := filepath.Join(home, ".config", "systemd", "user", "agy-byom.service")
+	if err := os.MkdirAll(filepath.Dir(unitPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unitPath, []byte("[Unit]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls [][]string
+	mockServiceRunner(t, func(name string, args ...string) ([]byte, error) {
+		calls = append(calls, append([]string{name}, args...))
+		return nil, nil
+	})
+
+	restarted, err := restartServiceForOS("linux")
+	if err != nil || !restarted {
+		t.Fatalf("restartServiceForOS(linux) = (%v, %v), want (true, nil)", restarted, err)
+	}
+	want := [][]string{{"systemctl", "--user", "restart", "agy-byom.service"}}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatalf("calls = %#v, want %#v", calls, want)
+	}
+
+	sentinel := errors.New("exit status 1")
+	mockServiceRunner(t, func(name string, args ...string) ([]byte, error) {
+		return []byte("Unit failed"), sentinel
+	})
+	restarted, err = restartServiceForOS("linux")
+	if restarted || !errors.Is(err, sentinel) {
+		t.Fatalf("restartServiceForOS(linux) failure = (%v, %v), want (false, sentinel)", restarted, err)
+	}
+}
+
+func TestRestartServiceMacOSLaunchAgent(t *testing.T) {
+	home := t.TempDir()
+	setServiceTestHome(t, home)
+	plistPath := filepath.Join(home, "Library", "LaunchAgents", launchAgentLabel+".plist")
+	if err := os.MkdirAll(filepath.Dir(plistPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(plistPath, []byte("<plist/>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	uid := strconv.Itoa(os.Getuid())
+	target := "gui/" + uid + "/" + launchAgentLabel
+
+	t.Run("kickstart succeeds", func(t *testing.T) {
+		var calls [][]string
+		mockServiceRunner(t, func(name string, args ...string) ([]byte, error) {
+			calls = append(calls, append([]string{name}, args...))
+			return nil, nil
+		})
+		restarted, err := restartServiceForOS("darwin")
+		if err != nil || !restarted {
+			t.Fatalf("restartServiceForOS(darwin) = (%v, %v)", restarted, err)
+		}
+		want := [][]string{{"launchctl", "kickstart", "-k", target}}
+		if !reflect.DeepEqual(calls, want) {
+			t.Fatalf("calls = %#v, want %#v", calls, want)
+		}
+	})
+
+	t.Run("falls back to bootout and bootstrap", func(t *testing.T) {
+		var calls [][]string
+		mockServiceRunner(t, func(name string, args ...string) ([]byte, error) {
+			calls = append(calls, append([]string{name}, args...))
+			if len(args) > 0 && args[0] == "kickstart" {
+				return []byte("service not loaded"), errors.New("exit status 113")
+			}
+			return nil, nil
+		})
+		restarted, err := restartServiceForOS("darwin")
+		if err != nil || !restarted {
+			t.Fatalf("restartServiceForOS(darwin) = (%v, %v)", restarted, err)
+		}
+		want := [][]string{
+			{"launchctl", "kickstart", "-k", target},
+			{"launchctl", "bootout", "gui/" + uid, plistPath},
+			{"launchctl", "bootstrap", "gui/" + uid, plistPath},
+		}
+		if !reflect.DeepEqual(calls, want) {
+			t.Fatalf("calls = %#v, want %#v", calls, want)
+		}
+	})
+
+	t.Run("falls back to unload and load", func(t *testing.T) {
+		var calls [][]string
+		mockServiceRunner(t, func(name string, args ...string) ([]byte, error) {
+			calls = append(calls, append([]string{name}, args...))
+			if len(args) > 0 && (args[0] == "kickstart" || args[0] == "bootstrap") {
+				return []byte("failed"), errors.New("exit status 5")
+			}
+			return nil, nil
+		})
+		restarted, err := restartServiceForOS("darwin")
+		if err != nil || !restarted {
+			t.Fatalf("restartServiceForOS(darwin) = (%v, %v)", restarted, err)
+		}
+		want := [][]string{
+			{"launchctl", "kickstart", "-k", target},
+			{"launchctl", "bootout", "gui/" + uid, plistPath},
+			{"launchctl", "bootstrap", "gui/" + uid, plistPath},
+			{"launchctl", "unload", plistPath},
+			{"launchctl", "load", plistPath},
+		}
+		if !reflect.DeepEqual(calls, want) {
+			t.Fatalf("calls = %#v, want %#v", calls, want)
+		}
+	})
+}
+
+func TestRestartServiceWindowsStartup(t *testing.T) {
+	home := t.TempDir()
+	appData := filepath.Join(home, "AppData")
+	t.Setenv("APPDATA", appData)
+	vbsPath := filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "agy-byom.vbs")
+	if err := os.MkdirAll(filepath.Dir(vbsPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(vbsPath, []byte("Set WshShell = CreateObject(\"WScript.Shell\")\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls [][]string
+	mockServiceStarter(t, func(name string, args ...string) error {
+		calls = append(calls, append([]string{name}, args...))
+		return nil
+	})
+
+	restarted, err := restartServiceForOS("windows")
+	if err != nil || !restarted {
+		t.Fatalf("restartServiceForOS(windows) = (%v, %v), want (true, nil)", restarted, err)
+	}
+	want := [][]string{{"wscript.exe", vbsPath}}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatalf("calls = %#v, want %#v", calls, want)
 	}
 }
