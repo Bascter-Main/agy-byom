@@ -175,6 +175,26 @@ func TestGeminiToResponsesCodexInstructionPlacement(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("composes model system prompt into developer prefix", func(t *testing.T) {
+		opts := codexTestOptions()
+		opts.Model.ID = astra
+		opts.Model.SystemPrompt = "  Model-specific Codex rule.  "
+		out, err := GeminiToResponses(&GeminiRequest{
+			SystemInstruction: &GeminiContent{Parts: []GeminiPart{{Text: "IDE system rule."}}},
+			Contents:          conversation,
+		}, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.Instructions != defaultInstructions {
+			t.Errorf("instructions = %q, want %q", out.Instructions, defaultInstructions)
+		}
+		want := []any{typed("developer", "IDE system rule.\n\nModel-specific Codex rule."), typed("user", user)}
+		if !reflect.DeepEqual(out.Input, want) {
+			t.Errorf("input = %#v, want %#v", out.Input, want)
+		}
+	})
 }
 
 func TestGeminiToResponsesCodexDefaults(t *testing.T) {

@@ -1,7 +1,3 @@
-// [INPUT]: Gemini requests and provider options; Responses payloads and SSE events.
-// [OUTPUT]: Responses requests, Gemini replies, and token usage.
-// [POS]: OpenAI Responses translation in the protocol package.
-// [PROTOCOL]: 变更时更新此头部，然后检查Agents.md
 package protocol
 
 import (
