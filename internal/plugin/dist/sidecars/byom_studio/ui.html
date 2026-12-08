@@ -1758,12 +1758,8 @@
       <div class="card">
         <div class="ch"><span class="ch-title">Context &amp; catalog behavior</span></div>
         <div class="toggle-row">
-          <div><div class="toggle-label">Disable automatic context trimming</div><div class="mut">Send full context without automatic trimming.</div></div>
-          <label class="switch"><input type="checkbox" id="agy-disable-trim" aria-label="Disable automatic context trimming" /><span class="switch-track" aria-hidden="true"></span></label>
-        </div>
-        <div class="toggle-row">
-          <div><div class="toggle-label">Enable experimental per-model checkpointer</div><div class="mut">Opt-in per-model BYOM catalog <code>CASCADE_USE_EXPERIMENT_CHECKPOINTER</code> only; not live-IDE-verified.</div></div>
-          <label class="switch"><input type="checkbox" id="agy-native-checkpointer" aria-label="Enable experimental per-model checkpointer" /><span class="switch-track" aria-hidden="true"></span></label>
+          <div><div class="toggle-label">Enable automatic context trimming (opt-in)</div><div class="mut">Trim older turns to fit context window when enabled; off by default to preserve prompt caches.</div></div>
+          <label class="switch"><input type="checkbox" id="agy-enable-trim" aria-label="Enable automatic context trimming" /><span class="switch-track" aria-hidden="true"></span></label>
         </div>
       </div>
 
@@ -2352,7 +2348,7 @@ function renderAll(isBackgroundPoll = false) {
       s: state.config.server,
       a: state.config.antigravity,
       p: (state.config.providers || []).map((p) => [p.id, p.name, p.enabled, p.api, p.auth, p.accountId, p.baseUrl,
-        (p.models || []).map((m) => [m.id, m.name, m.enabled, m.inputs, m.reasoning, m.thinking, m.compactionEffort, m.compactionThresholdPercent, m.systemPrompt, m.pricing])]),
+        (p.models || []).map((m) => [m.id, m.name, m.enabled, m.inputs, m.reasoning, m.thinking, m.preserveReasoning, m.compactionEffort, m.systemPrompt, m.pricing])]),
     });
     if (!formBusy && (!isBackgroundPoll || formSig !== state.lastFormSig)) {
       state.lastFormSig = formSig;
@@ -3279,7 +3275,7 @@ function renderProviders() {
             '<div class="field"><label>Display name</label><input type="text" class="p-name" value="' + esc(p.name) + '" /></div>' +
             '<div class="field"><label>Base URL</label><input type="text" class="p-url" value="' + esc(p.baseUrl) + '" /></div>' +
             '<div class="field span-2"><label>API key (leave masked value to keep)</label><input type="password" class="p-key" value="' + esc(p.apiKey || '') + '" placeholder="' + (isOAuth ? 'Managed by ChatGPT OAuth' : (p.api === 'kiro' ? 'Optional Kiro API key (ksk_…)' : 'Enter API key…')) + '" autocomplete="off" /></div>' +
-            (!(isOAuth || p.api === 'openai-responses') && (String(p.baseUrl || '').includes('{accountId}') || Boolean(p.accountId) || String(p.id || '').startsWith('workers-ai') || Boolean(state.presets?.[p.id]?.requiresAccountId))
+            (!isOAuth && (String(p.baseUrl || '').includes('{accountId}') || Boolean(p.accountId) || String(p.id || '').startsWith('workers-ai') || Boolean(state.presets?.[p.id]?.requiresAccountId))
               ? '<div class="field span-2"><label>Account ID (replaces <code>{accountId}</code>)</label><input type="text" class="p-account-id" value="' + esc(p.accountId || '') + '" placeholder="Account ID" /></div>' : '') +
           '</div>' +
           '<details class="disclosure p-adv-details"' + (advOpen ? ' open' : '') + '>' +
@@ -3405,16 +3401,17 @@ function renderModelRow(p, m, mi) {
           '<div class="field"><label>Compaction effort</label><select class="m-compaction-effort">' +
             ['', 'off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh'].map((effort) => '<option value="' + effort + '" ' + ((m.compactionEffort || '') === effort ? 'selected' : '') + '>' + (effort || 'Default') + '</option>').join('') +
           '</select></div>' +
-          '<div class="field"><label>Compaction threshold % (0 or 10–90)</label><input type="number" class="m-compaction-threshold" min="0" max="90" value="' + (Number(m.compactionThresholdPercent) || 0) + '" /></div>' +
           '<div class="field"><label>Input price / 1M tokens (USD)</label><input type="number" class="m-price-in" min="0" step="any" value="' + esc(m.pricing?.inputPerM ?? '') + '" /></div>' +
           '<div class="field"><label>Output price / 1M tokens (USD)</label><input type="number" class="m-price-out" min="0" step="any" value="' + esc(m.pricing?.outputPerM ?? '') + '" /></div>' +
           '<div class="field"><label>Cache-read price / 1M tokens (USD)</label><input type="number" class="m-price-cache" min="0" step="any" value="' + esc(m.pricing?.cacheReadPerM ?? '') + '" /></div>' +
+          '<div class="field"><label>Cache-write price / 1M tokens (USD)</label><input type="number" class="m-price-cache-create" min="0" step="any" value="' + esc(m.pricing?.cacheCreatePerM ?? '') + '" /></div>' +
         '</div>' +
         '<div class="pills">' +
           '<label class="pill-chk"><input type="checkbox" class="m-in-text" ' + ((m.inputs || ['text']).includes('text') ? 'checked' : '') + ' /> Text</label>' +
           '<label class="pill-chk"><input type="checkbox" class="m-in-img" ' + ((m.inputs || []).includes('image') ? 'checked' : '') + ' /> Image</label>' +
           '<label class="pill-chk"><input type="checkbox" class="m-in-vid" ' + ((m.inputs || []).includes('video') ? 'checked' : '') + ' /> Video</label>' +
           '<label class="pill-chk"><input type="checkbox" class="m-tools" ' + (m.supportsTools !== false ? 'checked' : '') + ' /> Tools</label>' +
+          '<label class="pill-chk"><input type="checkbox" class="m-preserve-reasoning" ' + (m.preserveReasoning ? 'checked' : '') + ' /> Preserve reasoning_content</label>' +
           '<label class="pill-chk"><input type="checkbox" class="m-role-orch" ' + (!m.roles?.length || m.roles.includes('orchestrator') ? 'checked' : '') + ' /> Orchestrator</label>' +
           '<label class="pill-chk"><input type="checkbox" class="m-role-exec" ' + (!m.roles?.length || m.roles.includes('executor') ? 'checked' : '') + ' /> Executor</label>' +
         '</div>' +
@@ -3520,12 +3517,17 @@ function bindProviderEvents() {
       if (box.querySelector('.m-in-vid').checked) ins.push('video');
       m.inputs = ins.length ? ins : ['text'];
       m.supportsTools = box.querySelector('.m-tools').checked;
+      m.preserveReasoning = !!box.querySelector('.m-preserve-reasoning')?.checked;
       m.systemPrompt = box.querySelector('.m-system-prompt').value;
       m.compactionEffort = box.querySelector('.m-compaction-effort').value;
-      m.compactionThresholdPercent = Number(box.querySelector('.m-compaction-threshold').value) || 0;
-      const prices = ['.m-price-in', '.m-price-out', '.m-price-cache'].map((selector) => box.querySelector(selector).value.trim());
+      const prices = ['.m-price-in', '.m-price-out', '.m-price-cache', '.m-price-cache-create'].map((selector) => box.querySelector(selector)?.value.trim() ?? '');
       if (prices.every((value) => value === '')) delete m.pricing;
-      else m.pricing = { inputPerM: Number(prices[0]) || 0, outputPerM: Number(prices[1]) || 0, cacheReadPerM: Number(prices[2]) || 0 };
+      else m.pricing = {
+        inputPerM: Number(prices[0]) || 0,
+        outputPerM: Number(prices[1]) || 0,
+        cacheReadPerM: Number(prices[2]) || 0,
+        ...(prices[3] !== '' ? { cacheCreatePerM: Number(prices[3]) || 0 } : {}),
+      };
       const rOrch = box.querySelector('.m-role-orch')?.checked ?? true;
       const rExec = box.querySelector('.m-role-exec')?.checked ?? true;
       if (rOrch && rExec) m.roles = [];
@@ -3655,10 +3657,11 @@ function bindProviderEvents() {
       if (!id) { toast('Enter a model ID first.', 'err'); return; }
       p.models = p.models || [];
       if (p.models.some((m) => m.id === id)) { toast('Model ' + id + ' already exists.', 'err'); return; }
+      const isReasoning = p.api === 'anthropic-messages' || p.api === 'openai-responses' || p.api === 'kiro';
       p.models.push({
         id, alias: uniqueAlias(id), name: id, enabled: true,
-        inputs: ['text'], reasoning: false,
-        thinking: { mode: 'off', efforts: ['low', 'medium', 'high'], defaultLevel: 'high' },
+        inputs: ['text'], reasoning: isReasoning,
+        thinking: { mode: isReasoning ? 'anthropic-adaptive' : 'off', efforts: ['low', 'medium', 'high'], defaultLevel: 'high' },
         contextWindow: 128000, maxTokens: 16384, defaultMaxOut: 8192, supportsTools: true,
       });
       quickInput.value = '';
@@ -3887,8 +3890,7 @@ function renderRoutingForm() {
   $('#agy-prefix').value = agy.modelPrefix || '';
   $('#agy-ide-settings-path').value = agy.ideSettingsPath || '';
   $('#agy-unlock-orch').checked = !!agy.unlockOrchestrator;
-  $('#agy-disable-trim').checked = !!agy.disableContextTrim;
-  $('#agy-native-checkpointer').checked = !!agy.nativeCheckpointer;
+  $('#agy-enable-trim').checked = !!agy.enableContextTrim;
   renderSubagentRoutingForm(rt);
   state.routingFormRendered = true;
 }
@@ -4121,8 +4123,7 @@ function collectRoutingAndSync() {
   state.config.antigravity.modelPrefix = $('#agy-prefix').value.trim();
   state.config.antigravity.ideSettingsPath = $('#agy-ide-settings-path').value.trim();
   state.config.antigravity.unlockOrchestrator = $('#agy-unlock-orch').checked;
-  state.config.antigravity.disableContextTrim = $('#agy-disable-trim').checked;
-  state.config.antigravity.nativeCheckpointer = $('#agy-native-checkpointer').checked;
+  state.config.antigravity.enableContextTrim = $('#agy-enable-trim').checked;
 }
 
 /* ---------- Activity (Feed) ---------- */

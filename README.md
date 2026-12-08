@@ -41,16 +41,15 @@ Section 6 of [Antigravity's Additional Terms](https://antigravity.google/terms/)
 
 ## Highlights
 
-- **Any provider protocol:** Anthropic Messages (`/v1/messages`, sliding prompt-cache breakpoints, adaptive thinking), OpenAI Chat Completions, and OpenAI Responses API.
+- **Any provider protocol:** Anthropic Messages (`/v1/messages`, sliding prompt-cache breakpoints, adaptive thinking, and an unsigned-thinking boundary separating official `api.anthropic.com` / Claude from compatible non-Claude backends), OpenAI Chat Completions (with opt-in `preserveReasoning` replay), OpenAI Responses API, and cacheable leading `developer` system-prompt prefix on GPT-6.2 Codex (`gpt-6.2-astra` / `gpt-6.2-sol`).
 - **Multi-account ChatGPT Subscription pool** (Free/Plus/Pro via Codex OAuth or `~/.codex/auth.json` import): Fill-First / Round-Robin rotation with a sticky cache window, automatic 429 cooldown, and live per-account quota bars with reset countdowns.
 - **Kiro subscription:** browser sign-in or `kiro-cli` / Kiro IDE session reuse, with live credit usage and reset timers in Studio.
 - **Orchestrator + Executor + `/swarm`:** mix BYOM with native models freely; a bounded server-side `ReplayCache` replaces Gemini's `thoughtSignature`, avoiding cross-model `INVALID_THOUGHT_SIGNATURE` 400 errors.
 - **Opt-in subagent routing & extended thinking efforts:** route 9 recognized subagent modes (`Research`, `Browser`, `Self`, `Swarm`, `Image generator`, `Run workflow`, `Teamwork`, `Boost`, `Find skills`) to tailored models/efforts with `BySubagent` stats in Studio, use `max`/`ultra` thinking efforts with provider-aware clamping, and list up to 979 catalog placeholder slots.
 - **5-tab BYOM Studio** (`Models`, `Usage`, `Connect`, `More`, `Advanced`) styled from Antigravity's own theme tokens — instant model toggles, per-provider stats, also in a browser at `/studio`.
-- **Local LLMs + MCP + update notifications:** auto-detect Ollama / LM Studio / vLLM / llama.cpp, real tool-call tests (`Test tools`), read-only telemetry and model listing (`byom_status`, `byom_stats`, `byom_routes`, `byom_models`), independent text generation via `byom_delegate`, and new-release alerts in Studio, MCP, and CLI.
-- **Model context & costs:** configure a model system prompt, compaction effort/threshold, and per-million-token pricing. Context is trimmed automatically to fit, unless `antigravity.disableContextTrim` is enabled. Reference API equivalent and configured-pricing estimated cost are separate estimates, not invoices; missing pricing does not mean actual cost is zero.
-- **Redacted config transfer:** export JSON or base64, then import with merge or replace. Credential values and local access-control flags are cleared in exports; existing secrets are preserved only for matching existing providers at the same origin.
-- **Experimental per-model checkpointer:** opt-in BYOM catalog experiment `CASCADE_USE_EXPERIMENT_CHECKPOINTER`; not live-IDE-verified. Compaction supports model/routing effort overrides including `off` and `none`; OpenAI-compatible requests omit the effort field for those values rather than guaranteeing upstream reasoning is disabled.
+- **Local LLMs + read-only MCP + update notifications:** auto-detect Ollama / LM Studio / vLLM / llama.cpp, real tool-call tests (`Test tools`), strictly read-only MCP telemetry and paginated model discovery (`byom_status`, `byom_stats`, `byom_routes`, `byom_models`; no inference delegation), and new-release alerts in Studio, MCP, and CLI.
+- **Model context, compaction & costs:** configure per-model `systemPrompt`, `compactionEffort`, and per-million-token pricing (`inputPerM`, `outputPerM`, `cacheReadPerM`, `cacheCreatePerM`). Compaction stays on your selected primary model with `SkipCache: true` and model/routing effort overrides (preserving `"none"` on official OpenAI Responses, clamping `"none"` → `"low"` on Codex, and disabling thinking on Anthropic/Chat Completions). Context trimming is opt-in (`antigravity.enableContextTrim`, off by default) with automatic fallback to larger models on budget overflow. **Configured Estimated Cost** and **Reference API Equivalent** are separate telemetry estimates, not invoices.
+- **Redacted config transfer & unified presets:** export JSON or base64, then import with `merge` or `replace` across unified presets (`agy-byom presets --json`, including Workers AI non-mutating `{accountId}` templates). Credentials, URL query parameters, and local access-control flags are cleared in exports; existing secrets stay bound only to matching providers at the same origin.
 
 ## Screenshots
 
@@ -151,7 +150,7 @@ All commands take the `agy-byom` prefix:
 | `sync-antigravity [--remove] [--unlock-orchestrator]` | Apply or remove integration across App 2.0, IDE, and CLI |
 | `status` / `doctor [--json]` / `check-update` | Live status, upstream probes, and update check |
 | `install` / `uninstall [--purge]` / `install-plugin` | Manage the service, integrations, and Studio plugin |
-| `mcp` | Stdio MCP: read-only `byom_status`, `byom_stats`, `byom_routes`, `byom_models`; `byom_delegate` performs independent text-only generation without history or tools and may incur inference costs |
+| `mcp` | Strictly read-only stdio MCP server (`byom_status`, `byom_stats`, `byom_routes`, `byom_models`) |
 
 ## Optional BYOM Orchestrator support
 

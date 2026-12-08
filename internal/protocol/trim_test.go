@@ -129,8 +129,8 @@ func TestTrimGeminiContextIncludesToolsAndImages(t *testing.T) {
 	pdf := GeminiPart{FileData: &GeminiFileData{MimeType: "application/pdf", FileURI: "https://example.com/doc.pdf"}}
 	tools := []GeminiTool{{FunctionDeclarations: []GeminiFunctionDeclaration{{Name: "read", Description: strings.Repeat("x", 2000)}}}}
 	for _, tc := range []struct {
-		name                          string
-		media                         []GeminiPart
+		name               string
+		media              []GeminiPart
 		withTools, wantErr bool
 	}{
 		{"only image", []GeminiPart{image}, false, false},

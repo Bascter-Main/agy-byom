@@ -97,20 +97,20 @@ type ModelPricingConfig struct {
 }
 
 type ModelConfig struct {
-	ID                     string              `json:"id"`    // Upstream model ID, e.g., "MiniMax-M3.1-Flash"
-	Alias                  string              `json:"alias"` // Short alias exposed to Antigravity, e.g., "minimax-m3.1-flash"
-	Name                   string              `json:"name"`  // Human-readable name
-	Enabled                bool                `json:"enabled"`
-	Inputs                 []string            `json:"inputs"` // ["text"], ["text","image","video"]
-	Reasoning              bool                `json:"reasoning"`
-	Thinking               ThinkingConfig      `json:"thinking"`
-	ContextWindow          int                 `json:"contextWindow"`
-	MaxTokens              int                 `json:"maxTokens"`
-	DefaultMaxOut          int                 `json:"defaultMaxOut"` // Safe default max_tokens when client omits it
-	SupportsTools          bool                `json:"supportsTools"`
-	Roles                  []string            `json:"roles,omitempty"`    // Optional: ["orchestrator","executor"]; empty allows both
-	Priority               int                 `json:"priority,omitempty"` // Lower = preferred for tie-break
-	Tags                   []string            `json:"tags,omitempty"`     // e.g., ["unlimited", "fast"]
+	ID                string              `json:"id"`    // Upstream model ID, e.g., "MiniMax-M3.1-Flash"
+	Alias             string              `json:"alias"` // Short alias exposed to Antigravity, e.g., "minimax-m3.1-flash"
+	Name              string              `json:"name"`  // Human-readable name
+	Enabled           bool                `json:"enabled"`
+	Inputs            []string            `json:"inputs"` // ["text"], ["text","image","video"]
+	Reasoning         bool                `json:"reasoning"`
+	Thinking          ThinkingConfig      `json:"thinking"`
+	ContextWindow     int                 `json:"contextWindow"`
+	MaxTokens         int                 `json:"maxTokens"`
+	DefaultMaxOut     int                 `json:"defaultMaxOut"` // Safe default max_tokens when client omits it
+	SupportsTools     bool                `json:"supportsTools"`
+	Roles             []string            `json:"roles,omitempty"`    // Optional: ["orchestrator","executor"]; empty allows both
+	Priority          int                 `json:"priority,omitempty"` // Lower = preferred for tie-break
+	Tags              []string            `json:"tags,omitempty"`     // e.g., ["unlimited", "fast"]
 	PreserveReasoning bool                `json:"preserveReasoning,omitempty"`
 	CompactionEffort  string              `json:"compactionEffort,omitempty"`
 	SystemPrompt      string              `json:"systemPrompt,omitempty"`
@@ -187,8 +187,8 @@ type AntigravityConfig struct {
 	// ExtraOrchestrators appends native model IDs (e.g. "gemini-4-hydrogen")
 	// to Antigravity's orchestrator-model-roles orchestrators allowlist.
 	ExtraOrchestrators []string `json:"extraOrchestrators,omitempty"`
-	SyncedModels      []string `json:"syncedModels,omitempty"`
-	EnableContextTrim bool     `json:"enableContextTrim,omitempty"`
+	SyncedModels       []string `json:"syncedModels,omitempty"`
+	EnableContextTrim  bool     `json:"enableContextTrim,omitempty"`
 }
 
 // IsSubagentEffortSupported reports whether a normalized subagent effort can be applied.

@@ -14,12 +14,12 @@ import (
 // TranslateOptions customizes how a Gemini request is mapped to an upstream
 // Anthropic Messages or OpenAI request.
 type TranslateOptions struct {
-	Model          config.ModelConfig
-	Stream         bool
-	EffortOverride string       // Non-empty overrides model/client effort (e.g., background guard -> "minimal")
-	PromptCache    bool         // Inject ephemeral cache_control breakpoints / prompt_cache_key
-	SkipCache      bool         // True for background utility calls so they don't create dead cache entries
-	PromptCacheKey string       // Optional cache key for OpenAI Responses / OpenAI endpoints
+	Model             config.ModelConfig
+	Stream            bool
+	EffortOverride    string       // Non-empty overrides model/client effort (e.g., background guard -> "minimal")
+	PromptCache       bool         // Inject ephemeral cache_control breakpoints / prompt_cache_key
+	SkipCache         bool         // True for background utility calls so they don't create dead cache entries
+	PromptCacheKey    string       // Optional cache key for OpenAI Responses / OpenAI endpoints
 	ReplayCache       *ReplayCache // Optional replay/signature cache; nil uses DefaultReplayCache
 	OfficialAnthropic bool         // True when targeting api.anthropic.com directly
 	TargetRef         string       // Provider/model identity for session-scoped reasoning replay

@@ -16,8 +16,6 @@ When the `agy-byom-telemetry` MCP server is enabled, prefer its read-only tools 
 - `byom_routes` — active tier mappings (`flash`, `flash_lite`, `pro`), background guard, multimodal auto-route, fallback order
 - `byom_models` — paginated configured-model metadata, filterable by provider, capability, or query
 
-`byom_delegate` is not read-only: it sends a supplied prompt for independent text-only generation using a configured model. It has no conversation history or tools and may incur inference costs.
-
 ## 2. Non-Interactive CLI for Agents (`--json`)
 
 When shell access is available, all common setup and diagnostics tasks run cleanly in one command:
