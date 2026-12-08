@@ -110,11 +110,10 @@ type ModelConfig struct {
 	Roles                  []string            `json:"roles,omitempty"`    // Optional: ["orchestrator","executor"]; empty allows both
 	Priority               int                 `json:"priority,omitempty"` // Lower = preferred for tie-break
 	Tags                   []string            `json:"tags,omitempty"`     // e.g., ["unlimited", "fast"]
-	PreserveReasoning      bool                `json:"preserveReasoning,omitempty"`
-	CompactionEffort       string              `json:"compactionEffort,omitempty"`
-	CompactionThresholdPct int                 `json:"compactionThresholdPercent,omitempty"`
-	SystemPrompt           string              `json:"systemPrompt,omitempty"`
-	Pricing                *ModelPricingConfig `json:"pricing,omitempty"`
+	PreserveReasoning bool                `json:"preserveReasoning,omitempty"`
+	CompactionEffort  string              `json:"compactionEffort,omitempty"`
+	SystemPrompt      string              `json:"systemPrompt,omitempty"`
+	Pricing           *ModelPricingConfig `json:"pricing,omitempty"`
 }
 
 // AllowsRole reports whether the model is permitted in the given Orchestrator
@@ -187,9 +186,8 @@ type AntigravityConfig struct {
 	// ExtraOrchestrators appends native model IDs (e.g. "gemini-4-hydrogen")
 	// to Antigravity's orchestrator-model-roles orchestrators allowlist.
 	ExtraOrchestrators []string `json:"extraOrchestrators,omitempty"`
-	SyncedModels       []string `json:"syncedModels,omitempty"`
-	DisableContextTrim bool     `json:"disableContextTrim,omitempty"`
-	NativeCheckpointer bool     `json:"nativeCheckpointer,omitempty"`
+	SyncedModels      []string `json:"syncedModels,omitempty"`
+	EnableContextTrim bool     `json:"enableContextTrim,omitempty"`
 }
 
 // IsSubagentEffortSupported reports whether a normalized subagent effort can be applied.

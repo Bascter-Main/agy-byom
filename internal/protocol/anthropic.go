@@ -151,13 +151,20 @@ type RequestSignals struct {
 	LastUserPreview   string
 }
 
-func estimateGeminiPartMetrics(p GeminiPart, depth int) (chars, images int) {
+func isEstimatedMediaMIME(mime string) bool {
+	return isMimePrefix(mime, "image/") ||
+		isMimePrefix(mime, "video/") ||
+		isMimePrefix(mime, "audio/") ||
+		strings.EqualFold(strings.TrimSpace(mime), "application/pdf")
+}
+
+func estimateGeminiPartMetrics(p GeminiPart, depth int) (chars, media int) {
 	chars = len(p.Text)
-	if p.InlineData != nil && isMimePrefix(p.InlineData.MimeType, "image/") {
-		images++
+	if p.InlineData != nil && isEstimatedMediaMIME(p.InlineData.MimeType) {
+		media++
 	}
-	if p.FileData != nil && isMimePrefix(p.FileData.MimeType, "image/") {
-		images++
+	if p.FileData != nil && isEstimatedMediaMIME(p.FileData.MimeType) {
+		media++
 	}
 	if p.FunctionCall != nil {
 		if b, err := json.Marshal(p.FunctionCall); err == nil {
@@ -171,13 +178,13 @@ func estimateGeminiPartMetrics(p GeminiPart, depth int) (chars, images int) {
 		}
 		if depth < 4 {
 			for _, nested := range p.FunctionResponse.Parts {
-				c, i := estimateGeminiPartMetrics(nested, depth+1)
+				c, m := estimateGeminiPartMetrics(nested, depth+1)
 				chars += c
-				images += i
+				media += m
 			}
 		}
 	}
-	return chars, images
+	return chars, media
 }
 
 func ExtractRequestSignals(req *GeminiRequest) RequestSignals {
@@ -257,7 +264,7 @@ func IsCompactionRequest(req *GeminiRequest) bool {
 		return false
 	}
 	last := req.Contents[len(req.Contents)-1]
-	if last.Role != "user" || len(last.Parts) == 0 || last.nonPlainTextJSON {
+	if last.Role != "user" || len(last.Parts) == 0 {
 		return false
 	}
 	texts := make([]string, 0, len(last.Parts))

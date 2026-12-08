@@ -16,8 +16,6 @@ func TestCompactionAndPricingValidation(t *testing.T) {
 		routing string
 	}{
 		{name: "invalid model effort", model: `{"id":"m","compactionEffort":"invalid"}`},
-		{name: "threshold too low", model: `{"id":"m","compactionThresholdPercent":9}`},
-		{name: "threshold too high", model: `{"id":"m","compactionThresholdPercent":91}`},
 		{name: "negative price", model: `{"id":"m","pricing":{"inputPerM":-1}}`},
 		{name: "invalid routing effort", model: `{"id":"m"}`, routing: `,"routing":{"compactionEffort":"invalid"}`},
 	}
@@ -215,7 +213,7 @@ func TestUpdateFromAPIBindsCredentialsToOrigin(t *testing.T) {
 
 func TestModelOptionsPersistAndSnapshotsDoNotSharePricing(t *testing.T) {
 	cfg := DefaultConfig()
-	raw := `{"providers":[{"id":"local","enabled":true,"api":"openai-compatible","auth":"none","baseUrl":"http://127.0.0.1:1234/v1","models":[{"id":"m","enabled":true,"compactionEffort":"low","compactionThresholdPercent":70,"systemPrompt":"extra","pricing":{"inputPerM":3,"outputPerM":7,"cacheReadPerM":0.3}}]}],"routing":{"compactionEffort":"none"},"antigravity":{"disableContextTrim":true,"nativeCheckpointer":true}}`
+	raw := `{"providers":[{"id":"local","enabled":true,"api":"openai-compatible","auth":"none","baseUrl":"http://127.0.0.1:1234/v1","models":[{"id":"m","enabled":true,"compactionEffort":"low","systemPrompt":"extra","pricing":{"inputPerM":3,"outputPerM":7,"cacheReadPerM":0.3}}]}],"routing":{"compactionEffort":"none"},"antigravity":{"enableContextTrim":true}}`
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +238,7 @@ func TestModelOptionsPersistAndSnapshotsDoNotSharePricing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{`"compactionEffort":"low"`, `"compactionThresholdPercent":70`, `"systemPrompt":"extra"`, `"inputPerM":3`, `"disableContextTrim":true`, `"nativeCheckpointer":true`} {
+		for _, want := range []string{`"compactionEffort":"low"`, `"systemPrompt":"extra"`, `"inputPerM":3`, `"enableContextTrim":true`} {
 			if !strings.Contains(string(wire), want) {
 				t.Errorf("%s did not preserve %s: %s", name, want, wire)
 			}

@@ -69,11 +69,6 @@ func TestExtractRequestSignalsCompactionFingerprint(t *testing.T) {
 	mixed.Contents[0].Parts[0].InlineData = &GeminiInlineData{MimeType: "image/png", Data: "x"}
 	history := request("user", session)
 	history.Contents = append(history.Contents, GeminiContent{Role: "user", Parts: []GeminiPart{{Text: "continue coding"}}})
-	wire, _ := json.Marshal(map[string]any{"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": session, "unknownField": true}}}}})
-	var unknown GeminiRequest
-	if err := json.Unmarshal(wire, &unknown); err != nil {
-		t.Fatal(err)
-	}
 	for _, tc := range []struct {
 		name string
 		req  *GeminiRequest
@@ -84,7 +79,7 @@ func TestExtractRequestSignalsCompactionFingerprint(t *testing.T) {
 		{"incomplete", request("user", strings.Replace(session, "3. Work Accomplished", "", 1)), false},
 		{"ordinary summary", request("user", "Please summarize this session."), false},
 		{"history not final", history, false}, {"model role", request("model", session), false},
-		{"mixed media", mixed, false}, {"unknown part field", &unknown, false}, {"nil", nil, false},
+		{"mixed media", mixed, false}, {"nil", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			field := reflect.ValueOf(ExtractRequestSignals(tc.req)).FieldByName("IsCompaction")

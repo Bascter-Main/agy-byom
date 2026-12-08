@@ -1758,12 +1758,8 @@
       <div class="card">
         <div class="ch"><span class="ch-title">Context &amp; catalog behavior</span></div>
         <div class="toggle-row">
-          <div><div class="toggle-label">Disable automatic context trimming</div><div class="mut">Send full context without automatic trimming.</div></div>
-          <label class="switch"><input type="checkbox" id="agy-disable-trim" aria-label="Disable automatic context trimming" /><span class="switch-track" aria-hidden="true"></span></label>
-        </div>
-        <div class="toggle-row">
-          <div><div class="toggle-label">Enable experimental per-model checkpointer</div><div class="mut">Opt-in per-model BYOM catalog <code>CASCADE_USE_EXPERIMENT_CHECKPOINTER</code> only; not live-IDE-verified.</div></div>
-          <label class="switch"><input type="checkbox" id="agy-native-checkpointer" aria-label="Enable experimental per-model checkpointer" /><span class="switch-track" aria-hidden="true"></span></label>
+          <div><div class="toggle-label">Enable automatic context trimming (opt-in)</div><div class="mut">Trim older turns to fit context window when enabled; off by default to preserve prompt caches.</div></div>
+          <label class="switch"><input type="checkbox" id="agy-enable-trim" aria-label="Enable automatic context trimming" /><span class="switch-track" aria-hidden="true"></span></label>
         </div>
       </div>
 
@@ -2352,7 +2348,7 @@ function renderAll(isBackgroundPoll = false) {
       s: state.config.server,
       a: state.config.antigravity,
       p: (state.config.providers || []).map((p) => [p.id, p.name, p.enabled, p.api, p.auth, p.accountId, p.baseUrl,
-        (p.models || []).map((m) => [m.id, m.name, m.enabled, m.inputs, m.reasoning, m.thinking, m.preserveReasoning, m.compactionEffort, m.compactionThresholdPercent, m.systemPrompt, m.pricing])]),
+        (p.models || []).map((m) => [m.id, m.name, m.enabled, m.inputs, m.reasoning, m.thinking, m.preserveReasoning, m.compactionEffort, m.systemPrompt, m.pricing])]),
     });
     if (!formBusy && (!isBackgroundPoll || formSig !== state.lastFormSig)) {
       state.lastFormSig = formSig;
@@ -3405,7 +3401,6 @@ function renderModelRow(p, m, mi) {
           '<div class="field"><label>Compaction effort</label><select class="m-compaction-effort">' +
             ['', 'off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh'].map((effort) => '<option value="' + effort + '" ' + ((m.compactionEffort || '') === effort ? 'selected' : '') + '>' + (effort || 'Default') + '</option>').join('') +
           '</select></div>' +
-          '<div class="field"><label>Compaction threshold % (0 or 10–90)</label><input type="number" class="m-compaction-threshold" min="0" max="90" value="' + (Number(m.compactionThresholdPercent) || 0) + '" /></div>' +
           '<div class="field"><label>Input price / 1M tokens (USD)</label><input type="number" class="m-price-in" min="0" step="any" value="' + esc(m.pricing?.inputPerM ?? '') + '" /></div>' +
           '<div class="field"><label>Output price / 1M tokens (USD)</label><input type="number" class="m-price-out" min="0" step="any" value="' + esc(m.pricing?.outputPerM ?? '') + '" /></div>' +
           '<div class="field"><label>Cache-read price / 1M tokens (USD)</label><input type="number" class="m-price-cache" min="0" step="any" value="' + esc(m.pricing?.cacheReadPerM ?? '') + '" /></div>' +
@@ -3524,7 +3519,6 @@ function bindProviderEvents() {
       m.preserveReasoning = !!box.querySelector('.m-preserve-reasoning')?.checked;
       m.systemPrompt = box.querySelector('.m-system-prompt').value;
       m.compactionEffort = box.querySelector('.m-compaction-effort').value;
-      m.compactionThresholdPercent = Number(box.querySelector('.m-compaction-threshold').value) || 0;
       const prices = ['.m-price-in', '.m-price-out', '.m-price-cache'].map((selector) => box.querySelector(selector).value.trim());
       if (prices.every((value) => value === '')) delete m.pricing;
       else m.pricing = { inputPerM: Number(prices[0]) || 0, outputPerM: Number(prices[1]) || 0, cacheReadPerM: Number(prices[2]) || 0 };
@@ -3889,8 +3883,7 @@ function renderRoutingForm() {
   $('#agy-prefix').value = agy.modelPrefix || '';
   $('#agy-ide-settings-path').value = agy.ideSettingsPath || '';
   $('#agy-unlock-orch').checked = !!agy.unlockOrchestrator;
-  $('#agy-disable-trim').checked = !!agy.disableContextTrim;
-  $('#agy-native-checkpointer').checked = !!agy.nativeCheckpointer;
+  $('#agy-enable-trim').checked = !!agy.enableContextTrim;
   renderSubagentRoutingForm(rt);
   state.routingFormRendered = true;
 }
@@ -4123,8 +4116,7 @@ function collectRoutingAndSync() {
   state.config.antigravity.modelPrefix = $('#agy-prefix').value.trim();
   state.config.antigravity.ideSettingsPath = $('#agy-ide-settings-path').value.trim();
   state.config.antigravity.unlockOrchestrator = $('#agy-unlock-orch').checked;
-  state.config.antigravity.disableContextTrim = $('#agy-disable-trim').checked;
-  state.config.antigravity.nativeCheckpointer = $('#agy-native-checkpointer').checked;
+  state.config.antigravity.enableContextTrim = $('#agy-enable-trim').checked;
 }
 
 /* ---------- Activity (Feed) ---------- */

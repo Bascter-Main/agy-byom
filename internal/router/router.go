@@ -576,9 +576,6 @@ func isOrchestratorPlaceholder(req string) bool {
 // interactive turns on the user's chosen model are never rerouted or stripped
 // of prompt-cache breakpoints by accident.
 func isBackgroundUtilityRequest(reqModel string, sig protocol.RequestSignals) bool {
-	if sig.IsCompaction {
-		return true
-	}
 	l := strings.ToLower(reqModel)
 	if l == "flash_lite" || strings.Contains(l, "flash-lite") || strings.Contains(l, "flash_lite") {
 		return true

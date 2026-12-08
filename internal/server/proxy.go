@@ -149,12 +149,13 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 		var accountID string
 		approxIn := sig.ApproxInputTokens
 		attemptReq := &gReq
-		if !cfg.Antigravity.DisableContextTrim {
+		if cfg.Antigravity.EnableContextTrim {
+			var trimmed bool
 			var trimErr error
-			attemptReq, _, trimErr = protocol.TrimGeminiContext(&gReq, target.Model)
+			attemptReq, trimmed, trimErr = protocol.TrimGeminiContext(&gReq, target.Model)
 			if trimErr != nil {
 				statusCode, callErr = http.StatusBadRequest, trimErr
-			} else {
+			} else if trimmed {
 				approxIn = protocol.ExtractRequestSignals(attemptReq).ApproxInputTokens
 			}
 		}
@@ -247,7 +248,8 @@ func (s *Server) handleGeminiProxy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Only fallback on transient/upstream failures, not client 400 validation errors
-		if statusCode >= 400 && statusCode < 500 && statusCode != http.StatusTooManyRequests && statusCode != http.StatusRequestTimeout {
+		// (except context-budget exceeded on a smaller primary model, which may fit a larger fallback).
+		if statusCode >= 400 && statusCode < 500 && statusCode != http.StatusTooManyRequests && statusCode != http.StatusRequestTimeout && !errors.Is(callErr, protocol.ErrContextBudgetExceeded) {
 			break
 		}
 	}

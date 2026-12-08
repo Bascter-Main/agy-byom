@@ -217,15 +217,14 @@ func GeminiToOpenAI(req *GeminiRequest, opts TranslateOptions) (*OpenAIRequest, 
 		var textParts []string
 		var thoughtParts []string
 		var multiParts []OpenAIContentPart
+		var toolTextParts []string
+		var toolMultiParts []OpenAIContentPart
 		var toolCalls []OpenAIToolCall
 		var toolMsgs []OpenAIMessage
 		hasMedia := false
-		var addVisiblePart func(GeminiPart, int)
-		addVisiblePart = func(p GeminiPart, depth int) {
-			addText := func(text string) {
-				textParts = append(textParts, text)
-				multiParts = append(multiParts, OpenAIContentPart{Type: "text", Text: text})
-			}
+		toolHasMedia := false
+		var appendPartTo func(GeminiPart, int, func(string), func(OpenAIContentPart))
+		appendPartTo = func(p GeminiPart, depth int, addText func(string), addImage func(OpenAIContentPart)) {
 			switch {
 			case p.Thought:
 				return
@@ -235,24 +234,40 @@ func GeminiToOpenAI(req *GeminiRequest, opts TranslateOptions) (*OpenAIRequest, 
 				}
 				if depth < 4 {
 					for _, nested := range p.FunctionResponse.Parts {
-						addVisiblePart(nested, depth+1)
+						appendPartTo(nested, depth+1, addText, addImage)
 					}
 				}
 			case p.InlineData != nil && isMimePrefix(p.InlineData.MimeType, "image/") && opts.Model.SupportsMedia("image"):
-				hasMedia = true
-				multiParts = append(multiParts, OpenAIContentPart{Type: "image_url", ImageURL: &OpenAIImageURL{URL: fmt.Sprintf("data:%s;base64,%s", p.InlineData.MimeType, p.InlineData.Data)}})
+				addImage(OpenAIContentPart{Type: "image_url", ImageURL: &OpenAIImageURL{URL: fmt.Sprintf("data:%s;base64,%s", p.InlineData.MimeType, p.InlineData.Data)}})
 			case p.InlineData != nil:
 				addText(fmt.Sprintf("[Attached inline media (%s) — not supported by selected model or transport]", p.InlineData.MimeType))
 			case p.FileData != nil && strings.TrimSpace(p.FileData.FileURI) == "":
 				return
 			case p.FileData != nil && isMimePrefix(p.FileData.MimeType, "image/") && opts.Model.SupportsMedia("image") && strings.TrimSpace(p.FileData.FileURI) != "":
-				hasMedia = true
-				multiParts = append(multiParts, OpenAIContentPart{Type: "image_url", ImageURL: &OpenAIImageURL{URL: p.FileData.FileURI}})
+				addImage(OpenAIContentPart{Type: "image_url", ImageURL: &OpenAIImageURL{URL: p.FileData.FileURI}})
 			case p.FileData != nil:
 				addText(fmt.Sprintf("[Attached file (%s) — not supported by selected model or transport]", p.FileData.MimeType))
 			case p.Text != "":
 				addText(p.Text)
 			}
+		}
+		addMainPart := func(p GeminiPart) {
+			appendPartTo(p, 0, func(text string) {
+				textParts = append(textParts, text)
+				multiParts = append(multiParts, OpenAIContentPart{Type: "text", Text: text})
+			}, func(part OpenAIContentPart) {
+				hasMedia = true
+				multiParts = append(multiParts, part)
+			})
+		}
+		addToolPart := func(p GeminiPart) {
+			appendPartTo(p, 1, func(text string) {
+				toolTextParts = append(toolTextParts, text)
+				toolMultiParts = append(toolMultiParts, OpenAIContentPart{Type: "text", Text: text})
+			}, func(part OpenAIContentPart) {
+				toolHasMedia = true
+				toolMultiParts = append(toolMultiParts, part)
+			})
 		}
 
 		for partIdx, p := range c.Parts {
@@ -300,10 +315,10 @@ func GeminiToOpenAI(req *GeminiRequest, opts TranslateOptions) (*OpenAIRequest, 
 					Content:    serializeToolResponse(p.FunctionResponse.Response),
 				})
 				for _, nested := range p.FunctionResponse.Parts {
-					addVisiblePart(nested, 1)
+					addToolPart(nested)
 				}
 			default:
-				addVisiblePart(p, 0)
+				addMainPart(p)
 			}
 		}
 
@@ -321,16 +336,11 @@ func GeminiToOpenAI(req *GeminiRequest, opts TranslateOptions) (*OpenAIRequest, 
 					}
 				}
 			}
-			if len(toolMsgs) == 0 && len(textParts) > 0 {
+			if len(textParts) > 0 {
 				msg.Content = strings.Join(textParts, "\n")
 			}
 			out.Messages = append(out.Messages, msg)
-		}
-		if len(toolMsgs) > 0 {
-			out.Messages = append(out.Messages, toolMsgs...)
-			role = "user"
-		}
-		if len(toolCalls) == 0 || len(toolMsgs) > 0 {
+		} else if len(toolMsgs) == 0 || role != "user" {
 			reasoning := ""
 			if opts.Model.PreserveReasoning && role == "assistant" {
 				reasoning = strings.Join(thoughtParts, "")
@@ -340,6 +350,19 @@ func GeminiToOpenAI(req *GeminiRequest, opts TranslateOptions) (*OpenAIRequest, 
 			} else if len(textParts) > 0 {
 				out.Messages = append(out.Messages, OpenAIMessage{Role: role, Content: strings.Join(textParts, "\n"), ReasoningContent: reasoning})
 			}
+		}
+		if len(toolMsgs) > 0 {
+			out.Messages = append(out.Messages, toolMsgs...)
+			if len(toolCalls) == 0 && role == "user" {
+				toolTextParts = append(textParts, toolTextParts...)
+				toolMultiParts = append(multiParts, toolMultiParts...)
+				toolHasMedia = hasMedia || toolHasMedia
+			}
+		}
+		if toolHasMedia {
+			out.Messages = append(out.Messages, OpenAIMessage{Role: "user", Content: toolMultiParts})
+		} else if len(toolTextParts) > 0 {
+			out.Messages = append(out.Messages, OpenAIMessage{Role: "user", Content: strings.Join(toolTextParts, "\n")})
 		}
 	}
 

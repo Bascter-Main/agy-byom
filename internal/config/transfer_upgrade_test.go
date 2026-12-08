@@ -176,7 +176,7 @@ func TestConfigTransferPreservesRestrictedLocalSettings(t *testing.T) {
 					"antigravity": map[string]any{
 						"unlockOrchestrator": !localValue, "extraOrchestrators": []string{"incoming"},
 						"settingsPath": "incoming-cli.json", "ideSettingsPath": "incoming-ide.json", "hubSettingsPath": "incoming-hub.json",
-						"disableContextTrim": true, "nativeCheckpointer": true,
+						"enableContextTrim": true,
 					},
 				})
 				if err != nil {
@@ -195,7 +195,7 @@ func TestConfigTransferPreservesRestrictedLocalSettings(t *testing.T) {
 				if updated.Antigravity.SettingsPath != "local-cli-settings.json" || updated.Antigravity.IDESettingsPath != "local-ide-settings.json" || updated.Antigravity.HubSettingsPath != "local-hub-settings.json" {
 					t.Fatal("import changed local settings paths")
 				}
-				if updated.Routing.CompactionEffort != "low" || !updated.Routing.FallbackEnabled || !updated.Antigravity.DisableContextTrim || !updated.Antigravity.NativeCheckpointer {
+				if updated.Routing.CompactionEffort != "low" || !updated.Routing.FallbackEnabled || !updated.Antigravity.EnableContextTrim {
 					t.Fatal("import failed to transfer safe flags")
 				}
 			})

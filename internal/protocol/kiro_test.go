@@ -76,8 +76,8 @@ func TestBuildKiroRequestLiftsNestedToolImages(t *testing.T) {
 				t.Fatalf("tool result missing: %+v", user.Context)
 			}
 			text := user.Context.ToolResults[0].Content[0].Text
-			if !strings.Contains(text, "result text") || strings.Contains(text, imageData) || strings.Contains(text, "invalid@base64!") {
-				t.Fatalf("tool result text contains encoded media or loses text: %q", text)
+			if !strings.Contains(text, "result text") || !strings.Contains(text, "[Attached image omitted]") || strings.Contains(text, imageData) || strings.Contains(text, "invalid@base64!") {
+				t.Fatalf("tool result text contains encoded media or loses text/placeholder: %q", text)
 			}
 		})
 	}

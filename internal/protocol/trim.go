@@ -3,37 +3,22 @@ package protocol
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
+	"strings"
 
 	"agy-byom/internal/config"
 )
 
 var ErrContextBudgetExceeded = errors.New("request exceeds model context window")
 
-// TrimGeminiContext clones a request and removes older atomic turns to fit a target.
+// TrimGeminiContext drops older atomic turns via a shallow request copy when
+// the estimated request exceeds target's budget. Under-budget requests return req
+// unchanged with zero marshaling or allocation.
 func TrimGeminiContext(req *GeminiRequest, model config.ModelConfig) (*GeminiRequest, bool, error) {
 	if req == nil {
 		return nil, false, errors.New("empty gemini request")
 	}
-	data, err := json.Marshal(req)
-	if err != nil {
-		return nil, false, fmt.Errorf("clone gemini request: %w", err)
-	}
-	var clone GeminiRequest
-	if err := json.Unmarshal(data, &clone); err != nil {
-		return nil, false, fmt.Errorf("clone gemini request: %w", err)
-	}
-	for i := range req.Contents {
-		clone.Contents[i].nonPlainTextJSON = req.Contents[i].nonPlainTextJSON
-	}
-	if req.SystemInstruction != nil {
-		clone.SystemInstruction.nonPlainTextJSON = req.SystemInstruction.nonPlainTextJSON
-	}
-	if req.SystemInstSnake != nil {
-		clone.SystemInstSnake.nonPlainTextJSON = req.SystemInstSnake.nonPlainTextJSON
-	}
 	if model.ContextWindow <= 0 {
-		return &clone, false, nil
+		return req, false, nil
 	}
 
 	desiredOut := model.DefaultMaxOut
@@ -59,34 +44,39 @@ func TrimGeminiContext(req *GeminiRequest, model config.ModelConfig) (*GeminiReq
 		start, end, tokens int
 		drop               bool
 	}
-	metrics := func(contents []GeminiContent) (chars, images int) {
+	metrics := func(contents []GeminiContent) (chars, media int) {
 		for _, content := range contents {
 			for _, part := range content.Parts {
-				c, i := estimateGeminiPartMetrics(part, 0)
+				c, m := estimateGeminiPartMetrics(part, 0)
 				chars += c
-				images += i
+				media += m
 			}
 		}
-		return chars, images
+		return chars, media
 	}
-	tokens := func(chars, images int) int {
+	tokens := func(chars, media int) int {
 		if chars > 0 {
-			return max(1, chars/4) + images*1024
+			return max(1, chars/4) + media*1024
 		}
-		return images * 1024
+		return media * 1024
 	}
-	fixedChars, fixedImages := 0, 0
-	if sys := clone.EffectiveSystem(); sys != nil {
-		fixedChars, fixedImages = metrics([]GeminiContent{*sys})
+	fixedChars, fixedMedia := 0, 0
+	if sys := req.EffectiveSystem(); sys != nil {
+		fixedChars, fixedMedia = metrics([]GeminiContent{*sys})
 	}
-	if tools, err := json.Marshal(clone.Tools); err == nil {
-		fixedChars += len(tools)
+	if prompt := strings.TrimSpace(model.SystemPrompt); prompt != "" {
+		fixedChars += len(prompt)
 	}
-	total := tokens(fixedChars, fixedImages)
-	groups := make([]group, 0, len(clone.Contents))
-	for i := 0; i < len(clone.Contents); {
+	if len(req.Tools) > 0 {
+		if tools, err := json.Marshal(req.Tools); err == nil {
+			fixedChars += len(tools)
+		}
+	}
+	total := tokens(fixedChars, fixedMedia)
+	groups := make([]group, 0, len(req.Contents))
+	for i := 0; i < len(req.Contents); {
 		start := i
-		content := clone.Contents[i]
+		content := req.Contents[i]
 		i++
 		hasCall := false
 		if normalizeRole(content.Role) == "assistant" {
@@ -95,9 +85,13 @@ func TrimGeminiContext(req *GeminiRequest, model config.ModelConfig) (*GeminiReq
 			}
 		}
 		if hasCall {
-			for i < len(clone.Contents) && normalizeRole(clone.Contents[i].Role) == "user" {
+			for i < len(req.Contents) {
+				r := normalizeRole(req.Contents[i].Role)
+				if r != "user" && r != "assistant" {
+					break
+				}
 				hasResponse := false
-				for _, part := range clone.Contents[i].Parts {
+				for _, part := range req.Contents[i].Parts {
 					hasResponse = hasResponse || part.FunctionResponse != nil
 				}
 				if !hasResponse {
@@ -106,13 +100,13 @@ func TrimGeminiContext(req *GeminiRequest, model config.ModelConfig) (*GeminiReq
 				i++
 			}
 		}
-		chars, images := metrics(clone.Contents[start:i])
-		n := tokens(chars, images)
+		chars, media := metrics(req.Contents[start:i])
+		n := tokens(chars, media)
 		groups = append(groups, group{start: start, end: i, tokens: n})
 		total += n
 	}
 	if total <= trimBudget {
-		return &clone, false, nil
+		return req, false, nil
 	}
 	dropped := false
 	for i := 1; i+1 < len(groups) && total > trimBudget; i++ {
@@ -128,14 +122,16 @@ func TrimGeminiContext(req *GeminiRequest, model config.ModelConfig) (*GeminiReq
 	if total > hardBudget {
 		return nil, false, ErrContextBudgetExceeded
 	}
-	if dropped {
-		contents := make([]GeminiContent, 0, len(clone.Contents))
-		for _, g := range groups {
-			if !g.drop {
-				contents = append(contents, clone.Contents[g.start:g.end]...)
-			}
-		}
-		clone.Contents = contents
+	if !dropped {
+		return req, false, nil
 	}
-	return &clone, dropped, nil
+	contents := make([]GeminiContent, 0, len(req.Contents))
+	for _, g := range groups {
+		if !g.drop {
+			contents = append(contents, req.Contents[g.start:g.end]...)
+		}
+	}
+	clone := *req
+	clone.Contents = contents
+	return &clone, true, nil
 }

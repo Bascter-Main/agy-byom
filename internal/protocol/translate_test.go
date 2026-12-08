@@ -620,6 +620,33 @@ func TestGeminiToAnthropicDegradesInlineVideoToTextNote(t *testing.T) {
 	}
 }
 
+func TestGeminiToAnthropicGatesImageInputs(t *testing.T) {
+	req := &GeminiRequest{
+		Contents: []GeminiContent{{
+			Role: "user",
+			Parts: []GeminiPart{
+				{InlineData: &GeminiInlineData{MimeType: "image/png", Data: "AAAA"}},
+				{FileData: &GeminiFileData{MimeType: "image/png", FileURI: "https://example.com/a.png"}},
+				{FileData: &GeminiFileData{MimeType: "image/png", FileURI: "   "}},
+			},
+		}},
+	}
+	out, err := GeminiToAnthropic(req, TranslateOptions{
+		Model: config.ModelConfig{ID: "text-only", Inputs: []string{"text"}, MaxTokens: 4096},
+	})
+	if err != nil {
+		t.Fatalf("GeminiToAnthropic: %v", err)
+	}
+	if len(out.Messages) != 1 || len(out.Messages[0].Content) != 2 {
+		t.Fatalf("expected 2 degraded text notes (ignoring empty FileURI), got %+v", out.Messages)
+	}
+	for _, blk := range out.Messages[0].Content {
+		if blk.Type != "text" || !strings.Contains(blk.Text, "image/png") {
+			t.Fatalf("expected degraded image note, got %+v", blk)
+		}
+	}
+}
+
 func TestStreamAnthropicToGeminiEmptyOrCorruptFails(t *testing.T) {
 	cases := []struct {
 		name string

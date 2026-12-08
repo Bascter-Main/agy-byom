@@ -396,8 +396,7 @@ func mergeTransferredConfig(current, incoming Config, importedModels map[string]
 	}
 	mergeTransferredRouting(&next.Routing, incoming.Routing)
 	next.Antigravity.ExposeTierAliases = next.Antigravity.ExposeTierAliases || incoming.Antigravity.ExposeTierAliases
-	next.Antigravity.DisableContextTrim = next.Antigravity.DisableContextTrim || incoming.Antigravity.DisableContextTrim
-	next.Antigravity.NativeCheckpointer = next.Antigravity.NativeCheckpointer || incoming.Antigravity.NativeCheckpointer
+	next.Antigravity.EnableContextTrim = next.Antigravity.EnableContextTrim || incoming.Antigravity.EnableContextTrim
 	return next
 }
 

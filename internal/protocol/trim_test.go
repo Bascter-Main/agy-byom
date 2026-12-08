@@ -1,7 +1,6 @@
 package protocol
 
 import (
-	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -9,34 +8,49 @@ import (
 	"agy-byom/internal/config"
 )
 
-func TestTrimGeminiContextDeepClonesAndPreservesWireMetadata(t *testing.T) {
-	var req GeminiRequest
-	raw := `{"systemInstruction":{"parts":[{"text":"system","unknown":true}]},"contents":[{"role":"user","parts":[{"text":"hello","unknown":true},{"functionResponse":{"name":"read","response":{"nested":{"value":"original"}},"parts":[{"text":"nested"}]}}]}],"tools":[{"functionDeclarations":[{"name":"read","parameters":{"type":"object"}}]}],"toolConfig":{"functionCallingConfig":{"allowedFunctionNames":["read"]}},"generationConfig":{"stopSequences":["stop"]},"safetySettings":[{"category":"original"}]}`
-	if err := json.Unmarshal([]byte(raw), &req); err != nil {
-		t.Fatal(err)
+func TestTrimGeminiContextZeroCloneUnderBudgetAndShallowCopy(t *testing.T) {
+	req := &GeminiRequest{
+		SystemInstruction: &GeminiContent{Parts: []GeminiPart{{Text: "system"}}},
+		Contents: []GeminiContent{
+			{Role: "user", Parts: []GeminiPart{{Text: "opening"}}},
+			{Role: "model", Parts: []GeminiPart{{Text: strings.Repeat("x", 16000)}}},
+			{Role: "user", Parts: []GeminiPart{{Text: "latest"}}},
+		},
 	}
-	clone, trimmed, err := TrimGeminiContext(&req, config.ModelConfig{})
-	if err != nil || trimmed || clone == nil {
-		t.Fatalf("clone=%#v trimmed=%t err=%v", clone, trimmed, err)
+	// Under budget -> exact same pointer returned without cloning.
+	got, trimmed, err := TrimGeminiContext(req, config.ModelConfig{ContextWindow: 20000, DefaultMaxOut: 1000, MaxTokens: 1000})
+	if err != nil || trimmed || got != req {
+		t.Fatalf("under-budget got=%p req=%p trimmed=%t err=%v", got, req, trimmed, err)
 	}
-	if !clone.Contents[0].nonPlainTextJSON || !clone.SystemInstruction.nonPlainTextJSON {
-		t.Fatal("clone lost non-plain wire metadata")
+	// Over budget -> shallow copy returned, original req.Contents untouched.
+	got, trimmed, err = TrimGeminiContext(req, config.ModelConfig{ContextWindow: 2000, DefaultMaxOut: 500, MaxTokens: 500})
+	if err != nil || !trimmed || got == req {
+		t.Fatalf("over-budget got=%p req=%p trimmed=%t err=%v", got, req, trimmed, err)
 	}
-	clone.Contents[0].Parts[0].Text = "changed"
-	clone.Contents[0].Parts[1].FunctionResponse.Response["nested"].(map[string]any)["value"] = "changed"
-	clone.Contents[0].Parts[1].FunctionResponse.Parts[0].Text = "changed"
-	clone.SystemInstruction.Parts[0].Text = "changed"
-	clone.Tools[0].FunctionDeclarations[0].Parameters["type"] = "changed"
-	clone.ToolConfig.FunctionCallingConfig.AllowedFunctionNames[0] = "changed"
-	clone.GenerationConfig.StopSequences[0] = "changed"
-	clone.SafetySettings[0][0] = 'x'
-	if req.Contents[0].Parts[0].Text != "hello" || req.SystemInstruction.Parts[0].Text != "system" ||
-		req.Contents[0].Parts[1].FunctionResponse.Response["nested"].(map[string]any)["value"] != "original" ||
-		req.Contents[0].Parts[1].FunctionResponse.Parts[0].Text != "nested" ||
-		req.Tools[0].FunctionDeclarations[0].Parameters["type"] != "object" ||
-		req.ToolConfig.FunctionCallingConfig.AllowedFunctionNames[0] != "read" ||
-		req.GenerationConfig.StopSequences[0] != "stop" || req.SafetySettings[0][0] != '{' {
-		t.Fatal("modifying cloned request mutated input")
+	if len(got.Contents) != 2 || len(req.Contents) != 3 {
+		t.Fatalf("got len=%d req len=%d, want 2 and 3", len(got.Contents), len(req.Contents))
+	}
+	if _, _, err := TrimGeminiContext(&GeminiRequest{Contents: []GeminiContent{{Role: "user", Parts: []GeminiPart{{Text: "hi"}}}}}, config.ModelConfig{ContextWindow: 2000, DefaultMaxOut: 500, MaxTokens: 500, SystemPrompt: strings.Repeat("s", 10000)}); !errors.Is(err, ErrContextBudgetExceeded) {
+		t.Fatalf("model.SystemPrompt not counted in budget: err=%v", err)
+	}
+}
+
+func TestTrimGeminiContextKeepsModelRoleFunctionResponsePair(t *testing.T) {
+	req := &GeminiRequest{Contents: []GeminiContent{
+		{Role: "user", Parts: []GeminiPart{{Text: "open"}}},
+		{Role: "user", Parts: []GeminiPart{{Text: strings.Repeat("s", 12000)}}},
+		{Role: "model", Parts: []GeminiPart{
+			{FunctionCall: &GeminiFunctionCall{ID: "c1", Name: "toolA", Args: map[string]any{"k": "v"}}},
+			{FunctionResponse: &GeminiFunctionResponse{ID: "c1", Name: "toolA", Response: map[string]any{"output": "ok"}}},
+		}},
+		{Role: "user", Parts: []GeminiPart{{Text: "latest"}}},
+	}}
+	got, trimmed, err := TrimGeminiContext(req, config.ModelConfig{ContextWindow: 3000, DefaultMaxOut: 500, MaxTokens: 500})
+	if err != nil || !trimmed {
+		t.Fatalf("trimmed=%t err=%v", trimmed, err)
+	}
+	if len(got.Contents) != 3 || len(got.Contents[1].Parts) != 2 || got.Contents[1].Parts[0].FunctionCall == nil || got.Contents[1].Parts[1].FunctionResponse == nil {
+		t.Fatalf("model role FunctionCall/FunctionResponse pair not preserved: %+v", got.Contents)
 	}
 }
 
@@ -111,18 +125,22 @@ func TestTrimGeminiContextSmallWindowHeadroom(t *testing.T) {
 func TestTrimGeminiContextIncludesToolsAndImages(t *testing.T) {
 	model := config.ModelConfig{ContextWindow: 2000, DefaultMaxOut: 500, MaxTokens: 500}
 	image := GeminiPart{InlineData: &GeminiInlineData{MimeType: "image/png", Data: "not-counted-as-text"}}
+	video := GeminiPart{InlineData: &GeminiInlineData{MimeType: "video/mp4", Data: "not-counted-as-text"}}
+	pdf := GeminiPart{FileData: &GeminiFileData{MimeType: "application/pdf", FileURI: "https://example.com/doc.pdf"}}
 	tools := []GeminiTool{{FunctionDeclarations: []GeminiFunctionDeclaration{{Name: "read", Description: strings.Repeat("x", 2000)}}}}
 	for _, tc := range []struct {
 		name                          string
-		withImage, withTools, wantErr bool
+		media                         []GeminiPart
+		withTools, wantErr bool
 	}{
-		{"only image", true, false, false}, {"only tools", false, true, false}, {"both", true, true, true},
+		{"only image", []GeminiPart{image}, false, false},
+		{"only tools", nil, true, false},
+		{"image and tools", []GeminiPart{image}, true, true},
+		{"video and tools", []GeminiPart{video}, true, true},
+		{"pdf and tools", []GeminiPart{pdf}, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := &GeminiRequest{Contents: []GeminiContent{{Role: "user", Parts: []GeminiPart{{Text: "latest"}}}}}
-			if tc.withImage {
-				req.Contents[0].Parts = append(req.Contents[0].Parts, image)
-			}
+			req := &GeminiRequest{Contents: []GeminiContent{{Role: "user", Parts: append([]GeminiPart{{Text: "latest"}}, tc.media...)}}}
 			if tc.withTools {
 				req.Tools = tools
 			}

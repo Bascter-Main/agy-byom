@@ -228,7 +228,7 @@ func GeminiToAnthropic(req *GeminiRequest, opts TranslateOptions) (*AnthropicReq
 
 			case p.InlineData != nil:
 				mime := strings.TrimSpace(p.InlineData.MimeType)
-				if isMimePrefix(mime, "image/") {
+				if isMimePrefix(mime, "image/") && opts.Model.SupportsMedia("image") {
 					blocks = append(blocks, AnthropicContentBlock{
 						Type: "image",
 						Source: &AnthropicMediaSource{
@@ -237,10 +237,10 @@ func GeminiToAnthropic(req *GeminiRequest, opts TranslateOptions) (*AnthropicReq
 							Data:      p.InlineData.Data,
 						},
 					})
-				} else if isMimePrefix(mime, "video/") {
+				} else if isMimePrefix(mime, "image/") || isMimePrefix(mime, "video/") {
 					blocks = append(blocks, AnthropicContentBlock{
 						Type: "text",
-						Text: fmt.Sprintf("[Attached inline media (%s, %d base64 chars) — not supported by Anthropic Messages transport]", mime, len(p.InlineData.Data)),
+						Text: fmt.Sprintf("[Attached inline media (%s) — not supported by selected model or transport]", mime),
 					})
 				} else {
 					blocks = append(blocks, AnthropicContentBlock{
@@ -250,7 +250,11 @@ func GeminiToAnthropic(req *GeminiRequest, opts TranslateOptions) (*AnthropicReq
 				}
 
 			case p.FileData != nil:
-				if isMimePrefix(p.FileData.MimeType, "image/") {
+				if strings.TrimSpace(p.FileData.FileURI) == "" {
+					continue
+				}
+				mime := strings.TrimSpace(p.FileData.MimeType)
+				if isMimePrefix(mime, "image/") && opts.Model.SupportsMedia("image") {
 					blocks = append(blocks, AnthropicContentBlock{
 						Type: "image",
 						Source: &AnthropicMediaSource{
@@ -258,6 +262,11 @@ func GeminiToAnthropic(req *GeminiRequest, opts TranslateOptions) (*AnthropicReq
 							MediaType: p.FileData.MimeType,
 							URL:       p.FileData.FileURI,
 						},
+					})
+				} else if isMimePrefix(mime, "image/") {
+					blocks = append(blocks, AnthropicContentBlock{
+						Type: "text",
+						Text: fmt.Sprintf("[Attached file (%s) — not supported by selected model or transport]", p.FileData.MimeType),
 					})
 				} else {
 					blocks = append(blocks, AnthropicContentBlock{
@@ -579,6 +588,7 @@ func clampEffort(desired string, supported []string) string {
 	}
 	// Rank ordering to pick nearest supported level
 	rank := map[string]int{
+		"none":    0,
 		"minimal": 1,
 		"low":     2,
 		"medium":  3,

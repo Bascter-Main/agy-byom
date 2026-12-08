@@ -126,9 +126,6 @@ func validateConfig(cfg *Config, strictSubagentEfforts bool) error {
 			if !isCompactionEffortSupported(m.CompactionEffort) {
 				return fmt.Errorf("provider %q model %q: unsupported compactionEffort %q", p.ID, m.ID, m.CompactionEffort)
 			}
-			if m.CompactionThresholdPct != 0 && (m.CompactionThresholdPct < 10 || m.CompactionThresholdPct > 90) {
-				return fmt.Errorf("provider %q model %q: compactionThresholdPercent must be 0 or between 10 and 90", p.ID, m.ID)
-			}
 			if m.Pricing != nil && (m.Pricing.InputPerM < 0 || m.Pricing.OutputPerM < 0 || m.Pricing.CacheReadPerM < 0) {
 				return fmt.Errorf("provider %q model %q: pricing cannot be negative", p.ID, m.ID)
 			}

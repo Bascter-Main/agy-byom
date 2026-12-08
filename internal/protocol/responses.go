@@ -268,14 +268,13 @@ func GeminiToResponses(req *GeminiRequest, opts ResponsesOptions) (*ResponsesReq
 		}
 		var textParts []string
 		var multiParts []ResponsesInputPart
+		var toolTextParts []string
+		var toolMultiParts []ResponsesInputPart
 		var toolOutputs []ResponsesFunctionOutputItem
 		hasMedia := false
-		var addVisiblePart func(GeminiPart, int)
-		addVisiblePart = func(p GeminiPart, depth int) {
-			addText := func(text string) {
-				textParts = append(textParts, text)
-				multiParts = append(multiParts, ResponsesInputPart{Type: inputPartTypeForRole(role), Text: text})
-			}
+		toolHasMedia := false
+		var appendPartTo func(GeminiPart, int, string, func(string), func(ResponsesInputPart))
+		appendPartTo = func(p GeminiPart, depth int, textRole string, addText func(string), addImage func(ResponsesInputPart)) {
 			switch {
 			case p.Thought:
 				return
@@ -285,50 +284,69 @@ func GeminiToResponses(req *GeminiRequest, opts ResponsesOptions) (*ResponsesReq
 				}
 				if depth < 4 {
 					for _, nested := range p.FunctionResponse.Parts {
-						addVisiblePart(nested, depth+1)
+						appendPartTo(nested, depth+1, textRole, addText, addImage)
 					}
 				}
 			case p.InlineData != nil && isMimePrefix(p.InlineData.MimeType, "image/") && opts.Model.SupportsMedia("image"):
-				hasMedia = true
-				multiParts = append(multiParts, ResponsesInputPart{Type: "input_image", ImageURL: fmt.Sprintf("data:%s;base64,%s", p.InlineData.MimeType, p.InlineData.Data), Detail: "auto"})
+				addImage(ResponsesInputPart{Type: "input_image", ImageURL: fmt.Sprintf("data:%s;base64,%s", p.InlineData.MimeType, p.InlineData.Data), Detail: "auto"})
 			case p.InlineData != nil:
 				addText(fmt.Sprintf("[Attached inline media (%s) — not supported by selected model or transport]", p.InlineData.MimeType))
 			case p.FileData != nil && strings.TrimSpace(p.FileData.FileURI) == "":
 				return
 			case p.FileData != nil && isMimePrefix(p.FileData.MimeType, "image/") && opts.Model.SupportsMedia("image") && strings.TrimSpace(p.FileData.FileURI) != "":
-				hasMedia = true
-				multiParts = append(multiParts, ResponsesInputPart{Type: "input_image", ImageURL: p.FileData.FileURI, Detail: "auto"})
+				addImage(ResponsesInputPart{Type: "input_image", ImageURL: p.FileData.FileURI, Detail: "auto"})
 			case p.FileData != nil:
 				addText(fmt.Sprintf("[Attached file (%s) — not supported by selected model or transport]", p.FileData.MimeType))
 			case p.Text != "":
 				addText(p.Text)
 			}
 		}
+		addMainPart := func(p GeminiPart) {
+			appendPartTo(p, 0, role, func(text string) {
+				textParts = append(textParts, text)
+				multiParts = append(multiParts, ResponsesInputPart{Type: inputPartTypeForRole(role), Text: text})
+			}, func(part ResponsesInputPart) {
+				hasMedia = true
+				multiParts = append(multiParts, part)
+			})
+		}
+		addToolPart := func(p GeminiPart) {
+			appendPartTo(p, 1, "user", func(text string) {
+				toolTextParts = append(toolTextParts, text)
+				toolMultiParts = append(toolMultiParts, ResponsesInputPart{Type: "input_text", Text: text})
+			}, func(part ResponsesInputPart) {
+				toolHasMedia = true
+				toolMultiParts = append(toolMultiParts, part)
+			})
+		}
 
-		flushBufferedMessage := func() {
-			if hasMedia && len(multiParts) > 0 {
+		flushMsg := func(msgRole string, texts []string, parts []ResponsesInputPart, media bool) {
+			if media && len(parts) > 0 {
 				msg := ResponsesInputMessage{
-					Role:    role,
-					Content: multiParts,
+					Role:    msgRole,
+					Content: parts,
 				}
 				if opts.CodexBackend {
 					msg.Type = "message"
 				}
 				input = append(input, msg)
-			} else if len(textParts) > 0 {
-				msg := ResponsesInputMessage{Role: role}
+			} else if len(texts) > 0 {
+				msg := ResponsesInputMessage{Role: msgRole}
 				if opts.CodexBackend {
 					msg.Type = "message"
-					parts := make([]ResponsesInputPart, 0, len(textParts))
-					for _, t := range textParts {
-						parts = append(parts, ResponsesInputPart{Type: inputPartTypeForRole(role), Text: t})
+					codexParts := make([]ResponsesInputPart, 0, len(texts))
+					for _, t := range texts {
+						codexParts = append(codexParts, ResponsesInputPart{Type: inputPartTypeForRole(msgRole), Text: t})
 					}
-					msg.Content = parts
+					msg.Content = codexParts
 				} else {
-					msg.Content = strings.Join(textParts, "\n")
+					msg.Content = strings.Join(texts, "\n")
 				}
 				input = append(input, msg)
 			}
+		}
+		flushBufferedMessage := func() {
+			flushMsg(role, textParts, multiParts, hasMedia)
 			textParts = nil
 			multiParts = nil
 			hasMedia = false
@@ -410,26 +428,27 @@ func GeminiToResponses(req *GeminiRequest, opts ResponsesOptions) (*ResponsesReq
 					Output: serializeToolResponse(p.FunctionResponse.Response),
 				})
 				for _, nested := range p.FunctionResponse.Parts {
-					addVisiblePart(nested, 1)
+					addToolPart(nested)
 				}
 
 			default:
-				addVisiblePart(p, 0)
+				addMainPart(p)
 			}
 		}
 
+		if len(toolOutputs) == 0 || role != "user" {
+			flushBufferedMessage()
+		}
 		for _, to := range toolOutputs {
 			input = append(input, to)
 		}
-		if len(toolOutputs) > 0 {
-			role = "user"
-			for i := range multiParts {
-				if multiParts[i].Type == "output_text" {
-					multiParts[i].Type = "input_text"
-				}
-			}
+		if len(toolOutputs) > 0 && role == "user" {
+			toolTextParts = append(textParts, toolTextParts...)
+			toolMultiParts = append(multiParts, toolMultiParts...)
+			toolHasMedia = hasMedia || toolHasMedia
+			textParts, multiParts, hasMedia = nil, nil, false
 		}
-		flushBufferedMessage()
+		flushMsg("user", toolTextParts, toolMultiParts, toolHasMedia)
 	}
 
 	input = sanitizeResponsesInput(input)
@@ -465,7 +484,7 @@ func GeminiToResponses(req *GeminiRequest, opts ResponsesOptions) (*ResponsesReq
 		if effort == "" {
 			effort = strings.ToLower(strings.TrimSpace(opts.Model.Thinking.DefaultLevel))
 		}
-		if effort != "" && !thinkingOff(effort) {
+		if effort != "" && !strings.EqualFold(effort, "off") {
 			if opts.CodexBackend {
 				effort = clampEffort(effort, codexSupportedEfforts(opts.Model.Thinking.Efforts))
 			} else if opts.OfficialOpenAI {
@@ -637,19 +656,21 @@ func codexSupportedEfforts(configured []string) []string {
 // accepted by api.openai.com/v1/responses, rejecting max and ultra.
 func officialOpenAIResponsesEfforts(configured []string) []string {
 	return filterSupportedEfforts(configured, map[string]bool{
-		"minimal": true, "low": true, "medium": true, "high": true, "xhigh": true,
-	}, []string{"minimal", "low", "medium", "high", "xhigh"})
+		"none": true, "minimal": true, "low": true, "medium": true, "high": true, "xhigh": true,
+	}, []string{"none", "minimal", "low", "medium", "high", "xhigh"})
 }
 
 func responsesSupportedEfforts(configured []string) []string {
 	return filterSupportedEfforts(configured, map[string]bool{
-		"minimal": true, "low": true, "medium": true, "high": true,
+		"none": true, "minimal": true, "low": true, "medium": true, "high": true,
 		"xhigh": true, "max": true, "ultra": true,
-	}, []string{"minimal", "low", "medium", "high", "xhigh"})
+	}, []string{"none", "minimal", "low", "medium", "high", "xhigh"})
 }
 
 func mapResponsesEffort(effort string) string {
 	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case "none":
+		return "none"
 	case "minimal":
 		return "minimal"
 	case "low":

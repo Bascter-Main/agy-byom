@@ -21,8 +21,29 @@ func TestThinkingOffAndNoneAcrossTranslators(t *testing.T) {
 				t.Fatalf("OpenAI reasoning=%q err=%v", openai.ReasoningEffort, err)
 			}
 			responses, err := GeminiToResponses(req, ResponsesOptions{TranslateOptions: opts, OfficialOpenAI: true})
-			if err != nil || responses.Reasoning != nil {
-				t.Fatalf("Responses reasoning=%+v err=%v", responses.Reasoning, err)
+			if err != nil {
+				t.Fatalf("Responses err=%v", err)
+			}
+			if effort == "off" {
+				if responses.Reasoning != nil {
+					t.Fatalf("Responses reasoning=%+v, want nil for off", responses.Reasoning)
+				}
+			} else if responses.Reasoning == nil || responses.Reasoning.Effort != "none" {
+				t.Fatalf("Responses reasoning=%+v, want Effort=none", responses.Reasoning)
+			}
+			codexModel := model
+			codexModel.ID = "gpt-5.3-codex"
+			codexOpts := TranslateOptions{Model: codexModel, EffortOverride: effort}
+			codexResp, err := GeminiToResponses(req, ResponsesOptions{TranslateOptions: codexOpts, CodexBackend: true})
+			if err != nil {
+				t.Fatalf("Codex Responses err=%v", err)
+			}
+			if effort == "off" {
+				if codexResp.Reasoning != nil {
+					t.Fatalf("Codex Responses reasoning=%+v, want nil for off", codexResp.Reasoning)
+				}
+			} else if codexResp.Reasoning == nil || codexResp.Reasoning.Effort != "low" {
+				t.Fatalf("Codex Responses reasoning=%+v, want clamped Effort=low for none", codexResp.Reasoning)
 			}
 		})
 	}

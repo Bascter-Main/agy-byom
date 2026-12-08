@@ -15,7 +15,7 @@ import (
 	"agy-byom/internal/telemetry"
 )
 
-func trimProxyServer(t *testing.T, primaryURL, fallbackURL string, disableTrim bool) *Server {
+func trimProxyServer(t *testing.T, primaryURL, fallbackURL string, enableTrim bool) *Server {
 	t.Helper()
 	dir := t.TempDir()
 	store, err := config.NewStore(filepath.Join(dir, "config.json"))
@@ -31,7 +31,7 @@ func trimProxyServer(t *testing.T, primaryURL, fallbackURL string, disableTrim b
 	cfg.Routing.FallbackEnabled = true
 	cfg.Routing.FallbackOrder = []string{"fallback/fallback-model"}
 	cfg.Guardrails.MaxRetries = 0
-	cfg.Antigravity.DisableContextTrim = disableTrim
+	cfg.Antigravity.EnableContextTrim = enableTrim
 	if err := store.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestProxyTrimsEachFallbackFromOriginalRequest(t *testing.T) {
 		_, _ = io.WriteString(w, `{"id":"ok","choices":[{"message":{"role":"assistant","content":"ok"}}]}`)
 	}))
 	defer fallback.Close()
-	srv := trimProxyServer(t, primary.URL, fallback.URL, false)
+	srv := trimProxyServer(t, primary.URL, fallback.URL, true)
 	reqBody, _ := json.Marshal(protocol.GeminiRequest{Contents: []protocol.GeminiContent{
 		{Role: "user", Parts: []protocol.GeminiPart{{Text: "opening-marker:" + strings.Repeat("a", 4000)}}},
 		{Role: "user", Parts: []protocol.GeminiPart{{Text: "latest-marker:" + strings.Repeat("b", 20000)}}},
@@ -70,11 +70,12 @@ func TestProxyTrimsEachFallbackFromOriginalRequest(t *testing.T) {
 	if !strings.Contains(second, "opening-marker:") || !strings.Contains(second, "latest-marker:") {
 		t.Fatal("fallback did not receive the original history")
 	}
+	// Primary budget is 8192 (exceeded by 30k chars), so proxy must fall through to 20k fallback and succeed.
 	oversized, _ := json.Marshal(protocol.GeminiRequest{Contents: []protocol.GeminiContent{{Role: "user", Parts: []protocol.GeminiPart{{Text: strings.Repeat("x", 30000)}}}}})
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1beta/models/primary-model:generateContent", strings.NewReader(string(oversized))))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("oversized status=%d body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("oversized fallback status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	select {
 	case <-primaryCalls:
@@ -83,8 +84,8 @@ func TestProxyTrimsEachFallbackFromOriginalRequest(t *testing.T) {
 	}
 	select {
 	case <-fallbackCalls:
-		t.Fatal("oversized request reached fallback")
 	default:
+		t.Fatal("oversized request did not fall back to larger fallback model")
 	}
 }
 
@@ -95,6 +96,7 @@ func TestProxyTrimErrorIsNeutralAndDoesNotCallUpstream(t *testing.T) {
 		_, _ = io.WriteString(w, `{}`)
 	})
 	cfg := srv.store.Get()
+	cfg.Antigravity.EnableContextTrim = true
 	cfg.Providers[0].Models[0].ContextWindow = 8192
 	cfg.Providers[0].Models[0].DefaultMaxOut = 8192
 	cfg.Providers[0].Models[0].MaxTokens = 8192
@@ -122,7 +124,7 @@ func TestProxyTrimErrorIsNeutralAndDoesNotCallUpstream(t *testing.T) {
 	srv.guard.RecordNeutral("probe-prov")
 }
 
-func TestProxyDisableContextTrim(t *testing.T) {
+func TestProxyDefaultSkipsContextTrim(t *testing.T) {
 	calls := make(chan string, 2)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -131,7 +133,7 @@ func TestProxyDisableContextTrim(t *testing.T) {
 		_, _ = io.WriteString(w, `{"id":"ok","choices":[{"message":{"role":"assistant","content":"ok"}}]}`)
 	}))
 	defer upstream.Close()
-	srv := trimProxyServer(t, upstream.URL, upstream.URL, true)
+	srv := trimProxyServer(t, upstream.URL, upstream.URL, false)
 	body, _ := json.Marshal(protocol.GeminiRequest{Contents: []protocol.GeminiContent{
 		{Role: "user", Parts: []protocol.GeminiPart{{Text: "opening:" + strings.Repeat("a", 4000)}}},
 		{Role: "user", Parts: []protocol.GeminiPart{{Text: "latest:" + strings.Repeat("b", 30000)}}},
@@ -142,6 +144,6 @@ func TestProxyDisableContextTrim(t *testing.T) {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	if payload := <-calls; !strings.Contains(payload, "opening:") || !strings.Contains(payload, "latest:") {
-		t.Fatal("disabled trimming removed history")
+		t.Fatal("default disabled trimming removed history")
 	}
 }

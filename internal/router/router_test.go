@@ -596,11 +596,11 @@ func TestCompactionFallbackDoesNotInheritPrimaryModelOverride(t *testing.T) {
 	cfg.Routing.FallbackOrder = []string{"qwen/qwen4-max"}
 	cfg.Providers[0].Models[0].CompactionEffort = "none"
 	cfg.Providers[1].Models[0].CompactionEffort = ""
-	plan, err := Resolve(cfg, "qwen4-max", protocol.RequestSignals{IsCompaction: true, ApproxInputTokens: 20000}, NewGuard(cfg.Guardrails))
+	plan, err := Resolve(cfg, "minimax-m3.1-flash", protocol.RequestSignals{IsCompaction: true, ApproxInputTokens: 20000}, NewGuard(cfg.Guardrails))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.Primary.EffortOverride != "none" || len(plan.Fallbacks) == 0 || plan.Fallbacks[0].EffortOverride != "medium" {
+	if plan.Primary.Ref != "minimax/MiniMax-M3.1-Flash" || plan.Primary.EffortOverride != "none" || len(plan.Fallbacks) == 0 || plan.Fallbacks[0].Ref != "qwen/qwen4-max" || plan.Fallbacks[0].EffortOverride != "medium" {
 		t.Fatalf("primary=%+v fallbacks=%+v", plan.Primary, plan.Fallbacks)
 	}
 }
@@ -625,21 +625,17 @@ func TestCompactionRoutingAndEffortPrecedence(t *testing.T) {
 			cfg.Routing.BackgroundEffort = tc.backgroundEffort
 			cfg.Routing.CompactionEffort = tc.routeEffort
 			cfg.Routing.FallbackEnabled = true
-			cfg.Routing.FallbackOrder = []string{"qwen/qwen4-max"}
-			cfg.Providers[0].Models[0].CompactionEffort = tc.modelEffort
-			cfg.Providers[1].Models[0].CompactionEffort = "high"
-			requested := "qwen4-max"
-			if !tc.guard || tc.backgroundModel == "missing/model" {
-				requested = "minimax-m3.1-flash"
-			}
-			plan, err := Resolve(cfg, requested, protocol.RequestSignals{IsCompaction: true, ApproxInputTokens: 20000}, NewGuard(cfg.Guardrails))
+			cfg.Routing.FallbackOrder = []string{"minimax/MiniMax-M3.1-Flash"}
+			cfg.Providers[0].Models[0].CompactionEffort = "high"
+			cfg.Providers[1].Models[0].CompactionEffort = tc.modelEffort
+			plan, err := Resolve(cfg, "qwen4-max", protocol.RequestSignals{IsCompaction: true, ApproxInputTokens: 20000}, NewGuard(cfg.Guardrails))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if plan.Primary.Ref != "minimax/MiniMax-M3.1-Flash" || plan.Primary.EffortOverride != tc.want || !plan.Primary.SkipCache {
-				t.Fatalf("primary=%+v, want effort %q and cache skipped", plan.Primary, tc.want)
+			if plan.Primary.Ref != "qwen/qwen4-max" || plan.Primary.EffortOverride != tc.want || !plan.Primary.SkipCache {
+				t.Fatalf("primary=%+v, want qwen/qwen4-max effort %q and cache skipped", plan.Primary, tc.want)
 			}
-			if len(plan.Fallbacks) == 0 || plan.Fallbacks[0].EffortOverride != "high" || !plan.Fallbacks[0].SkipCache {
+			if len(plan.Fallbacks) == 0 || plan.Fallbacks[0].Ref != "minimax/MiniMax-M3.1-Flash" || plan.Fallbacks[0].EffortOverride != "high" || !plan.Fallbacks[0].SkipCache {
 				t.Fatalf("model-specific fallback effort or cache skip lost: %+v", plan.Fallbacks)
 			}
 		})
