@@ -241,7 +241,10 @@ func cmdPresets(args []string) error {
 }
 
 func cmdAddProvider(args []string) error {
-	fs := flag.NewFlagSet("add-provider", flag.ExitOnError)
+	fs := flag.NewFlagSet("add-provider", flag.ContinueOnError)
+	if transferJSONRequested(args) {
+		fs.SetOutput(io.Discard)
+	}
 	cfgPath := fs.String("config", "", "Path to config.json vault")
 	presetFlag := fs.String("preset", "", "Provider preset (for example: anthropic, openai, nvidia, mistral, ollama)")
 	idFlag := fs.String("id", "", "Provider ID")
@@ -259,12 +262,18 @@ func cmdAddProvider(args []string) error {
 	rolesFlag := fs.String("roles", "", "Comma-separated roles: orchestrator,executor (default: both)")
 	syncFlag := fs.Bool("sync", false, "Apply Antigravity sync after saving")
 	jsonOut := fs.Bool("json", false, "Emit JSON output")
-	_ = fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return transferCLIError(transferJSONRequested(args), err)
+	}
+	fail := func(err error) error { return transferCLIError(*jsonOut, err) }
 
 	presetKey := strings.ToLower(strings.TrimSpace(*presetFlag))
 	p, hasPreset := config.ProviderPresets()[presetKey]
 	if presetKey != "" && !hasPreset {
-		return fmt.Errorf("unknown preset %q (see /api/v1/presets for available providers)", *presetFlag)
+		return fail(fmt.Errorf("unknown preset %q (see /api/v1/presets for available providers)", *presetFlag))
 	}
 	var presetModel config.ModelConfig
 	if len(p.DefaultModels) > 0 {
@@ -276,7 +285,7 @@ func cmdAddProvider(args []string) error {
 		id = p.ID
 	}
 	if id == "" {
-		return errors.New("--id or --preset is required")
+		return fail(errors.New("--id or --preset is required"))
 	}
 
 	name := strings.TrimSpace(*nameFlag)
@@ -318,7 +327,7 @@ func cmdAddProvider(args []string) error {
 		envName := strings.TrimSpace(*apiKeyEnvFlag)
 		key = os.Getenv(envName)
 		if key == "" {
-			return fmt.Errorf("environment variable %q is unset or empty", envName)
+			return fail(fmt.Errorf("environment variable %q is unset or empty", envName))
 		}
 	}
 
@@ -343,9 +352,9 @@ func cmdAddProvider(args []string) error {
 	}
 	if modelRaw == "" {
 		if hasPreset {
-			return errors.New("--model is required (preset has no default model)")
+			return fail(errors.New("--model is required (preset has no default model)"))
 		}
-		return errors.New("--model is required when not using a preset")
+		return fail(errors.New("--model is required when not using a preset"))
 	}
 
 	ctxWin := *ctxWindowFlag
@@ -374,7 +383,7 @@ func cmdAddProvider(args []string) error {
 		if len(parts) == 1 && strings.TrimSpace(*aliasFlag) != "" {
 			alias = strings.TrimSpace(*aliasFlag)
 			if strings.Contains(alias, "/") {
-				return fmt.Errorf("--alias %q must not contain '/' (it would be read as provider/model)", alias)
+				return fail(fmt.Errorf("--alias %q must not contain '/' (it would be read as provider/model)", alias))
 			}
 		}
 		mc := config.ModelConfig{
@@ -405,7 +414,7 @@ func cmdAddProvider(args []string) error {
 
 	store, err := config.NewStore(*cfgPath)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	cfg := store.Get()
 
@@ -442,7 +451,7 @@ func cmdAddProvider(args []string) error {
 		prov.AccountID = saved.AccountID
 	}
 	if err := config.ResolveProviderCredentials(&prov, saved, true); err != nil {
-		return err
+		return fail(err)
 	}
 	if saved != nil {
 		if config.SameBaseURLOrigin(prov.BaseURL, saved.BaseURL) {
@@ -454,7 +463,7 @@ func cmdAddProvider(args []string) error {
 	}
 
 	if err := store.Save(cfg); err != nil {
-		return err
+		return fail(err)
 	}
 	notifyGatewayReload(store.Get())
 
@@ -462,7 +471,7 @@ func cmdAddProvider(args []string) error {
 	if *syncFlag {
 		st, serr := antigravity.ApplySync(store.Get())
 		if serr != nil {
-			return serr
+			return fail(serr)
 		}
 		syncSt = &st
 	}

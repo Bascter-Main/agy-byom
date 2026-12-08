@@ -149,6 +149,9 @@ func TestEstimatedCostSanitizesLoadedAndOverflowedValues(t *testing.T) {
 		setEventEstimate(t, &ev, math.MaxFloat64)
 		s.Record(ev)
 	}
+	ev2 := RequestEvent{ProviderID: "p", ModelID: "m2", ModelRef: "p/m2", AccountID: "a", StatusCode: 200}
+	setEventEstimate(t, &ev2, math.MaxFloat64)
+	s.Record(ev2)
 	sum = s.Summary(1)
 	for _, item := range []any{sum, sum.ByModel[0], sum.ByProvider[0], sum.ByAccount[0], sum.Hourly[0], sum.Daily[0]} {
 		if got := estimateFromJSON(t, item); got != math.MaxFloat64 {

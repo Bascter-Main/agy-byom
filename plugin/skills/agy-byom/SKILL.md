@@ -33,9 +33,9 @@ When shell access is available, all common setup and diagnostics tasks run clean
 
 ## 3. UI Control Planes
 
-- **BYOM Studio Sidecar** inside Antigravity (App 2.0 / IDE, right pane) — tabs `Models`, `Usage`, `Connect`, `More`, `Advanced`. Model toggles save and apply immediately; `Connect` adds providers, ChatGPT/Kiro sign-in, and local-runtime detection. Model settings include system prompt, compaction effort/threshold, and per-million-token pricing; `Advanced` offers redacted transfer and automatic context-trim controls.
-- **Usage accounting** — reference API equivalent and configured-pricing estimated cost are separate estimates, not invoices. Missing pricing does not mean actual cost is zero.
-- **Experimental checkpointer** — opt-in per-model BYOM catalog experiment `CASCADE_USE_EXPERIMENT_CHECKPOINTER`, not live-IDE-verified.
+- **BYOM Studio Sidecar** inside Antigravity (App 2.0 / IDE, right pane) — tabs `Models`, `Usage`, `Connect`, `More`, `Advanced`. Model toggles save and apply immediately; `Connect` adds providers, ChatGPT/Kiro sign-in, and local-runtime detection. Model settings include system prompt, `compactionEffort`, `preserveReasoning` (opt-in), and per-million-token pricing (`inputPerM`, `outputPerM`, `cacheReadPerM`, `cacheCreatePerM`); `Advanced` offers redacted transfer and opt-in context-trim (`enableContextTrim`, off by default).
+- **Usage accounting** — **Configured Estimated Cost** and **Reference API Equivalent** are separate telemetry estimates, not invoices. Missing pricing does not mean actual cost is zero.
+- **Compaction & Thinking** — compaction stays on your selected primary model with `SkipCache: true` and configurable `compactionEffort`; official `api.anthropic.com` / Claude strips unsigned thinking blocks while compatible non-Claude backends keep them, and GPT-6.2 Codex (`gpt-6.2-astra` / `gpt-6.2-sol`) puts system instructions in a cacheable leading `developer` message.
 - **Browser Studio** — the same page at `http://127.0.0.1:24180/studio` (loopback only), for users who prefer a tab.
 
 ## 4. Update Awareness

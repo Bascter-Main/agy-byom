@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -182,9 +183,17 @@ func TestPresetExplicitModelRemainsTextOnly(t *testing.T) {
 }
 
 func TestPresetWithoutDefaultModelExplainsRequirement(t *testing.T) {
-	_, _, err := runCLI(t, func() error { return cmdAddProvider([]string{"--preset", "nvidia", "--json"}) })
-	if err == nil || !strings.Contains(err.Error(), "--model is required (preset has no default model)") {
-		t.Fatalf("unexpected error: %v", err)
+	stdout, stderr, err := runCLI(t, func() error { return cmdAddProvider([]string{"--preset", "nvidia", "--json"}) })
+	if !errors.Is(err, errSilent) || stderr != "" || !strings.Contains(stdout, "--model is required (preset has no default model)") || !json.Valid([]byte(stdout)) {
+		t.Fatalf("unexpected json error output: err=%v stderr=%q stdout=%q", err, stderr, stdout)
+	}
+	_, _, plainErr := runCLI(t, func() error { return cmdAddProvider([]string{"--preset", "nvidia"}) })
+	if plainErr == nil || !strings.Contains(plainErr.Error(), "--model is required (preset has no default model)") {
+		t.Fatalf("unexpected plain error: %v", plainErr)
+	}
+	flagOut, flagStderr, flagErr := runCLI(t, func() error { return cmdAddProvider([]string{"--bad-flag", "--json"}) })
+	if !errors.Is(flagErr, errSilent) || flagStderr != "" || !json.Valid([]byte(flagOut)) {
+		t.Fatalf("unexpected flag error output: err=%v stderr=%q stdout=%q", flagErr, flagStderr, flagOut)
 	}
 }
 

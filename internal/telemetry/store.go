@@ -546,7 +546,7 @@ func (s *Store) Summary(recentLimit int) Summary {
 		pa.stats.CacheReadTokens += cp.CacheReadTokens
 		pa.stats.CacheCreateTokens += cp.CacheCreateTokens
 		pa.stats.CacheUnknown = pa.stats.CacheUnknown || cp.CacheUnknown
-		pa.stats.EstimatedCostUSD = SanitizeEstimatedCost(pa.stats.EstimatedCostUSD + cp.EstimatedCostUSD)
+		pa.stats.EstimatedCostUSD = addEstimatedCost(pa.stats.EstimatedCostUSD, cp.EstimatedCostUSD)
 		pa.stats.ModelCount++
 		pa.totalLatMs += cp.TotalLatencyMs
 		pa.totalTTFT += cp.TotalTTFTMs
