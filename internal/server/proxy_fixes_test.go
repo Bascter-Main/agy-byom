@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -953,5 +954,51 @@ func TestProxyCompactionIgnoresExplicitEffortAndSkipsCache(t *testing.T) {
 	payload := <-payloads
 	if !strings.Contains(payload, `"effort":"low"`) || strings.Contains(payload, "cache_control") {
 		t.Fatalf("compaction did not use low effort or skip prompt cache: %s", payload[:min(len(payload), 500)])
+	}
+}
+
+func TestProxyDeepSeekAnthropicThinkingLoopAndCrossModelHandoff(t *testing.T) {
+	var seenPayloads []map[string]any
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		seenPayloads = append(seenPayloads, body)
+		msgs, _ := body["messages"].([]any)
+		assistant, _ := msgs[1].(map[string]any)
+		blocks, _ := assistant["content"].([]any)
+		if len(blocks) == 0 {
+			http.Error(w, `{"error":{"message":"missing blocks"}}`, http.StatusBadRequest)
+			return
+		}
+		first, _ := blocks[0].(map[string]any)
+		if first["type"] != "thinking" || strings.TrimSpace(fmt.Sprint(first["thinking"])) == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"type":"error","error":{"type":"invalid_request_error","message":"The content[].thinking in the thinking mode must be passed back to the API."}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"msg_ok","content":[{"type":"text","text":"done"}],"stop_reason":"end_turn"}`)
+	}))
+	defer upstream.Close()
+
+	srv := geminiProxyTestServer(t, "anthropic-messages", upstream.URL, config.ModelConfig{
+		ID: "deepseek-v4.1-flash", Alias: "deepseek", Enabled: true, Reasoning: true, SupportsTools: true,
+		ContextWindow: 128000, MaxTokens: 8192, DefaultMaxOut: 8192,
+		Thinking: config.ThinkingConfig{Mode: "anthropic-adaptive", DefaultLevel: "high"},
+	})
+	reqBody, _ := json.Marshal(map[string]any{
+		"tools": []any{map[string]any{"functionDeclarations": []any{map[string]any{"name": "ls", "parameters": map[string]any{"type": "object"}}}}},
+		"contents": []any{
+			map[string]any{"role": "user", "parts": []any{map[string]any{"text": "check repo"}}},
+			map[string]any{"role": "model", "parts": []any{map[string]any{"functionCall": map[string]any{"id": "call_1", "name": "ls", "args": map[string]any{}}}}},
+			map[string]any{"role": "user", "parts": []any{map[string]any{"functionResponse": map[string]any{"id": "call_1", "name": "ls", "response": map[string]any{"ok": true}}}}},
+		},
+	})
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1beta/models/deepseek:generateContent", strings.NewReader(string(reqBody))))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s payloads=%+v", rec.Code, rec.Body.String(), seenPayloads)
 	}
 }

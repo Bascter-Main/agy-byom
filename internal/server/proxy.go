@@ -370,6 +370,7 @@ func (s *Server) executeAnthropicTarget(
 		EffortOverride:    target.EffortOverride,
 		PromptCache:       cfg.Routing.PromptCacheControl,
 		SkipCache:         target.SkipCache || target.Reason == "background-guard",
+		OfficialAnthropic: isOfficialAnthropicBase(target.Provider.BaseURL),
 		ApproxInputTokens: approxInputTokens,
 	})
 	if err != nil {
@@ -746,6 +747,14 @@ func isOfficialOpenAIBase(baseURL string) bool {
 		return false
 	}
 	return strings.EqualFold(u.Host, "api.openai.com")
+}
+
+func isOfficialAnthropicBase(baseURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(u.Hostname(), "api.anthropic.com")
 }
 
 func derivePromptCacheKey(providerID, modelID, subagentMode string) string {

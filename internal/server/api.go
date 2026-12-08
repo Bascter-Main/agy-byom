@@ -1230,6 +1230,7 @@ func (s *Server) handleTestTools(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(raw, &payloadMap)
 	default:
 		endpoint = buildAnthropicMessagesURL(provCopy.BaseURL)
+		tOpts.OfficialAnthropic = isOfficialAnthropicBase(provCopy.BaseURL)
 		aReq, err := protocol.GeminiToAnthropic(gReq, tOpts)
 		if err != nil {
 			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})

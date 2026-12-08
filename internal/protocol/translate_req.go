@@ -20,8 +20,9 @@ type TranslateOptions struct {
 	PromptCache    bool         // Inject ephemeral cache_control breakpoints / prompt_cache_key
 	SkipCache      bool         // True for background utility calls so they don't create dead cache entries
 	PromptCacheKey string       // Optional cache key for OpenAI Responses / OpenAI endpoints
-	ReplayCache    *ReplayCache // Optional replay/signature cache; nil uses DefaultReplayCache
-	TargetRef      string       // Provider/model identity for session-scoped reasoning replay
+	ReplayCache       *ReplayCache // Optional replay/signature cache; nil uses DefaultReplayCache
+	OfficialAnthropic bool         // True when targeting api.anthropic.com directly
+	TargetRef         string       // Provider/model identity for session-scoped reasoning replay
 	// ApproxInputTokens is the handler's estimate of the prompt size, used to
 	// keep maxOutputTokens within the model's context window.
 	ApproxInputTokens int
@@ -118,6 +119,8 @@ func GeminiToAnthropic(req *GeminiRequest, opts TranslateOptions) (*AnthropicReq
 		}
 	}
 
+	requireSig := opts.OfficialAnthropic || strings.Contains(strings.ToLower(opts.Model.ID), "claude")
+
 	// 4. Messages (with alternating role merging and tool_use <-> tool_result ID correlation)
 	pendingCallsByName := make(map[string][]string)
 	callSeq := 0
@@ -128,7 +131,11 @@ func GeminiToAnthropic(req *GeminiRequest, opts TranslateOptions) (*AnthropicReq
 			return
 		}
 		if len(messages) > 0 && messages[len(messages)-1].Role == msgRole {
-			messages[len(messages)-1].Content = append(messages[len(messages)-1].Content, blk...)
+			if msgRole == "assistant" {
+				messages[len(messages)-1].Content = mergeAssistantThinkingBlocks(messages[len(messages)-1].Content, blk)
+			} else {
+				messages[len(messages)-1].Content = append(messages[len(messages)-1].Content, blk...)
+			}
 			return
 		}
 		messages = append(messages, AnthropicMessage{
@@ -150,7 +157,7 @@ func GeminiToAnthropic(req *GeminiRequest, opts TranslateOptions) (*AnthropicReq
 				if thoughtSig == "" {
 					thoughtSig = replayCache.lookupThinking(thoughtText.String())
 				}
-				if thoughtSig != "" {
+				if thoughtSig != "" || !requireSig {
 					thinkingBlocks = append(thinkingBlocks, AnthropicContentBlock{Type: "thinking", Thinking: thoughtText.String(), Signature: thoughtSig})
 				}
 			}
@@ -322,12 +329,62 @@ func GeminiToAnthropic(req *GeminiRequest, opts TranslateOptions) (*AnthropicReq
 
 	applyThinkingConfig(out, req, opts)
 
+	// Non-Claude Anthropic-compatible endpoints (e.g., DeepSeek) reject tool_use
+	// assistant turns lacking a leading thinking block while thinking mode is active.
+	if !requireSig && out.Thinking != nil && out.Thinking.Type != "disabled" {
+		backfillAnthropicThinkingBlocks(out.Messages)
+	}
+
 	// Anthropic forbids temperature != 1 when thinking is enabled in many implementations
 	if out.Thinking != nil && out.Thinking.Type == "enabled" && out.Temperature != nil {
 		out.Temperature = nil
 	}
 
 	return out, nil
+}
+
+func isAnthropicThinkingBlock(b AnthropicContentBlock) bool {
+	return b.Type == "thinking" || b.Type == "redacted_thinking"
+}
+
+func mergeAssistantThinkingBlocks(existing, incoming []AnthropicContentBlock) []AnthropicContentBlock {
+	var thinking, rest []AnthropicContentBlock
+	for _, b := range existing {
+		if isAnthropicThinkingBlock(b) {
+			thinking = append(thinking, b)
+		} else {
+			rest = append(rest, b)
+		}
+	}
+	for _, b := range incoming {
+		if isAnthropicThinkingBlock(b) {
+			thinking = append(thinking, b)
+		} else {
+			rest = append(rest, b)
+		}
+	}
+	return append(thinking, rest...)
+}
+
+func backfillAnthropicThinkingBlocks(messages []AnthropicMessage) {
+	for i := range messages {
+		if messages[i].Role != "assistant" || len(messages[i].Content) == 0 {
+			continue
+		}
+		if isAnthropicThinkingBlock(messages[i].Content[0]) {
+			continue
+		}
+		hasToolUse := false
+		for _, b := range messages[i].Content {
+			if b.Type == "tool_use" {
+				hasToolUse = true
+				break
+			}
+		}
+		if hasToolUse {
+			messages[i].Content = append([]AnthropicContentBlock{{Type: "thinking", Thinking: "..."}}, messages[i].Content...)
+		}
+	}
 }
 
 // anthropicToolResultContent preserves supported nested media as content blocks
