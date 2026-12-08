@@ -460,7 +460,9 @@ func TestCleanupStaleUpdateFiles(t *testing.T) {
 		".agy-byom-dl-22222",
 		".agy-byom-swap-33333",
 		"agy-byom.exe.old",
+		"agy-byom.exe.old.1700000000000",
 		"agy-byom.old",
+		"agy-byom.old.20261209",
 	}
 	for _, name := range append(keepFiles, staleFiles...) {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("data"), 0o644); err != nil {

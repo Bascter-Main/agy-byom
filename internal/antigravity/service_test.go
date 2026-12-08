@@ -446,3 +446,41 @@ func TestRestartServiceWindowsStartup(t *testing.T) {
 		}
 	})
 }
+
+func TestServiceInstalledForOS(t *testing.T) {
+	home := t.TempDir()
+	setServiceTestHome(t, home)
+	appData := filepath.Join(home, "AppData")
+	t.Setenv("APPDATA", appData)
+
+	if serviceInstalledForOS("linux") {
+		t.Fatal("linux should report false when unit is missing")
+	}
+	if serviceInstalledForOS("darwin") {
+		t.Fatal("darwin should report false when plist is missing")
+	}
+	if serviceInstalledForOS("windows") {
+		t.Fatal("windows should report false when startup script is missing")
+	}
+	if serviceInstalledForOS("plan9") {
+		t.Fatal("unsupported OS should report false")
+	}
+
+	unit := filepath.Join(home, ".config", "systemd", "user", "agy-byom.service")
+	plist := filepath.Join(home, "Library", "LaunchAgents", launchAgentLabel+".plist")
+	vbs := filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "agy-byom.vbs")
+	for _, p := range []string{unit, plist, vbs} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("ok"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, goos := range []string{"linux", "darwin", "windows"} {
+		if !serviceInstalledForOS(goos) {
+			t.Fatalf("serviceInstalledForOS(%s) = false, want true", goos)
+		}
+	}
+}

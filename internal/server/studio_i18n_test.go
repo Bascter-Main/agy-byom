@@ -283,8 +283,16 @@ setLang('en');
 assert.strictEqual(byId['k-est-cost'].textContent, 'Est. cost $0.0056 (configured pricing)');
 assert.ok(byId['chatgpt-accounts'].innerHTML.includes('(Codex OAuth works on Free plans)'));
 assert.ok(byId['update-banner-title'].textContent.includes('Update available: v1.5.2 → v9.9.9'));
+assert.strictEqual(byId['update-banner'].hidden, false);
 assert.ok(byId['update-status-line'].textContent.includes('v9.9.9 available'));
 assert.ok(byId['kiro-status'].innerHTML.includes('Refresh credits'));
+
+state.config.update.mode = 'off';
+renderHeaderAndAlerts();
+assert.strictEqual(byId['update-banner'].hidden, true, 'update-banner must stay hidden when mode is off');
+state.config.update.mode = 'notify';
+renderHeaderAndAlerts();
+assert.strictEqual(byId['update-banner'].hidden, false);
 
 setLang('vi');
 assert.ok(byId['k-est-cost'].textContent.includes('Chi phí ước tính $0.0056'));

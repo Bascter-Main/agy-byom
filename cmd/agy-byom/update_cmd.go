@@ -146,6 +146,9 @@ func cmdUpdate(args []string) error {
 			"--target", targetExe,
 			"--pid", strconv.Itoa(os.Getpid()),
 		}
+		if trimmedCfg := strings.TrimSpace(*cfgPath); trimmedCfg != "" {
+			helperArgs = append(helperArgs, "--config", trimmedCfg)
+		}
 		if syncActive {
 			helperArgs = append(helperArgs, "--sync")
 		}
@@ -175,6 +178,7 @@ func cmdUpdate(args []string) error {
 	restarted, err := finishUpdate(finishUpdateOpts{
 		StagedPath: result.StagedPath,
 		TargetPath: targetExe,
+		ConfigPath: strings.TrimSpace(*cfgPath),
 		Sync:       syncActive,
 		Restart:    true,
 	})
@@ -270,6 +274,9 @@ func resolveTargetExecutable() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve executable path: %w", err)
 	}
+	if resolved, rerr := filepath.EvalSymlinks(abs); rerr == nil {
+		return resolved, nil
+	}
 	return abs, nil
 }
 
@@ -281,12 +288,14 @@ func cmdFinishUpdate(args []string) error {
 	staged := fs.String("staged", "", "Path to staged binary")
 	target := fs.String("target", "", "Path to target executable")
 	pid := fs.Int("pid", 0, "Optional PID to wait for before swapping")
+	cfgPath := fs.String("config", "", "Optional config.json path to pass to sync-antigravity")
+	delayMs := fs.Int("delay-ms", 0, "Optional delay in milliseconds before swapping and restarting")
 	syncAgy := fs.Bool("sync", false, "Run sync-antigravity after updating")
 	restart := fs.Bool("restart", false, "Restart installed background service after updating")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Println("Usage: agy-byom _finish-update --staged <path> --target <exe> [--pid <pid>] [--sync] [--restart]")
+			fmt.Println("Usage: agy-byom _finish-update --staged <path> --target <exe> [--pid <pid>] [--config <path>] [--delay-ms <ms>] [--sync] [--restart]")
 			return nil
 		}
 		return err
@@ -294,11 +303,17 @@ func cmdFinishUpdate(args []string) error {
 	if strings.TrimSpace(*staged) == "" || strings.TrimSpace(*target) == "" {
 		return errors.New("--staged and --target are required")
 	}
+	var delay time.Duration
+	if *delayMs > 0 {
+		delay = time.Duration(min(*delayMs, 5000)) * time.Millisecond
+	}
 
 	_, err := finishUpdate(finishUpdateOpts{
 		StagedPath: *staged,
 		TargetPath: *target,
 		PID:        *pid,
+		ConfigPath: strings.TrimSpace(*cfgPath),
+		Delay:      delay,
 		Sync:       *syncAgy,
 		Restart:    *restart,
 	})
@@ -309,12 +324,17 @@ type finishUpdateOpts struct {
 	StagedPath string
 	TargetPath string
 	PID        int
+	ConfigPath string
+	Delay      time.Duration
 	Sync       bool
 	Restart    bool
 	WaitPID    bool // force PID wait in cross-platform unit tests
 }
 
 func finishUpdate(opts finishUpdateOpts) (bool, error) {
+	if opts.Delay > 0 {
+		time.Sleep(opts.Delay)
+	}
 	if opts.PID > 0 && opts.PID != os.Getpid() && (runtime.GOOS == "windows" || opts.WaitPID) {
 		if err := waitForPIDExitFn(opts.PID, 15*time.Second); err != nil {
 			return false, fmt.Errorf("wait for process %d to exit: %w", opts.PID, err)
@@ -326,11 +346,15 @@ func finishUpdate(opts finishUpdateOpts) (bool, error) {
 	}
 
 	var postErrs []error
-	if err := runTargetCmdFn(opts.TargetPath, "install-plugin"); err != nil {
+	if err := runTargetCmdFn(opts.TargetPath, "install-plugin", "--if-installed"); err != nil {
 		postErrs = append(postErrs, fmt.Errorf("install-plugin: %w", err))
 	}
 	if opts.Sync {
-		if err := runTargetCmdFn(opts.TargetPath, "sync-antigravity"); err != nil {
+		syncArgs := []string{"sync-antigravity"}
+		if opts.ConfigPath != "" {
+			syncArgs = append(syncArgs, "--config", opts.ConfigPath)
+		}
+		if err := runTargetCmdFn(opts.TargetPath, syncArgs...); err != nil {
 			postErrs = append(postErrs, fmt.Errorf("sync-antigravity: %w", err))
 		}
 	}

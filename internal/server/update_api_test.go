@@ -520,6 +520,7 @@ func TestUpdateApplyForceReinstallAndDetachedHelperArgs(t *testing.T) {
 	}
 
 	srv := New(store, telemetry.NewStore(filepath.Join(dir, "data")))
+	srv.serviceInstalledFn = func() bool { return true }
 
 	stagedPath := filepath.Join(dir, ".agy-byom-stage-123")
 	targetPath := filepath.Join(dir, "agy-byom")
@@ -566,6 +567,7 @@ func TestUpdateApplyForceReinstallAndDetachedHelperArgs(t *testing.T) {
 	for _, wantPair := range [][2]string{
 		{"--staged", stagedPath},
 		{"--target", targetPath},
+		{"--config", store.Path()},
 	} {
 		idx := slices.Index(gotArgs, wantPair[0])
 		if idx < 0 || idx+1 >= len(gotArgs) || gotArgs[idx+1] != wantPair[1] {
@@ -582,6 +584,28 @@ func TestUpdateApplyForceReinstallAndDetachedHelperArgs(t *testing.T) {
 	}
 	if out["ok"] != true || out["applying"] != true || out["restartScheduled"] != true {
 		t.Fatalf("unexpected apply response: %+v", out)
+	}
+
+	// Without an installed background service, omit --restart and report restartScheduled=false.
+	srv.serviceInstalledFn = func() bool { return false }
+	gotArgs = nil
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/update/apply", strings.NewReader(`{"force":true}`))
+	req2.Host = "127.0.0.1:24180"
+	req2.Header.Set("Content-Type", "application/json")
+	srv.Handler().ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("expected 200 without service, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+	if slices.Contains(gotArgs, "--restart") {
+		t.Fatalf("unexpected --restart when no service is installed: %v", gotArgs)
+	}
+	var out2 map[string]any
+	if err := json.Unmarshal(rec2.Body.Bytes(), &out2); err != nil {
+		t.Fatalf("decode response2: %v", err)
+	}
+	if out2["restartScheduled"] != false {
+		t.Fatalf("restartScheduled = %v, want false when no service is installed", out2["restartScheduled"])
 	}
 }
 
@@ -728,12 +752,14 @@ assert.ok(elements['#update-build-meta'].textContent.includes('release') && elem
   await applyUpdate();
   assert.strictEqual(apiCalls.length, 0);
 
-  // Confirmed apply with force checked must POST { force: true }.
+  // Confirmed apply with force checked must POST { force: true } and keep button disabled while restart is scheduled.
   confirmNext = true;
   elements['#update-force'].checked = true;
   await applyUpdate();
   assert.strictEqual(apiCalls[0].url, '/api/update/apply');
   assert.deepStrictEqual(apiCalls[0].body, { force: true });
+  assert.strictEqual(elements['#btn-apply-update'].disabled, true);
+  assert.strictEqual(state.updateApplying, true);
 })().catch((e) => { console.error(e); process.exitCode = 1; });
 `
 	cmd := exec.Command(node, "-e", script, "../../plugin/sidecars/byom_studio/ui.html", "../../plugin/sidecars/byom_studio/main.mjs")

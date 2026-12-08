@@ -49,6 +49,7 @@ type Server struct {
 	shutdownFn           func()
 	stageUpdateFn        func(context.Context, version.ApplyOptions) (version.ApplyResult, error)
 	launchFinishUpdateFn func(exe string, args []string) error
+	serviceInstalledFn   func() bool
 }
 
 func New(store *config.Store, tel *telemetry.Store) *Server {

@@ -589,6 +589,48 @@ func TestPatchInstalledPluginBinaryPaths(t *testing.T) {
 	}
 }
 
+func TestInstallPluginSkipsStudioSrcAndHonorsIfInstalled(t *testing.T) {
+	home := cliEnv(t)
+
+	// --if-installed must be a clean no-op when plugin is not yet installed.
+	if err := cmdInstallPlugin([]string{"--if-installed"}); err != nil {
+		t.Fatalf("cmdInstallPlugin(--if-installed) on clean home: %v", err)
+	}
+	dstDir := installedPluginDir(home)
+	if _, err := os.Stat(dstDir); !os.IsNotExist(err) {
+		t.Fatalf("expected plugin dir not to be created by --if-installed, err=%v", err)
+	}
+
+	// Source install must never copy sidecars/byom_studio/src into installed plugin dir.
+	if err := installPluginFrom("../../plugin", dstDir); err != nil {
+		t.Fatalf("installPluginFrom(../../plugin): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dstDir, "sidecars", "byom_studio", "src")); !os.IsNotExist(err) {
+		t.Fatalf("sidecars/byom_studio/src must be excluded from installed plugin dir, err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dstDir, "sidecars", "byom_studio", "ui.html")); err != nil {
+		t.Fatalf("expected compiled ui.html in installed plugin dir: %v", err)
+	}
+
+	// Subsequent --if-installed refreshes the existing plugin.
+	if err := os.WriteFile(filepath.Join(dstDir, "plugin.json"), []byte(`{"name":"agy-byom","version":"0.0.1"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdInstallPlugin([]string{"--if-installed"}); err != nil {
+		t.Fatalf("cmdInstallPlugin(--if-installed) refresh: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dstDir, "plugin.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"`+embeddedPluginVersion()+`"`) && !strings.Contains(string(raw), `"version"`) {
+		t.Fatalf("expected refreshed plugin.json, got: %s", string(raw))
+	}
+	if strings.Contains(string(raw), `"0.0.1"`) {
+		t.Fatalf("expected stale plugin.json version to be overwritten, got: %s", string(raw))
+	}
+}
+
 // withExecutable makes os.Executable() report path for the duration of fn.
 func withExecutable(t *testing.T, path string, fn func()) {
 	t.Helper()

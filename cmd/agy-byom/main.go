@@ -1194,6 +1194,7 @@ var cliBuildOrigin = version.BuildOrigin
 func cmdInstallPlugin(args []string) error {
 	fset := flag.NewFlagSet("install-plugin", flag.ExitOnError)
 	srcDir := fset.String("source", "", "Path to agy-byom plugin directory (default: embedded copy for release builds; ./plugin if present for source builds)")
+	ifInstalled := fset.Bool("if-installed", false, "Only refresh the plugin when it is already installed")
 	_ = fset.Parse(args)
 
 	home, err := os.UserHomeDir()
@@ -1201,6 +1202,14 @@ func cmdInstallPlugin(args []string) error {
 		return err
 	}
 	dstDir := installedPluginDir(home)
+	if *ifInstalled {
+		if _, err := os.Stat(filepath.Join(dstDir, "plugin.json")); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+	}
 	if err := installPluginFrom(*srcDir, dstDir); err != nil {
 		return err
 	}
@@ -1387,7 +1396,7 @@ func syncPluginFiles(source fs.FS, dstDir string) error {
 		if err != nil {
 			return err
 		}
-		if path == "hooks.json" {
+		if path == "hooks.json" || path == "sidecars/byom_studio/src" {
 			if entry.IsDir() {
 				return fs.SkipDir
 			}

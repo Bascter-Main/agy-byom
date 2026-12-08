@@ -71,9 +71,12 @@ try {
 
     # Windows locks a running .exe against in-place overwrite (ERROR_ACCESS_DENIED),
     # so stop existing agy-byom process(es) and stage the old binary out of the way.
+    # If an earlier .old file is still locked (e.g. by a running MCP process), fall back
+    # to a unique timestamped backup path so back-to-back updates still succeed.
     $MovedOld = $false
+    $BackupPath = $OldBinPath
     if (Test-Path $BinPath) {
-        $Procs = Get-Process -Name "agy-byom", "agy-byom.exe" -ErrorAction SilentlyContinue
+        $Procs = Get-Process -Name "agy-byom" -ErrorAction SilentlyContinue
         if ($Procs) {
             Write-Host "Stopping running agy-byom process(es)..."
             $Procs | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -82,10 +85,14 @@ try {
         $MaxAttempts = 5
         for ($Attempt = 1; $Attempt -le $MaxAttempts; $Attempt++) {
             try {
-                if (Test-Path $OldBinPath) {
-                    Remove-Item -Force $OldBinPath -ErrorAction Stop
+                if (Test-Path $BackupPath) {
+                    try {
+                        Remove-Item -Force $BackupPath -ErrorAction Stop
+                    } catch {
+                        $BackupPath = "$BinPath.old.$PID-$(Get-Date -Format 'yyyyMMddHHmmss')"
+                    }
                 }
-                Move-Item -Force $BinPath $OldBinPath -ErrorAction Stop
+                Move-Item -Force $BinPath $BackupPath -ErrorAction Stop
                 $MovedOld = $true
                 break
             } catch {
@@ -100,8 +107,8 @@ try {
     try {
         Move-Item -Force $Tmp $BinPath -ErrorAction Stop
     } catch {
-        if ($MovedOld -and (Test-Path $OldBinPath) -and -not (Test-Path $BinPath)) {
-            Move-Item -Force $OldBinPath $BinPath -ErrorAction SilentlyContinue
+        if ($MovedOld -and (Test-Path $BackupPath) -and -not (Test-Path $BinPath)) {
+            Move-Item -Force $BackupPath $BinPath -ErrorAction SilentlyContinue
         }
         throw
     }
@@ -124,9 +131,7 @@ Write-Host "==> Installing background service & Antigravity integration..."
 & $BinPath install --sync
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-if (Test-Path $OldBinPath) {
-    Remove-Item -Force $OldBinPath -ErrorAction SilentlyContinue
-}
+Get-ChildItem -Path $BinDir -Filter "agy-byom.exe.old*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 
 Write-Host "==> Installing BYOM Studio plugin..."
 & $BinPath install-plugin

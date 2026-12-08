@@ -109,6 +109,9 @@ func StageRelease(ctx context.Context, opts ApplyOptions) (ApplyResult, error) {
 	if err != nil {
 		return ApplyResult{}, fmt.Errorf("resolve target binary path: %w", err)
 	}
+	if resolved, rerr := filepath.EvalSymlinks(targetBin); rerr == nil {
+		targetBin = resolved
+	}
 	CleanupStaleUpdateFiles(targetBin)
 
 	allowLocalHTTP := strings.TrimSpace(opts.APIBaseURL) != ""
@@ -629,9 +632,15 @@ func isStaleUpdateSibling(name, targetBase string) bool {
 		strings.HasPrefix(name, ".agy-byom-swap-") {
 		return true
 	}
-	if name == targetBase+".old" || (runtime.GOOS == "windows" && strings.EqualFold(name, targetBase+".old")) {
+	if name == targetBase+".old" || strings.HasPrefix(name, targetBase+".old.") {
 		return true
 	}
+	if runtime.GOOS == "windows" {
+		oldPrefix := strings.ToLower(targetBase + ".old")
+		if strings.EqualFold(name, targetBase+".old") || strings.HasPrefix(strings.ToLower(name), oldPrefix+".") {
+			return true
+		}
+	}
 	lower := strings.ToLower(name)
-	return strings.HasPrefix(lower, "agy-byom") && strings.HasSuffix(lower, ".old")
+	return strings.HasPrefix(lower, "agy-byom") && (strings.HasSuffix(lower, ".old") || strings.Contains(lower, ".old."))
 }

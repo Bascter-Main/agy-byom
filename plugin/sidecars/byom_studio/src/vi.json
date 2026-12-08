@@ -532,6 +532,7 @@
   "update.toast_failed": "Cập nhật thất bại: {error}",
   "update.toast_latest": "Bạn đang dùng phiên bản mới nhất.",
   "update.toast_staged": "Đã chuẩn bị xong bản cập nhật (v{version}). Đang khởi động lại gateway…",
+  "update.toast_staged_manual": "Đã cài bản cập nhật (v{version}). Hãy khởi động lại agy-byom serve để dùng bản mới.",
   "update.toast_up_to_date": "Đã ở phiên bản mới nhất (v{version}).",
   "update.updating": "Đang cập nhật…",
   "usage.active": "đang xử lý",

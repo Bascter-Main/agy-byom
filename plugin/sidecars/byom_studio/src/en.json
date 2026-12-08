@@ -532,6 +532,7 @@
   "update.toast_failed": "Update failed: {error}",
   "update.toast_latest": "You are on the latest version.",
   "update.toast_staged": "Update staged (v{version}). Restarting gateway…",
+  "update.toast_staged_manual": "Update installed (v{version}). Restart agy-byom serve to run the new version.",
   "update.toast_up_to_date": "Already on the latest version (v{version}).",
   "update.updating": "Updating…",
   "usage.active": "active",

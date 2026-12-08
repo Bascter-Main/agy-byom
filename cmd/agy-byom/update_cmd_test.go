@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -264,7 +265,7 @@ func TestUpdateApplyEndToEndVerifiedStageAndFinish(t *testing.T) {
 		t.Fatal("expected RestartService to be called")
 	}
 	wantCmds := [][]string{
-		{targetExe, "install-plugin"},
+		{targetExe, "install-plugin", "--if-installed"},
 		{targetExe, "sync-antigravity"},
 	}
 	if len(ranCmds) != len(wantCmds) || !slices.Equal(ranCmds[0], wantCmds[0]) || !slices.Equal(ranCmds[1], wantCmds[1]) {
@@ -336,11 +337,11 @@ func TestFinishUpdateHelperExecutionAndSelfCopySwap(t *testing.T) {
 	if string(gotTarget) != "new-binary-contents" {
 		t.Fatalf("target contents = %q, want %q", string(gotTarget), "new-binary-contents")
 	}
-	if len(ran) != 2 || ran[0][1] != "install-plugin" || ran[1][1] != "sync-antigravity" {
+	if len(ran) != 2 || ran[0][1] != "install-plugin" || !slices.Contains(ran[0], "--if-installed") || ran[1][1] != "sync-antigravity" {
 		t.Fatalf("unexpected helper subcommands: %v", ran)
 	}
 
-	// Also verify direct CLI cmdFinishUpdate entrypoint when staged != currentExe.
+	// Also verify direct CLI cmdFinishUpdate entrypoint when staged != currentExe, including --config forwarding.
 	staged2 := filepath.Join(dir, ".agy-byom-stage-2")
 	if err := os.WriteFile(staged2, []byte("third-binary"), 0o755); err != nil {
 		t.Fatal(err)
@@ -348,15 +349,47 @@ func TestFinishUpdateHelperExecutionAndSelfCopySwap(t *testing.T) {
 	osExecutable = func() (string, error) { return filepath.Join(dir, "other-exe"), nil }
 	ran = nil
 	restarted = false
-	if err := cmdFinishUpdate([]string{"--staged", staged2, "--target", target, "--restart"}); err != nil {
+	cfgFile := filepath.Join(dir, "custom-config.json")
+	if err := cmdFinishUpdate([]string{"--staged", staged2, "--target", target, "--config", cfgFile, "--delay-ms", "1", "--sync", "--restart"}); err != nil {
 		t.Fatalf("cmdFinishUpdate: %v", err)
 	}
 	gotTarget, _ = os.ReadFile(target)
 	if string(gotTarget) != "third-binary" {
 		t.Fatalf("target after cmdFinishUpdate = %q, want third-binary", string(gotTarget))
 	}
-	if len(ran) != 1 || ran[0][1] != "install-plugin" || !restarted {
-		t.Fatalf("expected install-plugin only + restart, got ran=%v restarted=%v", ran, restarted)
+	wantFinish := [][]string{
+		{target, "install-plugin", "--if-installed"},
+		{target, "sync-antigravity", "--config", cfgFile},
+	}
+	if !reflect.DeepEqual(ran, wantFinish) || !restarted {
+		t.Fatalf("expected %v + restart, got ran=%v restarted=%v", wantFinish, ran, restarted)
+	}
+}
+
+func TestResolveTargetExecutableResolvesSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	realBin := filepath.Join(dir, "real", "agy-byom")
+	if err := os.MkdirAll(filepath.Dir(realBin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(realBin, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkBin := filepath.Join(dir, "agy-byom-link")
+	if err := os.Symlink(realBin, linkBin); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+
+	withUpdateTestSeams(t, "")
+	osExecutable = func() (string, error) { return linkBin, nil }
+
+	got, err := resolveTargetExecutable()
+	if err != nil {
+		t.Fatalf("resolveTargetExecutable: %v", err)
+	}
+	wantReal, _ := filepath.EvalSymlinks(realBin)
+	if got != wantReal {
+		t.Fatalf("resolveTargetExecutable() = %q, want %q", got, wantReal)
 	}
 }
 

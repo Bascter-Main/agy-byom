@@ -2423,6 +2423,7 @@ const I18N = {
     "update.toast_failed": "Update failed: {error}",
     "update.toast_latest": "You are on the latest version.",
     "update.toast_staged": "Update staged (v{version}). Restarting gateway…",
+    "update.toast_staged_manual": "Update installed (v{version}). Restart agy-byom serve to run the new version.",
     "update.toast_up_to_date": "Already on the latest version (v{version}).",
     "update.updating": "Updating…",
     "usage.active": "active",
@@ -3040,6 +3041,7 @@ const I18N = {
     "update.toast_failed": "Cập nhật thất bại: {error}",
     "update.toast_latest": "Bạn đang dùng phiên bản mới nhất.",
     "update.toast_staged": "Đã chuẩn bị xong bản cập nhật (v{version}). Đang khởi động lại gateway…",
+    "update.toast_staged_manual": "Đã cài bản cập nhật (v{version}). Hãy khởi động lại agy-byom serve để dùng bản mới.",
     "update.toast_up_to_date": "Đã ở phiên bản mới nhất (v{version}).",
     "update.updating": "Đang cập nhật…",
     "usage.active": "đang xử lý",
@@ -3625,8 +3627,8 @@ function renderUpdateBanner() {
   const el = $('#update-banner');
   if (!el) return;
   const latest = String((info && info.latestVersion) || '').trim();
-  // Unobtrusive: only shown when a newer release actually exists and was not dismissed.
-  if (!info || info.updateAvailable !== true || !latest || dismissedUpdateVersion() === latest) {
+  // Unobtrusive: only shown when notifications are enabled, a newer release exists, and not dismissed.
+  if (state.config?.update?.mode === 'off' || !info || info.updateAvailable !== true || !latest || dismissedUpdateVersion() === latest) {
     el.hidden = true;
     return;
   }
@@ -3694,23 +3696,34 @@ async function applyUpdate() {
   }
   checkBtns.forEach((b) => { b.disabled = true; });
   renderUpdateStatusLine(updateInfo());
+  let scheduledRestart = false;
   try {
     const res = await api('/api/update/apply', 'POST', { force });
     if (res && res.upToDate) {
       toast(t('update.toast_up_to_date', { version: res.result?.currentVersion || cur || '?' }));
     } else if (res && res.applying) {
-      toast(t('update.toast_staged', { version: res.targetVersion || '?' }));
-      setTimeout(() => { loadAll(true); }, 3000);
+      if (res.restartScheduled === false) {
+        toast(t('update.toast_staged_manual', { version: res.targetVersion || '?' }));
+      } else {
+        scheduledRestart = true;
+        toast(t('update.toast_staged', { version: res.targetVersion || '?' }));
+        setTimeout(() => {
+          state.updateApplying = false;
+          loadAll(true);
+        }, 3000);
+      }
     }
   } catch (err) {
     toast(t('update.toast_failed', { error: err.message }), 'err');
   } finally {
-    state.updateApplying = false;
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = t('update.apply_now');
+    if (!scheduledRestart) {
+      state.updateApplying = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = t('update.apply_now');
+      }
+      checkBtns.forEach((b) => { b.disabled = false; });
     }
-    checkBtns.forEach((b) => { b.disabled = false; });
     const latestSt = await api('/api/update/status', 'GET').catch(() => null);
     if (latestSt && latestSt.ok) state.updateStatus = latestSt;
     renderUpdateStatusLine(updateInfo());

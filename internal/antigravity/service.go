@@ -75,6 +75,40 @@ var startServiceCmd = func(name string, args ...string) error {
 	return exec.Command(name, args...).Start()
 }
 
+// ServiceInstalled reports whether an agy-byom user-level background service
+// is configured for the current OS.
+func ServiceInstalled() bool {
+	return serviceInstalledForOS(runtime.GOOS)
+}
+
+func serviceInstalledForOS(goos string) bool {
+	switch goos {
+	case "linux":
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return false
+		}
+		_, err = os.Stat(filepath.Join(home, ".config", "systemd", "user", "agy-byom.service"))
+		return err == nil
+	case "darwin":
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return false
+		}
+		_, err = os.Stat(filepath.Join(home, "Library", "LaunchAgents", launchAgentLabel+".plist"))
+		return err == nil
+	case "windows":
+		appData := strings.TrimSpace(os.Getenv("APPDATA"))
+		if appData == "" {
+			return false
+		}
+		_, err := os.Stat(filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "agy-byom.vbs"))
+		return err == nil
+	default:
+		return false
+	}
+}
+
 // RestartService restarts an installed agy-byom user-level background service
 // for the current OS. When no service is installed, it returns (false, nil).
 func RestartService() (bool, error) {

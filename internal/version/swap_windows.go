@@ -41,15 +41,21 @@ func SwapBinary(stagedPath, targetPath string) error {
 	}
 
 	// Target exists and could not be overwritten directly (typical when the
-	// running .exe is locked). Move target aside to .old, swap in stagedPath,
-	// and roll back .old -> targetPath if the second rename fails.
-	_ = os.Remove(oldPath)
-	if oldErr := renameWithRetry(targetPath, oldPath, 6, 30*time.Millisecond); oldErr != nil {
-		return fmt.Errorf("move running binary aside (%s -> %s): %w (direct replace failed: %v)", targetPath, oldPath, oldErr, directErr)
+	// running .exe is locked). Move target aside to .old (falling back to a
+	// timestamped .old.<ns> if an earlier .old is still locked by another process),
+	// swap in stagedPath, and roll back on failure.
+	backupPath := oldPath
+	if remErr := os.Remove(oldPath); remErr != nil {
+		if _, statOldErr := os.Stat(oldPath); statOldErr == nil {
+			backupPath = fmt.Sprintf("%s.old.%d", targetPath, time.Now().UnixNano())
+		}
+	}
+	if oldErr := renameWithRetry(targetPath, backupPath, 6, 30*time.Millisecond); oldErr != nil {
+		return fmt.Errorf("move running binary aside (%s -> %s): %w (direct replace failed: %v)", targetPath, backupPath, oldErr, directErr)
 	}
 
 	if swapErr := renameWithRetry(stagedPath, targetPath, 6, 30*time.Millisecond); swapErr != nil {
-		if rbErr := renameWithRetry(oldPath, targetPath, 6, 30*time.Millisecond); rbErr != nil {
+		if rbErr := renameWithRetry(backupPath, targetPath, 6, 30*time.Millisecond); rbErr != nil {
 			return fmt.Errorf("install staged binary failed (%w) and rollback failed (%v)", swapErr, rbErr)
 		}
 		return fmt.Errorf("install staged binary failed (rolled back): %w", swapErr)

@@ -255,11 +255,15 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		if abs, absErr := filepath.Abs(targetExe); absErr == nil {
 			targetExe = abs
 		}
+		if resolved, symErr := filepath.EvalSymlinks(targetExe); symErr == nil {
+			targetExe = resolved
+		}
 	}
 
 	s.updateStateMu.Lock()
 	stageFn := s.stageUpdateFn
 	launchFn := s.launchFinishUpdateFn
+	serviceInstalledFn := s.serviceInstalledFn
 	shutdownFn := s.shutdownFn
 	s.updateStateMu.Unlock()
 
@@ -268,6 +272,9 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 	}
 	if launchFn == nil {
 		launchFn = version.StartDetached
+	}
+	if serviceInstalledFn == nil {
+		serviceInstalledFn = antigravity.ServiceInstalled
 	}
 
 	stageCtx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
@@ -308,16 +315,27 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cfg := s.store.Get()
+	serviceInstalled := serviceInstalledFn()
 	helperArgs := []string{
 		"_finish-update",
 		"--staged", result.StagedPath,
 		"--target", targetBinary,
 		"--pid", strconv.Itoa(os.Getpid()),
 	}
+	if cfgPath := strings.TrimSpace(s.store.Path()); cfgPath != "" {
+		helperArgs = append(helperArgs, "--config", cfgPath)
+	}
+	if runtime.GOOS != "windows" {
+		// Give the gateway a brief window to flush its 200 OK response before
+		// systemd/launchctl restarts the service process.
+		helperArgs = append(helperArgs, "--delay-ms", "350")
+	}
 	if antigravity.GetSyncStatus(cfg).Active() {
 		helperArgs = append(helperArgs, "--sync")
 	}
-	helperArgs = append(helperArgs, "--restart")
+	if serviceInstalled {
+		helperArgs = append(helperArgs, "--restart")
+	}
 
 	helperExe := targetExe
 	if runtime.GOOS == "windows" {
@@ -346,7 +364,7 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		"currentVersion":   result.CurrentVersion,
 		"targetVersion":    result.TargetVersion,
 		"releaseUrl":       result.ReleaseURL,
-		"restartScheduled": true,
+		"restartScheduled": serviceInstalled,
 	})
 	if flusher, ok := w.(http.Flusher); ok {
 		flusher.Flush()
