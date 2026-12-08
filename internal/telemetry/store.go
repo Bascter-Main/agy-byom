@@ -213,6 +213,16 @@ func SanitizeEstimatedCost(cost float64) float64 {
 	return cost
 }
 
+func addEstimatedCost(acc, delta float64) float64 {
+	acc = SanitizeEstimatedCost(acc)
+	delta = SanitizeEstimatedCost(delta)
+	sum := acc + delta
+	if math.IsInf(sum, 1) || math.IsNaN(sum) {
+		return math.MaxFloat64
+	}
+	return sum
+}
+
 func sanitizeEstimatedCosts(st *persistedState) {
 	st.EstimatedCostUSD = SanitizeEstimatedCost(st.EstimatedCostUSD)
 	for _, model := range st.ByModel {
@@ -253,7 +263,7 @@ func (s *Store) Record(ev RequestEvent) {
 	s.state.TotalCacheRead += int64(ev.CacheReadTokens)
 	s.state.TotalCacheCreate += int64(ev.CacheCreateTokens)
 	s.state.TotalLatencyMs += ev.LatencyMs
-	s.state.EstimatedCostUSD = SanitizeEstimatedCost(s.state.EstimatedCostUSD + ev.EstimatedCostUSD)
+	s.state.EstimatedCostUSD = addEstimatedCost(s.state.EstimatedCostUSD, ev.EstimatedCostUSD)
 
 	ref := ev.ModelRef
 	if ref == "" {
@@ -277,7 +287,7 @@ func (s *Store) Record(ev RequestEvent) {
 	ms.CacheReadTokens += int64(ev.CacheReadTokens)
 	ms.CacheCreateTokens += int64(ev.CacheCreateTokens)
 	ms.CacheUnknown = ms.CacheUnknown || ev.CacheUnknown
-	ms.EstimatedCostUSD = SanitizeEstimatedCost(ms.EstimatedCostUSD + ev.EstimatedCostUSD)
+	ms.EstimatedCostUSD = addEstimatedCost(ms.EstimatedCostUSD, ev.EstimatedCostUSD)
 	ms.TotalLatencyMs += ev.LatencyMs
 	if ev.TTFTMs > 0 {
 		ms.TotalTTFTMs += ev.TTFTMs
@@ -634,7 +644,7 @@ func addAccountEvent(m map[string]*AccountStats, ev RequestEvent) {
 	as.CacheReadTokens += int64(ev.CacheReadTokens)
 	as.CacheCreateTokens += int64(ev.CacheCreateTokens)
 	as.CacheUnknown = as.CacheUnknown || ev.CacheUnknown
-	as.EstimatedCostUSD = SanitizeEstimatedCost(as.EstimatedCostUSD + ev.EstimatedCostUSD)
+	as.EstimatedCostUSD = addEstimatedCost(as.EstimatedCostUSD, ev.EstimatedCostUSD)
 	as.TotalLatencyMs += ev.LatencyMs
 	if ev.TTFTMs > 0 {
 		as.TotalTTFTMs += ev.TTFTMs
@@ -677,7 +687,7 @@ func addBucket(b *TimeBucket, ev RequestEvent) {
 	b.InputTokens += int64(ev.InputTokens)
 	b.OutputTokens += int64(ev.OutputTokens)
 	b.CacheReadTokens += int64(ev.CacheReadTokens)
-	b.EstimatedCostUSD = SanitizeEstimatedCost(b.EstimatedCostUSD + ev.EstimatedCostUSD)
+	b.EstimatedCostUSD = addEstimatedCost(b.EstimatedCostUSD, ev.EstimatedCostUSD)
 }
 
 func sortedBuckets(m map[string]*TimeBucket, limit int) []TimeBucket {

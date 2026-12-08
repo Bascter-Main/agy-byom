@@ -156,7 +156,7 @@ func TestWorkersAICLIAccountID(t *testing.T) {
 		t.Fatal(err)
 	}
 	providers := store.Get().Providers
-	if len(providers) != 1 || providers[0].BaseURL != "https://api.cloudflare.com/client/v4/accounts/account123/ai/v1" || providers[0].AccountID != "account123" {
+	if len(providers) != 1 || providers[0].BaseURL != "https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/v1" || providers[0].AccountID != "account123" {
 		t.Fatalf("unexpected Workers AI provider: %+v", providers)
 	}
 }

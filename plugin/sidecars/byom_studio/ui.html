@@ -3275,7 +3275,7 @@ function renderProviders() {
             '<div class="field"><label>Display name</label><input type="text" class="p-name" value="' + esc(p.name) + '" /></div>' +
             '<div class="field"><label>Base URL</label><input type="text" class="p-url" value="' + esc(p.baseUrl) + '" /></div>' +
             '<div class="field span-2"><label>API key (leave masked value to keep)</label><input type="password" class="p-key" value="' + esc(p.apiKey || '') + '" placeholder="' + (isOAuth ? 'Managed by ChatGPT OAuth' : (p.api === 'kiro' ? 'Optional Kiro API key (ksk_…)' : 'Enter API key…')) + '" autocomplete="off" /></div>' +
-            (!(isOAuth || p.api === 'openai-responses') && (String(p.baseUrl || '').includes('{accountId}') || Boolean(p.accountId) || String(p.id || '').startsWith('workers-ai') || Boolean(state.presets?.[p.id]?.requiresAccountId))
+            (!isOAuth && (String(p.baseUrl || '').includes('{accountId}') || Boolean(p.accountId) || String(p.id || '').startsWith('workers-ai') || Boolean(state.presets?.[p.id]?.requiresAccountId))
               ? '<div class="field span-2"><label>Account ID (replaces <code>{accountId}</code>)</label><input type="text" class="p-account-id" value="' + esc(p.accountId || '') + '" placeholder="Account ID" /></div>' : '') +
           '</div>' +
           '<details class="disclosure p-adv-details"' + (advOpen ? ' open' : '') + '>' +
@@ -3404,6 +3404,7 @@ function renderModelRow(p, m, mi) {
           '<div class="field"><label>Input price / 1M tokens (USD)</label><input type="number" class="m-price-in" min="0" step="any" value="' + esc(m.pricing?.inputPerM ?? '') + '" /></div>' +
           '<div class="field"><label>Output price / 1M tokens (USD)</label><input type="number" class="m-price-out" min="0" step="any" value="' + esc(m.pricing?.outputPerM ?? '') + '" /></div>' +
           '<div class="field"><label>Cache-read price / 1M tokens (USD)</label><input type="number" class="m-price-cache" min="0" step="any" value="' + esc(m.pricing?.cacheReadPerM ?? '') + '" /></div>' +
+          '<div class="field"><label>Cache-write price / 1M tokens (USD)</label><input type="number" class="m-price-cache-create" min="0" step="any" value="' + esc(m.pricing?.cacheCreatePerM ?? '') + '" /></div>' +
         '</div>' +
         '<div class="pills">' +
           '<label class="pill-chk"><input type="checkbox" class="m-in-text" ' + ((m.inputs || ['text']).includes('text') ? 'checked' : '') + ' /> Text</label>' +
@@ -3519,9 +3520,14 @@ function bindProviderEvents() {
       m.preserveReasoning = !!box.querySelector('.m-preserve-reasoning')?.checked;
       m.systemPrompt = box.querySelector('.m-system-prompt').value;
       m.compactionEffort = box.querySelector('.m-compaction-effort').value;
-      const prices = ['.m-price-in', '.m-price-out', '.m-price-cache'].map((selector) => box.querySelector(selector).value.trim());
+      const prices = ['.m-price-in', '.m-price-out', '.m-price-cache', '.m-price-cache-create'].map((selector) => box.querySelector(selector)?.value.trim() ?? '');
       if (prices.every((value) => value === '')) delete m.pricing;
-      else m.pricing = { inputPerM: Number(prices[0]) || 0, outputPerM: Number(prices[1]) || 0, cacheReadPerM: Number(prices[2]) || 0 };
+      else m.pricing = {
+        inputPerM: Number(prices[0]) || 0,
+        outputPerM: Number(prices[1]) || 0,
+        cacheReadPerM: Number(prices[2]) || 0,
+        ...(prices[3] !== '' ? { cacheCreatePerM: Number(prices[3]) || 0 } : {}),
+      };
       const rOrch = box.querySelector('.m-role-orch')?.checked ?? true;
       const rExec = box.querySelector('.m-role-exec')?.checked ?? true;
       if (rOrch && rExec) m.roles = [];
@@ -3651,10 +3657,11 @@ function bindProviderEvents() {
       if (!id) { toast('Enter a model ID first.', 'err'); return; }
       p.models = p.models || [];
       if (p.models.some((m) => m.id === id)) { toast('Model ' + id + ' already exists.', 'err'); return; }
+      const isReasoning = p.api === 'anthropic-messages' || p.api === 'openai-responses' || p.api === 'kiro';
       p.models.push({
         id, alias: uniqueAlias(id), name: id, enabled: true,
-        inputs: ['text'], reasoning: false,
-        thinking: { mode: 'off', efforts: ['low', 'medium', 'high'], defaultLevel: 'high' },
+        inputs: ['text'], reasoning: isReasoning,
+        thinking: { mode: isReasoning ? 'anthropic-adaptive' : 'off', efforts: ['low', 'medium', 'high'], defaultLevel: 'high' },
         contextWindow: 128000, maxTokens: 16384, defaultMaxOut: 8192, supportsTools: true,
       });
       quickInput.value = '';

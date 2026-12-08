@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -98,12 +99,27 @@ func cmdExportConfig(args []string) error {
 		return fail(err)
 	}
 	if *outPath != "" {
+		if info, lerr := os.Lstat(*outPath); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return fail(errors.New("export destination must not be a symlink"))
+		}
 		outAbs, outErr := filepath.Abs(*outPath)
 		cfgAbs, cfgErr := filepath.Abs(store.Path())
 		if outErr != nil || cfgErr != nil {
 			return fail(errors.New("invalid export or config path"))
 		}
-		same := strings.EqualFold(filepath.Clean(outAbs), filepath.Clean(cfgAbs))
+		sameExportPath := func(a, b string) bool {
+			if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+				return strings.EqualFold(a, b)
+			}
+			return a == b
+		}
+		cleanOut, cleanCfg := filepath.Clean(outAbs), filepath.Clean(cfgAbs)
+		same := sameExportPath(cleanOut, cleanCfg)
+		if outDir, err := filepath.EvalSymlinks(filepath.Dir(cleanOut)); err == nil {
+			if cfgDir, err := filepath.EvalSymlinks(filepath.Dir(cleanCfg)); err == nil {
+				same = same || sameExportPath(filepath.Join(outDir, filepath.Base(cleanOut)), filepath.Join(cfgDir, filepath.Base(cleanCfg)))
+			}
+		}
 		if outInfo, err := os.Stat(outAbs); err == nil {
 			if cfgInfo, err := os.Stat(cfgAbs); err == nil && os.SameFile(outInfo, cfgInfo) {
 				same = true

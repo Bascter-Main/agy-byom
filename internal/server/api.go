@@ -317,10 +317,16 @@ func resolveActionProvider(cfg config.Config, req providerActionReq) (config.Pro
 		if modelID == "" && len(saved.Models) > 0 {
 			modelID = saved.Models[0].ID
 		}
-		if err := config.ValidateUpstreamURL(saved.BaseURL, cfg.Server.AllowInsecureLAN); err != nil {
+		out := *saved
+		expandedURL, err := config.ExpandProviderURL(out.BaseURL, out.AccountID)
+		if err != nil {
 			return config.ProviderConfig{}, "", err
 		}
-		return *saved, modelID, nil
+		out.BaseURL = expandedURL
+		if err := config.ValidateUpstreamURL(out.BaseURL, cfg.Server.AllowInsecureLAN); err != nil {
+			return config.ProviderConfig{}, "", err
+		}
+		return out, modelID, nil
 	}
 
 	api := config.NormalizeAPIType(req.API)
@@ -372,6 +378,11 @@ func resolveActionProvider(cfg config.Config, req providerActionReq) (config.Pro
 	if err := config.ResolveProviderCredentials(&prov, saved, true); err != nil {
 		return config.ProviderConfig{}, "", err
 	}
+	expandedURL, err := config.ExpandProviderURL(prov.BaseURL, prov.AccountID)
+	if err != nil {
+		return config.ProviderConfig{}, "", err
+	}
+	prov.BaseURL = expandedURL
 	// Probe/test actions carry no Models field; keep the saved models so
 	// reasoning probes (probeReasoning) also work for unsaved UI edits.
 	if saved != nil {
@@ -576,6 +587,12 @@ func validateDiscoveryURL(raw, origin string, allowLAN bool) error {
 // discoverProviderModels bounds each response and never follows redirects or
 // pagination links outside the configured provider origin.
 func (s *Server) discoverProviderModels(ctx context.Context, cfg config.Config, prov config.ProviderConfig) (string, []discoveredModel, error) {
+	if expandedURL, err := config.ExpandProviderURL(prov.BaseURL, prov.AccountID); err != nil {
+		return "", nil, err
+	} else {
+		prov.BaseURL = expandedURL
+	}
+	isGoogleAI := strings.Contains(strings.ToLower(prov.BaseURL), "generativelanguage.googleapis.com")
 	u, kind, err := discoveryURL(prov)
 	if err != nil {
 		return "", nil, err
@@ -641,7 +658,7 @@ func (s *Server) discoverProviderModels(ctx context.Context, cfg config.Config, 
 		}
 		newModels := 0
 		for _, raw := range entries {
-			m, ok := parseDiscoveredModel(raw, kind)
+			m, ok := parseDiscoveredModel(raw, kind, isGoogleAI)
 			if !ok || seenModels[m.ID] {
 				continue
 			}
@@ -731,7 +748,23 @@ func discoveryInt(object map[string]any, keys ...string) int {
 	return int(value)
 }
 
-func parseDiscoveredModel(raw any, kind string) (discoveredModel, bool) {
+func isNonChatDiscoveryCategory(category string) bool {
+	for _, nonChat := range []string{"embedding", "rerank", "moderation", "text-to-speech", "speech-to-text", "audio-transcription", "whisper", "imagen", "veo"} {
+		if strings.Contains(category, nonChat) {
+			return true
+		}
+	}
+	for _, token := range strings.FieldsFunc(category, func(r rune) bool {
+		return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'))
+	}) {
+		if token == "aqa" || token == "tts" || token == "embed" || token == "embeddings" {
+			return true
+		}
+	}
+	return false
+}
+
+func parseDiscoveredModel(raw any, kind string, isGoogleAI bool) (discoveredModel, bool) {
 	object, ok := raw.(map[string]any)
 	if !ok {
 		if name, ok := raw.(string); ok {
@@ -745,10 +778,8 @@ func parseDiscoveredModel(raw any, kind string) (discoveredModel, bool) {
 		return discoveredModel{}, false
 	}
 	category := strings.ToLower(id + " " + discoveryString(object, "type", "task", "pipeline_tag", "sub_type"))
-	for _, nonChat := range []string{"embedding", "rerank", "moderation", "text-to-speech", "speech-to-text", "audio-transcription", "whisper", "imagen", "veo", "/tts", "-tts", "/aqa"} {
-		if strings.Contains(category, nonChat) {
-			return discoveredModel{}, false
-		}
+	if isNonChatDiscoveryCategory(category) {
+		return discoveredModel{}, false
 	}
 	name := discoveryString(object, "display_name", "displayName", "name")
 	if name == "" {
@@ -807,6 +838,7 @@ func parseDiscoveredModel(raw any, kind string) (discoveredModel, bool) {
 		input, hasInput := discoveryNumber(price, "inputPerM", "input_per_million")
 		output, hasOutput := discoveryNumber(price, "outputPerM", "output_per_million")
 		cache, hasCache := discoveryNumber(price, "cacheReadPerM", "cache_read_per_million")
+		cacheCreate, hasCacheCreate := discoveryNumber(price, "cacheCreatePerM", "cache_create_per_million", "cache_write_per_million")
 		if kind == "openrouter" {
 			if value, ok := discoveryNumber(price, "prompt"); ok {
 				input, hasInput = value*1e6, true
@@ -817,9 +849,29 @@ func parseDiscoveredModel(raw any, kind string) (discoveredModel, bool) {
 			if value, ok := discoveryNumber(price, "input_cache_read"); ok {
 				cache, hasCache = value*1e6, true
 			}
+			if value, ok := discoveryNumber(price, "input_cache_write"); ok {
+				cacheCreate, hasCacheCreate = value*1e6, true
+			}
 		}
-		if hasInput || hasOutput || hasCache {
-			model.Pricing = &config.ModelPricingConfig{InputPerM: input, OutputPerM: output, CacheReadPerM: cache}
+		if hasInput || hasOutput || hasCache || hasCacheCreate {
+			model.Pricing = &config.ModelPricingConfig{
+				InputPerM:       input,
+				OutputPerM:      output,
+				CacheReadPerM:   cache,
+				CacheCreatePerM: cacheCreate,
+			}
+		}
+	}
+	if isGoogleAI && strings.Contains(strings.ToLower(model.ID), "gemini") {
+		if model.Reasoning == nil {
+			r := true
+			model.Reasoning = &r
+		}
+		if model.ContextWindow == 0 {
+			model.ContextWindow = 1000000
+		}
+		if model.MaxTokens == 0 {
+			model.MaxTokens = 65536
 		}
 	}
 	return model, true

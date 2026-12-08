@@ -70,12 +70,12 @@ func TestDiscoveryAcceptsFormatsAndExplicitMetadata(t *testing.T) {
 		})
 	}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"data":[{"id":"chat-one","context_length":16000,"top_provider":{"max_completion_tokens":4096},"architecture":{"input_modalities":["text","image"]},"supported_parameters":["reasoning"],"pricing":{"prompt":"0.000001","completion":"0.000002","input_cache_read":"0.0000005"}},{"id":"text-embedding-3"},{"id":"chat-two"}]}`)
+		_, _ = io.WriteString(w, `{"data":[{"id":"chat-one","context_length":16000,"top_provider":{"max_completion_tokens":4096},"architecture":{"input_modalities":["text","image"]},"supported_parameters":["reasoning"],"pricing":{"prompt":"0.000001","completion":"0.000002","input_cache_read":"0.0000005","input_cache_write":"0.00000125"}},{"id":"text-embedding-3"},{"id":"aqa"},{"id":"aquarius-chat"},{"id":"matts-chat"},{"id":"chat-two"}]}`)
 	}))
 	defer upstream.Close()
 	models := discoveredModels(t, discoverUpgrade(t, "openrouter", upstream.URL+"/api/v1", "", "fake-key"))
-	if len(models) != 2 {
-		t.Fatalf("expected two chat models after filtering, got %d", len(models))
+	if len(models) != 4 {
+		t.Fatalf("expected 4 chat models (bare aqa filtered, aquarius/matts kept), got %d", len(models))
 	}
 	m := models[0].(map[string]any)
 	if m["contextWindow"] != float64(16000) || m["maxTokens"] != float64(4096) || m["reasoning"] != true {
@@ -86,10 +86,10 @@ func TestDiscoveryAcceptsFormatsAndExplicitMetadata(t *testing.T) {
 		t.Errorf("advertised image support missing: %#v", m["inputs"])
 	}
 	price, ok := m["pricing"].(map[string]any)
-	if !ok || price["inputPerM"] != float64(1) || price["outputPerM"] != float64(2) || price["cacheReadPerM"] != float64(0.5) {
+	if !ok || price["inputPerM"] != float64(1) || price["outputPerM"] != float64(2) || price["cacheReadPerM"] != float64(0.5) || price["cacheCreatePerM"] != float64(1.25) {
 		t.Errorf("unexpected per-million pricing: %#v", m["pricing"])
 	}
-	plain := models[1].(map[string]any)
+	plain := models[len(models)-1].(map[string]any)
 	if v, ok := plain["inputs"].([]any); ok {
 		for _, input := range v {
 			if input == "image" {
@@ -255,5 +255,16 @@ func TestDiscoveryAccessErrorsAreConciseAndRedacted(t *testing.T) {
 	msg := fmt.Sprint(out["error"])
 	if out["ok"] != false || strings.Contains(msg, "fake-api-secret") || strings.Contains(strings.ToLower(msg), "<html") || len(msg) > 260 {
 		t.Errorf("unsafe access error: %q", msg)
+	}
+}
+
+func TestGoogleAIDiscoveryRestoresGeminiDefaults(t *testing.T) {
+	dm, ok := parseDiscoveredModel(map[string]any{"name": "gemini-2.5-pro"}, "generic", true)
+	if !ok || dm.Reasoning == nil || !*dm.Reasoning || dm.ContextWindow != 1000000 || dm.MaxTokens != 65536 {
+		t.Fatalf("Google AI Gemini enrichment lost: %+v ok=%t", dm, ok)
+	}
+	explicit, ok := parseDiscoveredModel(map[string]any{"name": "gemini-2.5-pro", "inputTokenLimit": float64(2000000), "outputTokenLimit": float64(8192)}, "generic", true)
+	if !ok || explicit.ContextWindow != 2000000 || explicit.MaxTokens != 8192 || explicit.Reasoning == nil || !*explicit.Reasoning {
+		t.Fatalf("Google AI explicit limits overwritten: %+v", explicit)
 	}
 }

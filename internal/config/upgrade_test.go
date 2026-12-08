@@ -17,6 +17,7 @@ func TestCompactionAndPricingValidation(t *testing.T) {
 	}{
 		{name: "invalid model effort", model: `{"id":"m","compactionEffort":"invalid"}`},
 		{name: "negative price", model: `{"id":"m","pricing":{"inputPerM":-1}}`},
+		{name: "negative cache create price", model: `{"id":"m","pricing":{"cacheCreatePerM":-0.5}}`},
 		{name: "invalid routing effort", model: `{"id":"m"}`, routing: `,"routing":{"compactionEffort":"invalid"}`},
 	}
 	for _, tc := range cases {
@@ -54,24 +55,27 @@ func TestDefaultPresetModalities(t *testing.T) {
 func TestWorkersAIPresetExpandsAccountID(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
+		enabled bool
 		account string
 		wantErr bool
 	}{
-		{name: "valid account", account: "account123"},
-		{name: "missing account", wantErr: true},
-		{name: "path injection", account: "a/../../other", wantErr: true},
-		{name: "query injection", account: "a?token=x", wantErr: true},
-		{name: "escaped separator", account: "a%2fb", wantErr: true},
+		{name: "valid account", enabled: true, account: "account123"},
+		{name: "disabled draft allows empty account", enabled: false},
+		{name: "enabled missing account", enabled: true, wantErr: true},
+		{name: "path injection", enabled: false, account: "a/../../other", wantErr: true},
+		{name: "query injection", enabled: true, account: "a?token=x", wantErr: true},
+		{name: "escaped separator", enabled: true, account: "a%2fb", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := DefaultConfig()
-			cfg.Providers = []ProviderConfig{{ID: "workers-ai", API: "openai-compatible", AuthType: "none", BaseURL: "https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/v1", AccountID: tc.account}}
+			wantBase := "https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/v1"
+			cfg.Providers = []ProviderConfig{{ID: "workers-ai", Enabled: tc.enabled, API: "openai-compatible", AuthType: "none", BaseURL: wantBase, AccountID: tc.account}}
 			err := ValidateConfig(&cfg)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("ValidateConfig error = %v, wantErr %v", err, tc.wantErr)
 			}
-			if !tc.wantErr && cfg.Providers[0].BaseURL != "https://api.cloudflare.com/client/v4/accounts/account123/ai/v1" {
-				t.Fatalf("account not expanded: %q", cfg.Providers[0].BaseURL)
+			if !tc.wantErr && cfg.Providers[0].BaseURL != wantBase {
+				t.Fatalf("template mutated: %q, want %q", cfg.Providers[0].BaseURL, wantBase)
 			}
 		})
 	}
@@ -160,7 +164,6 @@ func TestUpdateFromAPIBindsCredentialsToOrigin(t *testing.T) {
 		{"masked key", "fake••••cret", "fresh-header"},
 		{"empty key", "", "fresh-header"},
 		{"masked header", "fresh-key", "fake••••cret"},
-		{"empty header", "fresh-key", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := newStore(t)
@@ -175,6 +178,19 @@ func TestUpdateFromAPIBindsCredentialsToOrigin(t *testing.T) {
 			}
 		})
 	}
+	t.Run("clear header on origin change without requireKeyOnChange", func(t *testing.T) {
+		store := newStore(t)
+		incoming := store.Get()
+		p := &incoming.Providers[0]
+		p.BaseURL, p.APIKey, p.CustomHeaders["X-Test-Secret"] = b.URL+"/v1", NewSecret("fresh-key"), ""
+		updated, err := store.UpdateFromAPI(incoming)
+		if err != nil {
+			t.Fatalf("clearing old header on origin change failed: %v", err)
+		}
+		if updated.Providers[0].CustomHeaders["X-Test-Secret"] != "" {
+			t.Fatalf("header was not cleared: %q", updated.Providers[0].CustomHeaders["X-Test-Secret"])
+		}
+	})
 	t.Run("same origin path", func(t *testing.T) {
 		store := newStore(t)
 		incoming := store.Get()

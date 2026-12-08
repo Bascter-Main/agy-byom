@@ -151,8 +151,8 @@ func TestEstimatedCostSanitizesLoadedAndOverflowedValues(t *testing.T) {
 	}
 	sum = s.Summary(1)
 	for _, item := range []any{sum, sum.ByModel[0], sum.ByProvider[0], sum.ByAccount[0], sum.Hourly[0], sum.Daily[0]} {
-		if got := estimateFromJSON(t, item); got != 0 {
-			t.Fatalf("overflowed cost = %v", got)
+		if got := estimateFromJSON(t, item); got != math.MaxFloat64 {
+			t.Fatalf("overflowed cost = %v, want math.MaxFloat64 clamped", got)
 		}
 	}
 }

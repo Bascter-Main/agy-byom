@@ -90,9 +90,10 @@ type ThinkingConfig struct {
 }
 
 type ModelPricingConfig struct {
-	InputPerM     float64 `json:"inputPerM"`
-	OutputPerM    float64 `json:"outputPerM"`
-	CacheReadPerM float64 `json:"cacheReadPerM"`
+	InputPerM       float64 `json:"inputPerM"`
+	OutputPerM      float64 `json:"outputPerM"`
+	CacheReadPerM   float64 `json:"cacheReadPerM"`
+	CacheCreatePerM float64 `json:"cacheCreatePerM,omitempty"`
 }
 
 type ModelConfig struct {

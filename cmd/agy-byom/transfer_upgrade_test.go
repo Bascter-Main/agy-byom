@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -73,5 +74,20 @@ func TestConfigTransferCLI(t *testing.T) {
 	after, err := os.ReadFile(cfgPath)
 	if err != nil || string(before) != string(after) {
 		t.Fatal("refused export modified the config vault")
+	}
+	symOut := filepath.Join(home, "sym-out.json")
+	if err := os.Symlink(cfgPath, symOut); err == nil {
+		if out, err := run("export-config", "--config", cfgPath, "--out", symOut, "--json"); err == nil || !json.Valid([]byte(out)) {
+			t.Fatalf("export must refuse symlink destination: %s", out)
+		}
+	}
+	casePath := filepath.Join(filepath.Dir(cfgPath), "Config.json")
+	out, caseErr := run("export-config", "--config", cfgPath, "--out", casePath, "--json")
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		if caseErr == nil {
+			t.Fatalf("case-insensitive OS must refuse Config.json: %s", out)
+		}
+	} else if caseErr != nil {
+		t.Fatalf("case-sensitive OS falsely rejected Config.json: %v %s", caseErr, out)
 	}
 }

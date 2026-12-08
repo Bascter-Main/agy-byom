@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -202,11 +203,45 @@ func (s *Store) UpdateFromAPI(incoming Config) (Config, error) {
 
 const maxConfigTransferBytes = 2 << 20
 
+func sanitizeExportedBaseURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	const acctPlaceholder = "{accountId}"
+	sentinel := "byomaccountid"
+	for strings.Contains(raw, sentinel) {
+		sentinel += "x"
+	}
+	work := raw
+	hasPlaceholder := strings.Contains(work, acctPlaceholder)
+	if hasPlaceholder {
+		work = strings.ReplaceAll(work, acctPlaceholder, sentinel)
+	}
+	u, err := url.Parse(work)
+	if err != nil {
+		if idx := strings.IndexAny(raw, "?#"); idx >= 0 {
+			return raw[:idx]
+		}
+		return raw
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	cleaned := u.String()
+	if hasPlaceholder {
+		cleaned = strings.ReplaceAll(cleaned, sentinel, acctPlaceholder)
+	}
+	return cleaned
+}
+
 // ExportRedactedConfig exports configuration without credential values or local
 // access-control settings. It never reads separately stored OAuth tokens.
 func (s *Store) ExportRedactedConfig(format string) ([]byte, error) {
 	cfg := s.Get()
 	for i := range cfg.Providers {
+		cfg.Providers[i].BaseURL = sanitizeExportedBaseURL(cfg.Providers[i].BaseURL)
 		cfg.Providers[i].APIKey = NewSecret("")
 		for name := range cfg.Providers[i].CustomHeaders {
 			cfg.Providers[i].CustomHeaders[name] = ""

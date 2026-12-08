@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"strconv"
@@ -93,10 +94,23 @@ func validateConfig(cfg *Config, strictSubagentEfforts bool) error {
 				p.BaseURL = "https://api.openai.com/v1"
 			}
 		}
-		if err := ExpandProviderAccountID(p); err != nil {
-			return fmt.Errorf("provider %q: %w", p.ID, err)
+		if p.AccountID != "" {
+			p.AccountID = strings.TrimSpace(p.AccountID)
 		}
-		if err := ValidateUpstreamURL(p.BaseURL, cfg.Server.AllowInsecureLAN); err != nil {
+		urlToValidate := p.BaseURL
+		if strings.Contains(p.BaseURL, "{accountId}") {
+			if p.Enabled || p.AccountID != "" {
+				expanded, err := ExpandProviderURL(p.BaseURL, p.AccountID)
+				if err != nil {
+					return fmt.Errorf("provider %q: %w", p.ID, err)
+				}
+				urlToValidate = expanded
+			} else {
+				// Allow saving disabled draft providers before entering accountId while still validating URL shape.
+				urlToValidate = strings.ReplaceAll(p.BaseURL, "{accountId}", "placeholder")
+			}
+		}
+		if err := ValidateUpstreamURL(urlToValidate, cfg.Server.AllowInsecureLAN); err != nil {
 			return fmt.Errorf("provider %q: %w", p.ID, err)
 		}
 		if p.Enabled && p.AuthType != "none" && p.AuthType != "chatgpt-oauth" && p.APIKey.IsEmpty() {
@@ -126,8 +140,12 @@ func validateConfig(cfg *Config, strictSubagentEfforts bool) error {
 			if !isCompactionEffortSupported(m.CompactionEffort) {
 				return fmt.Errorf("provider %q model %q: unsupported compactionEffort %q", p.ID, m.ID, m.CompactionEffort)
 			}
-			if m.Pricing != nil && (m.Pricing.InputPerM < 0 || m.Pricing.OutputPerM < 0 || m.Pricing.CacheReadPerM < 0) {
-				return fmt.Errorf("provider %q model %q: pricing cannot be negative", p.ID, m.ID)
+			if m.Pricing != nil {
+				for _, v := range []float64{m.Pricing.InputPerM, m.Pricing.OutputPerM, m.Pricing.CacheReadPerM, m.Pricing.CacheCreatePerM} {
+					if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+						return fmt.Errorf("provider %q model %q: pricing cannot be negative or non-finite", p.ID, m.ID)
+					}
+				}
 			}
 			if len(m.Inputs) == 0 {
 				m.Inputs = []string{"text"}
@@ -217,24 +235,23 @@ func isCompactionEffortSupported(effort string) bool {
 	}
 }
 
-// ExpandProviderAccountID safely expands an account ID in a provider URL template.
-func ExpandProviderAccountID(p *ProviderConfig) error {
+// ExpandProviderURL returns baseURL with {accountId} substituted without
+// mutating any stored provider config.
+func ExpandProviderURL(baseURL, accountID string) (string, error) {
 	const placeholder = "{accountId}"
-	if !strings.Contains(p.BaseURL, placeholder) {
-		return nil
+	if !strings.Contains(baseURL, placeholder) {
+		return baseURL, nil
 	}
-	id := strings.TrimSpace(p.AccountID)
+	id := strings.TrimSpace(accountID)
 	if id == "" {
-		return errors.New("accountId is required for this baseUrl")
+		return "", errors.New("accountId is required for this baseUrl")
 	}
 	for _, r := range id {
 		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
-			return errors.New("accountId must contain only letters, digits, '-' or '_'")
+			return "", errors.New("accountId must contain only letters, digits, '-' or '_'")
 		}
 	}
-	p.AccountID = id
-	p.BaseURL = strings.ReplaceAll(p.BaseURL, placeholder, id)
-	return nil
+	return strings.ReplaceAll(baseURL, placeholder, id), nil
 }
 
 // CanonicalURLOrigin returns a normalized scheme, hostname and effective port.
@@ -276,20 +293,32 @@ func maskedCredential(value string) bool {
 	return strings.Contains(value, "••••") || value == "[REDACTED]"
 }
 
+func resolveOriginBaseURL(p ProviderConfig, allowEmpty bool) (string, error) {
+	if strings.Contains(p.BaseURL, "{accountId}") && allowEmpty && strings.TrimSpace(p.AccountID) == "" {
+		return strings.ReplaceAll(p.BaseURL, "{accountId}", "placeholder"), nil
+	}
+	return ExpandProviderURL(p.BaseURL, p.AccountID)
+}
+
 // ResolveProviderCredentials restores placeholders only for the same origin.
 // Callers may require an explicit new key before testing an origin change.
 func ResolveProviderCredentials(p *ProviderConfig, saved *ProviderConfig, requireKeyOnChange bool) error {
-	if err := ExpandProviderAccountID(p); err != nil {
+	curBaseURL, err := resolveOriginBaseURL(*p, !p.Enabled && !requireKeyOnChange)
+	if err != nil {
 		return err
+	}
+	if p.AccountID != "" {
+		p.AccountID = strings.TrimSpace(p.AccountID)
 	}
 	var previous ProviderConfig
 	sameOrigin := false
 	if saved != nil {
 		previous = *saved
-		if err := ExpandProviderAccountID(&previous); err != nil {
+		prevBaseURL, err := resolveOriginBaseURL(previous, true)
+		if err != nil {
 			return err
 		}
-		sameOrigin = SameBaseURLOrigin(p.BaseURL, previous.BaseURL)
+		sameOrigin = SameBaseURLOrigin(curBaseURL, prevBaseURL)
 	}
 	key := p.APIKey.Expose()
 	if sameOrigin && (key == "" || maskedCredential(key)) {
@@ -312,7 +341,7 @@ func ResolveProviderCredentials(p *ProviderConfig, saved *ProviderConfig, requir
 		}
 		if sameOrigin && found && (value == "" || maskedCredential(value)) {
 			p.CustomHeaders[name] = old
-		} else if maskedCredential(value) || (saved != nil && !sameOrigin && found && old != "" && value == "") {
+		} else if maskedCredential(value) || (saved != nil && !sameOrigin && requireKeyOnChange && found && old != "" && value == "") {
 			return fmt.Errorf("provider %q header %q: replace credential placeholder when changing origin or adding a header", p.ID, name)
 		}
 	}

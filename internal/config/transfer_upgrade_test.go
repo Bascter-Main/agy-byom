@@ -101,6 +101,34 @@ func TestConfigTransferRedactsJSONAndBase64(t *testing.T) {
 	if _, err := transfer.ExportRedactedConfig("invalid"); err == nil {
 		t.Fatal("unknown export format accepted")
 	}
+
+	storeURL, transferURL := transferFixture(t)
+	cfgURL := storeURL.Get()
+	cfgURL.Providers = append(cfgURL.Providers, ProviderConfig{
+		ID:        "workers-ai",
+		Enabled:   true,
+		API:       "openai-compatible",
+		AuthType:  "bearer",
+		BaseURL:   "https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/v1?api_key=leak#frag",
+		AccountID: "acct123",
+		APIKey:    NewSecret("secret"),
+	})
+	if err := storeURL.Save(cfgURL); err != nil {
+		t.Fatal(err)
+	}
+	exported, err := transferURL.ExportRedactedConfig("json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(exported), "api_key=leak") || strings.Contains(string(exported), "#frag") {
+		t.Fatalf("export retained query/fragment in baseUrl: %s", exported)
+	}
+	if !strings.Contains(string(exported), "https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/v1") {
+		t.Fatalf("export altered or percent-encoded {accountId} in baseUrl: %s", exported)
+	}
+	if got := sanitizeExportedBaseURL("https://user:secret@example.com/v1?x=1#f"); got != "https://example.com/v1" {
+		t.Fatalf("sanitizeExportedBaseURL = %q, want user/query/fragment stripped", got)
+	}
 }
 
 func TestConfigTransferMergeAndReplace(t *testing.T) {

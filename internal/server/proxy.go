@@ -273,7 +273,10 @@ func estimatedCostUSD(pricing *config.ModelPricingConfig, usage protocol.UsageSn
 	if pricing == nil {
 		return 0
 	}
-	cost := (float64(usage.InputTokens)*pricing.InputPerM + float64(usage.OutputTokens)*pricing.OutputPerM + float64(usage.CacheReadTokens)*pricing.CacheReadPerM) / 1_000_000
+	cost := (float64(usage.InputTokens)*pricing.InputPerM +
+		float64(usage.OutputTokens)*pricing.OutputPerM +
+		float64(usage.CacheReadTokens)*pricing.CacheReadPerM +
+		float64(usage.CacheCreationToken)*pricing.CacheCreatePerM) / 1_000_000
 	return telemetry.SanitizeEstimatedCost(cost)
 }
 
@@ -362,6 +365,10 @@ func (s *Server) executeAnthropicTarget(
 	actualEffort *string,
 	approxTokens ...int,
 ) (int, int64, protocol.UsageSnapshot, error) {
+	baseURL, err := config.ExpandProviderURL(target.Provider.BaseURL, target.Provider.AccountID)
+	if err != nil {
+		return http.StatusBadRequest, 0, protocol.UsageSnapshot{}, err
+	}
 	var approxInputTokens int
 	if len(approxTokens) > 0 {
 		approxInputTokens = approxTokens[0]
@@ -372,7 +379,7 @@ func (s *Server) executeAnthropicTarget(
 		EffortOverride:    target.EffortOverride,
 		PromptCache:       cfg.Routing.PromptCacheControl,
 		SkipCache:         target.SkipCache || target.Reason == "background-guard",
-		OfficialAnthropic: isOfficialAnthropicBase(target.Provider.BaseURL),
+		OfficialAnthropic: isOfficialAnthropicBase(baseURL),
 		ApproxInputTokens: approxInputTokens,
 	})
 	if err != nil {
@@ -387,7 +394,7 @@ func (s *Server) executeAnthropicTarget(
 		return http.StatusInternalServerError, 0, protocol.UsageSnapshot{}, err
 	}
 
-	endpoint := buildAnthropicMessagesURL(target.Provider.BaseURL)
+	endpoint := buildAnthropicMessagesURL(baseURL)
 	reqStart := time.Now()
 
 	retries := cfg.Guardrails.MaxRetries
@@ -656,7 +663,11 @@ func (s *Server) executeOpenAITarget(
 		return http.StatusInternalServerError, 0, protocol.UsageSnapshot{}, err
 	}
 
-	endpoint := buildOpenAIChatURL(target.Provider.BaseURL)
+	baseURL, err := config.ExpandProviderURL(target.Provider.BaseURL, target.Provider.AccountID)
+	if err != nil {
+		return http.StatusBadRequest, 0, protocol.UsageSnapshot{}, err
+	}
+	endpoint := buildOpenAIChatURL(baseURL)
 	reqStart := time.Now()
 	retries := max(0, cfg.Guardrails.MaxRetries)
 
@@ -895,7 +906,11 @@ func (s *Server) executeResponsesOnce(
 	approxInputTokens int,
 	actualEffort *string,
 ) (int, int64, protocol.UsageSnapshot, error) {
-	officialOpenAI := isSIWC || isOfficialOpenAIBase(target.Provider.BaseURL)
+	baseURL, err := config.ExpandProviderURL(target.Provider.BaseURL, target.Provider.AccountID)
+	if err != nil {
+		return http.StatusBadRequest, 0, protocol.UsageSnapshot{}, err
+	}
+	officialOpenAI := isSIWC || isOfficialOpenAIBase(baseURL)
 	subagentMode := ""
 	if cfg.Routing.SubagentRoutingActive() {
 		subagentMode = router.NormalizeSubagentMode(target.SubagentMode)
@@ -944,7 +959,7 @@ func (s *Server) executeResponsesOnce(
 		return http.StatusInternalServerError, 0, protocol.UsageSnapshot{}, err
 	}
 
-	endpoint := buildOpenAIResponsesURL(prov.BaseURL)
+	endpoint := buildOpenAIResponsesURL(baseURL)
 	if isSIWC {
 		prov.AuthType = "bearer"
 		prov.APIKey = config.NewSecret(siwcToken)

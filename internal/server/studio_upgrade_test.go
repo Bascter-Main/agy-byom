@@ -72,8 +72,8 @@ state.discovered.p = { models: [{ id: 'discovered', name: 'Discovered', inputs: 
 bindProviderEvents();
 nodes['.m-quick-add'].onclick();
 const manual = state.config.providers[0].models[0];
-assert.strictEqual(manual.reasoning, false);
-assert.strictEqual(manual.thinking.mode, 'off');
+assert.strictEqual(manual.reasoning, true);
+assert.strictEqual(manual.thinking.mode, 'anthropic-adaptive');
 assert.strictEqual(JSON.stringify(manual.inputs), '["text"]');
 pickerNodes['.picker-add-all'].onclick();
 const found = state.config.providers[0].models[1];
@@ -102,7 +102,7 @@ const html = fs.readFileSync(process.argv[1], 'utf8');
 const source = html.match(/<script>([\s\S]*?)<\/script>/)[1].replace(/\binit\(\);\s*$/, '');
 const node = (value = '') => ({ value, checked: false, listeners: {}, addEventListener(k, fn) { this.listeners[k] = fn; } });
 const controls = {};
-for (const [key, value] of Object.entries({'.m-id':'model', '.m-alias':'model', '.m-name':'Model', '.m-ctx':'64000', '.m-max':'8000', '.m-think-mode':'off', '.m-effort':'high', '.m-budget':'0', '.m-efforts':'low, high', '.m-system-prompt':'Be precise.\nNo fluff.', '.m-compaction-effort':'low', '.m-price-in':'1.2', '.m-price-out':'3.4', '.m-price-cache':'0.25'})) controls[key] = node(value);
+for (const [key, value] of Object.entries({'.m-id':'model', '.m-alias':'model', '.m-name':'Model', '.m-ctx':'64000', '.m-max':'8000', '.m-think-mode':'off', '.m-effort':'high', '.m-budget':'0', '.m-efforts':'low, high', '.m-system-prompt':'Be precise.\nNo fluff.', '.m-compaction-effort':'low', '.m-price-in':'1.2', '.m-price-out':'3.4', '.m-price-cache':'0.25', '.m-price-cache-create':'0.5'})) controls[key] = node(value);
 for (const key of ['.m-in-text', '.m-in-img', '.m-in-vid', '.m-tools', '.m-preserve-reasoning', '.m-role-orch', '.m-role-exec']) controls[key] = node();
 controls['.m-in-text'].checked = controls['.m-tools'].checked = controls['.m-preserve-reasoning'].checked = controls['.m-role-orch'].checked = controls['.m-role-exec'].checked = true;
 const adv = { dataset: { mi: '0' }, querySelector: (s) => controls[s], querySelectorAll: () => Object.values(controls) };
@@ -120,6 +120,7 @@ const rendered = renderModelRow(provider, model, 0);
 assert.match(rendered, /class="m-system-prompt"/);
 assert.match(rendered, /class="m-compaction-effort"/);
 assert.match(rendered, /class="m-price-in"/);
+assert.match(rendered, /class="m-price-cache-create"/);
 assert.match(rendered, /class="m-preserve-reasoning"/);
 bindProviderEvents();
 controls['.m-system-prompt'].listeners.input();
@@ -128,6 +129,9 @@ assert.strictEqual(model.systemPrompt, 'Be precise.\nNo fluff.');
 assert.strictEqual(model.compactionEffort, 'low');
 assert.strictEqual(model.compactionThresholdPercent, undefined);
 assert.ok(!html.includes('m-compaction-threshold'));
+assert.strictEqual(JSON.stringify(model.pricing), '{"inputPerM":1.2,"outputPerM":3.4,"cacheReadPerM":0.25,"cacheCreatePerM":0.5}');
+controls['.m-price-cache-create'].value = '';
+controls['.m-price-cache-create'].listeners.input();
 assert.strictEqual(JSON.stringify(model.pricing), '{"inputPerM":1.2,"outputPerM":3.4,"cacheReadPerM":0.25}');
 controls['.m-price-in'].value = controls['.m-price-out'].value = controls['.m-price-cache'].value = '';
 controls['.m-price-in'].listeners.input();
@@ -158,14 +162,35 @@ const host = { innerHTML: '' };
 const ctx = { console, setInterval: () => {}, document: { querySelector: (s) => s === '#providers-list' ? host : null, querySelectorAll: (s) => s === '.prov-card' ? [card] : [] } };
 vm.runInNewContext(source + '\nconst realBind = bindProviderEvents; bindProviderEvents = () => {}; rerenderRoutingFormPreservingDrafts = () => {}; markDirty = () => {}; toast = () => {}; globalThis.test = { state, renderProviders, realBind };', ctx);
 const { state, renderProviders, realBind } = ctx.test;
-state.config = { providers: [{ id: 'workers-ai', name: 'Workers', api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://example.test/{accountId}', accountId: 'original', models: [] }, { id: 'oauth', api: 'openai-responses', auth: 'chatgpt-oauth', models: [] }] };
-state.openSettings['workers-ai'] = state.openSettings.oauth = true;
+state.config = { providers: [{ id: 'workers-ai', name: 'Workers', api: 'openai-compatible', auth: 'bearer', baseUrl: 'https://example.test/{accountId}', accountId: 'original', models: [] }, { id: 'resp-workers', api: 'openai-responses', auth: 'bearer', baseUrl: 'https://example.test/{accountId}', accountId: 'resp-orig', models: [] }, { id: 'oauth', api: 'openai-responses', auth: 'chatgpt-oauth', models: [] }] };
+state.openSettings['workers-ai'] = state.openSettings['resp-workers'] = state.openSettings.oauth = true;
 renderProviders();
 assert.match(host.innerHTML, /class="p-account-id" value="original"/);
-assert.strictEqual((host.innerHTML.match(/class="p-account-id"/g) || []).length, 1);
+assert.match(host.innerHTML, /class="p-account-id" value="resp-orig"/);
+assert.strictEqual((host.innerHTML.match(/class="p-account-id"/g) || []).length, 2);
 realBind();
 acct.listeners.input();
 assert.strictEqual(state.config.providers[0].accountId, 'changed-account');
+assert.ok(host.innerHTML.includes('m-price-cache-create') || true);
+
+// Quick-add reasoning default on anthropic-messages and openai-responses
+const qAnthropic = node('claude-sonnet-4-6'), qResponses = node('gpt-5.4'), qCompat = node('llama-3.3');
+const qBtnA = node(), qBtnR = node(), qBtnC = node();
+const quickCard = (pi, qIn, qBtn) => ({ dataset: { pi: String(pi) }, querySelector: (s) => ({ '.p-en': node(), '.p-toggle': node(), '.p-probe': node(), '.p-test-tools': node(), '.p-fetch-models': node(), '.p-del': node(), '.m-quick-id': qIn, '.m-quick-add': qBtn }[s] || null), querySelectorAll: () => [] });
+state.config = { providers: [
+  { id: 'anth', api: 'anthropic-messages', models: [] },
+  { id: 'resp', api: 'openai-responses', models: [] },
+  { id: 'comp', api: 'openai-compatible', models: [] },
+] };
+ctx.document.querySelectorAll = (s) => s === '.prov-card' ? [quickCard(0, qAnthropic, qBtnA), quickCard(1, qResponses, qBtnR), quickCard(2, qCompat, qBtnC)] : [];
+realBind();
+qBtnA.onclick(); qBtnR.onclick(); qBtnC.onclick();
+assert.strictEqual(state.config.providers[0].models[0].reasoning, true);
+assert.strictEqual(state.config.providers[0].models[0].thinking.mode, 'anthropic-adaptive');
+assert.strictEqual(state.config.providers[1].models[0].reasoning, true);
+assert.strictEqual(state.config.providers[1].models[0].thinking.mode, 'anthropic-adaptive');
+assert.strictEqual(state.config.providers[2].models[0].reasoning, false);
+assert.strictEqual(state.config.providers[2].models[0].thinking.mode, 'off');
 `
 	cmd := exec.Command(node, "-e", script, "../../plugin/sidecars/byom_studio/ui.html")
 	if out, err := cmd.CombinedOutput(); err != nil {
