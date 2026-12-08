@@ -2352,7 +2352,7 @@ function renderAll(isBackgroundPoll = false) {
       s: state.config.server,
       a: state.config.antigravity,
       p: (state.config.providers || []).map((p) => [p.id, p.name, p.enabled, p.api, p.auth, p.accountId, p.baseUrl,
-        (p.models || []).map((m) => [m.id, m.name, m.enabled, m.inputs, m.reasoning, m.thinking, m.compactionEffort, m.compactionThresholdPercent, m.systemPrompt, m.pricing])]),
+        (p.models || []).map((m) => [m.id, m.name, m.enabled, m.inputs, m.reasoning, m.thinking, m.preserveReasoning, m.compactionEffort, m.compactionThresholdPercent, m.systemPrompt, m.pricing])]),
     });
     if (!formBusy && (!isBackgroundPoll || formSig !== state.lastFormSig)) {
       state.lastFormSig = formSig;
@@ -3415,6 +3415,7 @@ function renderModelRow(p, m, mi) {
           '<label class="pill-chk"><input type="checkbox" class="m-in-img" ' + ((m.inputs || []).includes('image') ? 'checked' : '') + ' /> Image</label>' +
           '<label class="pill-chk"><input type="checkbox" class="m-in-vid" ' + ((m.inputs || []).includes('video') ? 'checked' : '') + ' /> Video</label>' +
           '<label class="pill-chk"><input type="checkbox" class="m-tools" ' + (m.supportsTools !== false ? 'checked' : '') + ' /> Tools</label>' +
+          '<label class="pill-chk"><input type="checkbox" class="m-preserve-reasoning" ' + (m.preserveReasoning ? 'checked' : '') + ' /> Preserve reasoning_content</label>' +
           '<label class="pill-chk"><input type="checkbox" class="m-role-orch" ' + (!m.roles?.length || m.roles.includes('orchestrator') ? 'checked' : '') + ' /> Orchestrator</label>' +
           '<label class="pill-chk"><input type="checkbox" class="m-role-exec" ' + (!m.roles?.length || m.roles.includes('executor') ? 'checked' : '') + ' /> Executor</label>' +
         '</div>' +
@@ -3520,6 +3521,7 @@ function bindProviderEvents() {
       if (box.querySelector('.m-in-vid').checked) ins.push('video');
       m.inputs = ins.length ? ins : ['text'];
       m.supportsTools = box.querySelector('.m-tools').checked;
+      m.preserveReasoning = !!box.querySelector('.m-preserve-reasoning')?.checked;
       m.systemPrompt = box.querySelector('.m-system-prompt').value;
       m.compactionEffort = box.querySelector('.m-compaction-effort').value;
       m.compactionThresholdPercent = Number(box.querySelector('.m-compaction-threshold').value) || 0;

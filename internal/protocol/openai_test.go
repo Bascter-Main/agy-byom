@@ -402,7 +402,7 @@ func TestStreamOpenAIToGeminiNormalizesToolArgs(t *testing.T) {
 }
 
 func TestOpenAIRequestUsesOnlyAssistantThoughtWithPairedTools(t *testing.T) {
-	model := config.ModelConfig{ID: "model", SupportsTools: true}
+	model := config.ModelConfig{ID: "model", PreserveReasoning: true, SupportsTools: true}
 	req := &GeminiRequest{Contents: []GeminiContent{
 		{Role: "model", Parts: []GeminiPart{
 			{Text: "think ", Thought: true}, {Text: "first", Thought: true},
@@ -434,167 +434,125 @@ func TestOpenAIRequestUsesOnlyAssistantThoughtWithPairedTools(t *testing.T) {
 	}
 }
 
-func TestOpenAIDSMLFallback(t *testing.T) {
-	markup := `<DSML|tool_calls><DSML|invoke name="lookup"><DSML|parameter name="literal" string="true">42</DSML|parameter><DSML|parameter name="number" string="false">42</DSML|parameter><DSML|parameter name="bad">hello</DSML|parameter></DSML|invoke><DSML|invoke name="other"><DSML|parameter name="items">[1,2]</DSML|parameter></DSML|invoke></DSML|tool_calls>`
+func TestOpenAIDSMLPassesThroughAsPlainText(t *testing.T) {
+	markup := `<DSML|tool_calls><DSML|invoke name="lookup"><DSML|parameter name="literal" string="true">42</DSML|parameter></DSML|invoke></DSML|tool_calls>`
 	text := "Before " + markup + " after"
-	check := func(t *testing.T, parts []GeminiPart) {
-		t.Helper()
-		var visible strings.Builder
-		var calls []*GeminiFunctionCall
-		for _, p := range parts {
-			if !p.Thought {
-				visible.WriteString(p.Text)
-			}
-			if p.FunctionCall != nil {
-				calls = append(calls, p.FunctionCall)
-			}
-		}
-		if strings.Contains(visible.String(), "<DSML|") || !strings.Contains(visible.String(), "Before") || !strings.Contains(visible.String(), "after") {
-			t.Errorf("DSML leaked or surrounding text lost: %q", visible.String())
-		}
-		if len(calls) != 2 {
-			t.Fatalf("calls = %#v, want two", calls)
-		}
-		if calls[0].Name != "lookup" || calls[0].Args["literal"] != "42" || calls[0].Args["number"] != float64(42) || calls[0].Args["bad"] != "hello" {
-			t.Errorf("first call = %#v", calls[0])
-		}
-		items, ok := calls[1].Args["items"].([]any)
-		if calls[1].Name != "other" || !ok || len(items) != 2 || items[1] != float64(2) {
-			t.Errorf("second call = %#v", calls[1])
-		}
-	}
 	t.Run("unary", func(t *testing.T) {
-		resp := &OpenAIResponse{Choices: []OpenAIChoice{{Message: &OpenAIRespMsg{Content: text}}}}
+		resp := &OpenAIResponse{Choices: []OpenAIChoice{{FinishReason: "length", Message: &OpenAIRespMsg{Content: text}}}}
 		got, _ := OpenAIUnaryToGemini(resp, "p/m")
-		check(t, got.Candidates[0].Content.Parts)
+		if got.Candidates[0].FinishReason != "MAX_TOKENS" {
+			t.Fatalf("finishReason = %q, want MAX_TOKENS", got.Candidates[0].FinishReason)
+		}
+		parts := got.Candidates[0].Content.Parts
+		if len(parts) != 1 || parts[0].Text != text || parts[0].FunctionCall != nil {
+			t.Fatalf("expected literal text passthrough, got %#v", parts)
+		}
 	})
-	t.Run("stream fragmented marker", func(t *testing.T) {
-		segments := []string{"Before <D", "SM", "L|", markup[len("<DSML|") : len(markup)/2], markup[len(markup)/2:], " after"}
+	t.Run("stream", func(t *testing.T) {
+		segments := []string{"Before <D", "SM", "L|", markup[len("<DSML|"):], " after"}
 		var sse strings.Builder
 		for _, segment := range segments {
 			event, err := json.Marshal(OpenAIResponse{Choices: []OpenAIChoice{{Delta: &OpenAIRespMsg{Content: segment}}}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			sse.WriteString("data: ")
-			sse.Write(event)
-			sse.WriteByte('\n')
+			sse.WriteString("data: " + string(event) + "\n")
 		}
 		sse.WriteString("data: [DONE]\n")
-		var parts []GeminiPart
-		var finish string
+		var got strings.Builder
+		var calls int
 		_, err := StreamOpenAIToGemini(strings.NewReader(sse.String()), "p/m", func(c *GeminiResponse) error {
 			for _, cand := range c.Candidates {
-				if cand.Content != nil {
-					parts = append(parts, cand.Content.Parts...)
+				if cand.Content == nil {
+					continue
 				}
-				if cand.FinishReason != "" {
-					finish = cand.FinishReason
+				for _, p := range cand.Content.Parts {
+					got.WriteString(p.Text)
+					if p.FunctionCall != nil {
+						calls++
+					}
 				}
 			}
 			return nil
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		check(t, parts)
-		if len(parts) == 0 || parts[0].Text != "Before " {
-			t.Errorf("safe text was not emitted before the DSML marker: %#v", parts)
-		}
-		if finish != "STOP" {
-			t.Errorf("finish = %q, want STOP", finish)
-		}
-	})
-	t.Run("native call takes precedence", func(t *testing.T) {
-		resp := &OpenAIResponse{Choices: []OpenAIChoice{{Message: &OpenAIRespMsg{Content: text, ToolCalls: []OpenAIToolCall{{ID: "native", Function: OpenAIFunctionCall{Name: "native", Arguments: "{}"}}}}}}}
-		got, _ := OpenAIUnaryToGemini(resp, "p/m")
-		parts := got.Candidates[0].Content.Parts
-		if len(parts) != 2 || parts[0].Text != text || parts[1].FunctionCall == nil || parts[1].FunctionCall.Name != "native" {
-			t.Fatalf("native response was treated as DSML: %#v", parts)
-		}
-	})
-	t.Run("stream native call and plain partial marker", func(t *testing.T) {
-		for _, tc := range []struct {
-			name string
-			text string
-			tool bool
-		}{
-			{"native", text, true},
-			{"incomplete marker", "ordinary text <DSM", false},
-			{"invalid DSML", "ordinary <DSML|not-an-invoke>", false},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				delta := &OpenAIRespMsg{Content: tc.text}
-				if tc.tool {
-					delta.ToolCalls = []OpenAIToolCall{{ID: "native", Function: OpenAIFunctionCall{Name: "native", Arguments: "{}"}}}
-				}
-				event, err := json.Marshal(OpenAIResponse{Choices: []OpenAIChoice{{Delta: delta}}})
-				if err != nil {
-					t.Fatal(err)
-				}
-				var visible strings.Builder
-				var calls []*GeminiFunctionCall
-				_, err = StreamOpenAIToGemini(strings.NewReader("data: "+string(event)+"\ndata: [DONE]\n"), "p/m", func(c *GeminiResponse) error {
-					for _, cand := range c.Candidates {
-						if cand.Content != nil {
-							for _, p := range cand.Content.Parts {
-								visible.WriteString(p.Text)
-								if p.FunctionCall != nil {
-									calls = append(calls, p.FunctionCall)
-								}
-							}
-						}
-					}
-					return nil
-				})
-				if err != nil || visible.String() != tc.text {
-					t.Fatalf("text = %q, err = %v, want %q", visible.String(), err, tc.text)
-				}
-				if tc.tool && (len(calls) != 1 || calls[0].Name != "native") || !tc.tool && len(calls) != 0 {
-					t.Fatalf("unexpected calls: %#v", calls)
-				}
-			})
+		if err != nil || calls != 0 || got.String() != text {
+			t.Fatalf("got=%q calls=%d err=%v, want %q", got.String(), calls, err, text)
 		}
 	})
 }
 
-func TestOpenAIDSMLNormalizesArguments(t *testing.T) {
-	markup := `<DSML|invoke name="call_mcp_tool"><DSML|parameter name="Arguments" string="true">{"n":2}</DSML|parameter></DSML|invoke>`
-	ctx := NewToolResponseContext(&GeminiRequest{})
-	check := func(parts []GeminiPart) {
-		t.Helper()
-		for _, part := range parts {
-			if part.FunctionCall == nil {
-				continue
-			}
-			value, ok := part.FunctionCall.Args["Arguments"].(map[string]any)
-			if !ok || value["n"] != float64(2) {
-				t.Fatalf("DSML args were not normalized: %#v", part.FunctionCall.Args)
-			}
-			return
-		}
-		t.Fatal("DSML call missing")
+func TestOpenAIPreserveReasoningOptInAndPlainTurns(t *testing.T) {
+	ctx := NewToolResponseContext(&GeminiRequest{SessionID: "preserve-sess"})
+	cache := NewReplayCache(32, 1<<20, 0)
+	OpenAIUnaryToGemini(&OpenAIResponse{Choices: []OpenAIChoice{{Message: &OpenAIRespMsg{
+		ReasoningContent: "cached tool thought",
+		ToolCalls:        []OpenAIToolCall{{ID: "c1", Function: OpenAIFunctionCall{Name: "read_file", Arguments: `{}`}}},
+	}}}}, "local/qwen4", cache, ctx)
+
+	req := &GeminiRequest{
+		SessionID: "preserve-sess",
+		Contents: []GeminiContent{
+			{Role: "user", Parts: []GeminiPart{{Text: "hi"}}},
+			{Role: "model", Parts: []GeminiPart{
+				{Text: "plain assistant thought", Thought: true},
+				{Text: "plain reply"},
+			}},
+			{Role: "user", Parts: []GeminiPart{{Text: "next"}}},
+			{Role: "model", Parts: []GeminiPart{
+				{Text: "tool thought", Thought: true},
+				{FunctionCall: &GeminiFunctionCall{ID: "c2", Name: "read_file", Args: map[string]any{}}},
+			}},
+			{Role: "user", Parts: []GeminiPart{{FunctionResponse: &GeminiFunctionResponse{ID: "c2", Name: "read_file", Response: map[string]any{"ok": true}}}}},
+			{Role: "model", Parts: []GeminiPart{{FunctionCall: &GeminiFunctionCall{ID: "c1", Name: "read_file", Args: map[string]any{}}}}},
+			{Role: "user", Parts: []GeminiPart{{FunctionResponse: &GeminiFunctionResponse{ID: "c1", Name: "read_file", Response: map[string]any{"ok": true}}}}},
+		},
 	}
-	resp := &OpenAIResponse{Choices: []OpenAIChoice{{Message: &OpenAIRespMsg{Content: markup}}}}
-	unary, _ := OpenAIUnaryToGemini(resp, "p/m", ctx)
-	check(unary.Candidates[0].Content.Parts)
-	event, err := json.Marshal(OpenAIResponse{Choices: []OpenAIChoice{{Delta: &OpenAIRespMsg{Content: markup}}}})
+
+	// Default (PreserveReasoning: false): never emit reasoning_content even if Reasoning is true.
+	offOut, err := GeminiToOpenAI(req, TranslateOptions{
+		Model:       config.ModelConfig{ID: "gpt-4.1", Reasoning: true, SupportsTools: true},
+		TargetRef:   "local/qwen4",
+		ReplayCache: cache,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var parts []GeminiPart
-	_, err = StreamOpenAIToGemini(strings.NewReader("data: "+string(event)+"\ndata: [DONE]\n"), "p/m", func(c *GeminiResponse) error {
-		for _, cand := range c.Candidates {
-			if cand.Content != nil {
-				parts = append(parts, cand.Content.Parts...)
-			}
+	for i, m := range offOut.Messages {
+		if m.ReasoningContent != "" {
+			t.Fatalf("msg[%d] leaked reasoning_content when PreserveReasoning=false: %+v", i, m)
 		}
-		return nil
-	}, ctx)
+	}
+
+	// Opt-in (PreserveReasoning: true): both plain assistant turns and tool turns get reasoning_content.
+	onOut, err := GeminiToOpenAI(req, TranslateOptions{
+		Model:       config.ModelConfig{ID: "qwen4", PreserveReasoning: true, SupportsTools: true},
+		TargetRef:   "local/qwen4",
+		ReplayCache: cache,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	check(parts)
+	if onOut.Messages[1].ReasoningContent != "plain assistant thought" {
+		t.Fatalf("plain assistant turn reasoning = %q, want %q", onOut.Messages[1].ReasoningContent, "plain assistant thought")
+	}
+	if onOut.Messages[3].ReasoningContent != "tool thought" {
+		t.Fatalf("direct tool turn reasoning = %q, want %q", onOut.Messages[3].ReasoningContent, "tool thought")
+	}
+	if onOut.Messages[5].ReasoningContent != "cached tool thought" {
+		t.Fatalf("cached tool turn reasoning = %q, want %q", onOut.Messages[5].ReasoningContent, "cached tool thought")
+	}
+
+	// Sanitizer preserves ReasoningContent on plain assistant turns, clears only when orphaned tool_calls are stripped.
+	sanitized := sanitizeOpenAIMessages([]OpenAIMessage{
+		{Role: "assistant", Content: "plain", ReasoningContent: "keep me"},
+		{Role: "assistant", ReasoningContent: "strip orphaned", ToolCalls: []OpenAIToolCall{{ID: "missing", Function: OpenAIFunctionCall{Name: "fn", Arguments: "{}"}}}},
+	})
+	if sanitized[0].ReasoningContent != "keep me" {
+		t.Fatalf("sanitizer cleared plain assistant reasoning_content: %+v", sanitized[0])
+	}
+	if sanitized[1].ReasoningContent != "" {
+		t.Fatalf("sanitizer failed to clear orphaned tool_call reasoning_content: %+v", sanitized[1])
+	}
 }
 
 func TestOpenAIReasoningExplicitCacheAndHashedScope(t *testing.T) {
@@ -624,7 +582,7 @@ func TestOpenAIReasoningExplicitCacheAndHashedScope(t *testing.T) {
 		cache *ReplayCache
 		want  string
 	}{{first, "cached locally"}, {second, ""}} {
-		out, err := GeminiToOpenAI(request, TranslateOptions{Model: config.ModelConfig{ID: "model", SupportsTools: true}, TargetRef: target, ReplayCache: tc.cache})
+		out, err := GeminiToOpenAI(request, TranslateOptions{Model: config.ModelConfig{ID: "model", PreserveReasoning: true, SupportsTools: true}, TargetRef: target, ReplayCache: tc.cache})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -719,7 +677,7 @@ func TestOpenAIReasoningReplayIsSessionAndTargetScoped(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) {
 					clientCall := &GeminiFunctionCall{ID: tc.id, Name: call.Name, Args: call.Args}
 					req := request(tc.session, tc.dir, clientCall, tc.thought)
-					out, err := GeminiToOpenAI(req, TranslateOptions{Model: config.ModelConfig{ID: "model", SupportsTools: true}, TargetRef: tc.target})
+					out, err := GeminiToOpenAI(req, TranslateOptions{Model: config.ModelConfig{ID: "model", PreserveReasoning: true, SupportsTools: true}, TargetRef: tc.target})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -816,102 +774,5 @@ func TestOpenAIReasoningCacheSizeLimit(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestOpenAIDSMLStreamBufferLimit(t *testing.T) {
-	var sse strings.Builder
-	appendDelta := func(delta *OpenAIRespMsg) {
-		t.Helper()
-		event, err := json.Marshal(OpenAIResponse{Choices: []OpenAIChoice{{Delta: delta}}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		sse.WriteString("data: " + string(event) + "\n")
-	}
-	const marker = "<DSML|"
-	appendDelta(&OpenAIRespMsg{Content: marker})
-	for i := 0; i < 8; i++ {
-		appendDelta(&OpenAIRespMsg{Content: strings.Repeat("x", 512<<10)})
-	}
-	appendDelta(&OpenAIRespMsg{ReasoningContent: "checkpoint"})
-	const suffix = ` after <DSML|invoke name="later"></DSML|invoke>`
-	appendDelta(&OpenAIRespMsg{Content: suffix})
-	sse.WriteString("data: [DONE]\n")
-	wantPrefix := marker + strings.Repeat("x", 4<<20)
-	var text strings.Builder
-	var calls int
-	_, err := StreamOpenAIToGemini(strings.NewReader(sse.String()), "p/m", func(c *GeminiResponse) error {
-		for _, candidate := range c.Candidates {
-			if candidate.Content == nil {
-				continue
-			}
-			for _, part := range candidate.Content.Parts {
-				if part.Thought && part.Text == "checkpoint" && text.String() != wantPrefix {
-					t.Fatalf("DSML text not flushed on overflow: got %d bytes, want %d", text.Len(), len(wantPrefix))
-				}
-				if !part.Thought {
-					text.WriteString(part.Text)
-				}
-				if part.FunctionCall != nil {
-					calls++
-				}
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if text.String() != wantPrefix+suffix || calls != 0 {
-		t.Fatalf("overflow stream text bytes=%d calls=%d", text.Len(), calls)
-	}
-}
-
-func TestOpenAINativeToolFlushesPendingDSMLImmediately(t *testing.T) {
-	for _, pending := range []string{"prefix <DS", "prefix <DSML|invoke name=\"held\">"} {
-		t.Run(pending, func(t *testing.T) {
-			var sse strings.Builder
-			for _, delta := range []*OpenAIRespMsg{
-				{Content: pending},
-				{ToolCalls: []OpenAIToolCall{{ID: "native", Function: OpenAIFunctionCall{Name: "native", Arguments: "{}"}}}},
-				{ReasoningContent: "checkpoint"},
-				{Content: `<DSML|invoke name="later"></DSML|invoke>`},
-			} {
-				event, err := json.Marshal(OpenAIResponse{Choices: []OpenAIChoice{{Delta: delta}}})
-				if err != nil {
-					t.Fatal(err)
-				}
-				sse.WriteString("data: " + string(event) + "\n")
-			}
-			sse.WriteString("data: [DONE]\n")
-			var text strings.Builder
-			var calls []string
-			_, err := StreamOpenAIToGemini(strings.NewReader(sse.String()), "p/m", func(c *GeminiResponse) error {
-				for _, candidate := range c.Candidates {
-					if candidate.Content == nil {
-						continue
-					}
-					for _, part := range candidate.Content.Parts {
-						if part.Thought && part.Text == "checkpoint" && text.String() != pending {
-							t.Fatalf("native tool did not flush pending text immediately: %q", text.String())
-						}
-						if !part.Thought {
-							text.WriteString(part.Text)
-						}
-						if part.FunctionCall != nil {
-							calls = append(calls, part.FunctionCall.Name)
-						}
-					}
-				}
-				return nil
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if text.String() != pending+`<DSML|invoke name="later"></DSML|invoke>` || len(calls) != 1 || calls[0] != "native" {
-				t.Fatalf("text=%q calls=%v", text.String(), calls)
-			}
-		})
 	}
 }

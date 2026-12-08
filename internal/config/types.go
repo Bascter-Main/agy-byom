@@ -110,6 +110,7 @@ type ModelConfig struct {
 	Roles                  []string            `json:"roles,omitempty"`    // Optional: ["orchestrator","executor"]; empty allows both
 	Priority               int                 `json:"priority,omitempty"` // Lower = preferred for tie-break
 	Tags                   []string            `json:"tags,omitempty"`     // e.g., ["unlimited", "fast"]
+	PreserveReasoning      bool                `json:"preserveReasoning,omitempty"`
 	CompactionEffort       string              `json:"compactionEffort,omitempty"`
 	CompactionThresholdPct int                 `json:"compactionThresholdPercent,omitempty"`
 	SystemPrompt           string              `json:"systemPrompt,omitempty"`

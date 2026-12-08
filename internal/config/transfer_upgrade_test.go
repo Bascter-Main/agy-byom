@@ -222,3 +222,23 @@ func TestConfigTransferRejectsOriginChangesAndLargeInput(t *testing.T) {
 		t.Fatal("oversized base64 accepted")
 	}
 }
+
+func TestConfigTransferPreservesPreserveReasoning(t *testing.T) {
+	store, transfer := transferFixture(t)
+	cfg := store.Get()
+	cfg.Providers[0].Models[0].PreserveReasoning = true
+	if err := store.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	exported, err := transfer.ExportRedactedConfig("json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	imported, err := transfer.ImportConfig(exported, "replace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !imported.Providers[0].Models[0].PreserveReasoning || imported.Providers[0].Models[1].PreserveReasoning {
+		t.Fatalf("unexpected preserveReasoning after transfer: %+v", imported.Providers[0].Models)
+	}
+}

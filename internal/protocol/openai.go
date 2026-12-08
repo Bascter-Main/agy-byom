@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"regexp"
 	"sort"
 	"strings"
 )
@@ -259,7 +258,7 @@ func GeminiToOpenAI(req *GeminiRequest, opts TranslateOptions) (*OpenAIRequest, 
 		for partIdx, p := range c.Parts {
 			switch {
 			case p.Thought:
-				if role == "assistant" && p.Text != "" {
+				if opts.Model.PreserveReasoning && role == "assistant" && p.Text != "" {
 					thoughtParts = append(thoughtParts, p.Text)
 				}
 				continue
@@ -309,13 +308,16 @@ func GeminiToOpenAI(req *GeminiRequest, opts TranslateOptions) (*OpenAIRequest, 
 		}
 
 		if len(toolCalls) > 0 {
-			msg := OpenAIMessage{Role: "assistant", ToolCalls: toolCalls, ReasoningContent: strings.Join(thoughtParts, "")}
-			if role == "assistant" && msg.ReasoningContent == "" {
-				for _, tc := range toolCalls {
-					args := NormalizeOutgoingToolCall(tc.Function.Name, decodeToolArgs(tc.Function.Arguments), toolCtx)
-					if thought := cache.lookupOpenAIReasoning(toolCtx.SessionScope, opts.TargetRef, tc.ID, tc.Function.Name, args); thought != "" {
-						msg.ReasoningContent = thought
-						break
+			msg := OpenAIMessage{Role: "assistant", ToolCalls: toolCalls}
+			if opts.Model.PreserveReasoning {
+				msg.ReasoningContent = strings.Join(thoughtParts, "")
+				if role == "assistant" && msg.ReasoningContent == "" {
+					for _, tc := range toolCalls {
+						args := NormalizeOutgoingToolCall(tc.Function.Name, decodeToolArgs(tc.Function.Arguments), toolCtx)
+						if thought := cache.lookupOpenAIReasoning(toolCtx.SessionScope, opts.TargetRef, tc.ID, tc.Function.Name, args); thought != "" {
+							msg.ReasoningContent = thought
+							break
+						}
 					}
 				}
 			}
@@ -329,10 +331,14 @@ func GeminiToOpenAI(req *GeminiRequest, opts TranslateOptions) (*OpenAIRequest, 
 			role = "user"
 		}
 		if len(toolCalls) == 0 || len(toolMsgs) > 0 {
+			reasoning := ""
+			if opts.Model.PreserveReasoning && role == "assistant" {
+				reasoning = strings.Join(thoughtParts, "")
+			}
 			if hasMedia {
-				out.Messages = append(out.Messages, OpenAIMessage{Role: role, Content: multiParts})
+				out.Messages = append(out.Messages, OpenAIMessage{Role: role, Content: multiParts, ReasoningContent: reasoning})
 			} else if len(textParts) > 0 {
-				out.Messages = append(out.Messages, OpenAIMessage{Role: role, Content: strings.Join(textParts, "\n")})
+				out.Messages = append(out.Messages, OpenAIMessage{Role: role, Content: strings.Join(textParts, "\n"), ReasoningContent: reasoning})
 			}
 		}
 	}
@@ -387,44 +393,6 @@ func ValidateOpenAIUnary(resp *OpenAIResponse) error {
 	return nil
 }
 
-var (
-	dsmlInvokePattern  = regexp.MustCompile(`(?s)<DSML\|invoke name="([^"]+)">(.*?)</DSML\|invoke>`)
-	dsmlParamPattern   = regexp.MustCompile(`(?s)<DSML\|parameter name="([^"]+)"(?: string="([^"]+)")?>(.*?)</DSML\|parameter>`)
-	dsmlWrapperPattern = regexp.MustCompile(`(?s)<DSML\|tool_calls>(.*?)</DSML\|tool_calls>`)
-)
-
-// parseDSMLToolCalls recognizes the provider's text-encoded tool-call fallback.
-// Unmatched or incomplete markup is left untouched.
-func parseDSMLToolCalls(text string) (string, []GeminiFunctionCall) {
-	matches := dsmlInvokePattern.FindAllStringSubmatchIndex(text, -1)
-	if len(matches) == 0 {
-		return text, nil
-	}
-	var clean strings.Builder
-	var calls []GeminiFunctionCall
-	last := 0
-	for _, match := range matches {
-		clean.WriteString(text[last:match[0]])
-		name := text[match[2]:match[3]]
-		body := text[match[4]:match[5]]
-		args := map[string]any{}
-		for _, param := range dsmlParamPattern.FindAllStringSubmatch(body, -1) {
-			value := strings.TrimSpace(param[3])
-			var parsed any = value
-			if param[2] != "true" {
-				if err := json.Unmarshal([]byte(value), &parsed); err != nil {
-					parsed = value
-				}
-			}
-			args[param[1]] = parsed
-		}
-		calls = append(calls, GeminiFunctionCall{Name: name, Args: args})
-		last = match[1]
-	}
-	clean.WriteString(text[last:])
-	return dsmlWrapperPattern.ReplaceAllString(clean.String(), "${1}"), calls
-}
-
 // OpenAIUnaryToGemini converts a Chat Completions response to Gemini.
 // Optional trailing arguments are a *ReplayCache and/or a *ToolResponseContext.
 func OpenAIUnaryToGemini(resp *OpenAIResponse, modelLabel string, extras ...any) (*GeminiResponse, UsageSnapshot) {
@@ -466,22 +434,8 @@ func OpenAIUnaryToGemini(resp *OpenAIResponse, modelLabel string, extras ...any)
 			if thought != "" {
 				parts = append(parts, GeminiPart{Text: thought, Thought: true})
 			}
-			content := ch.Message.Content
-			var dsmlCalls []GeminiFunctionCall
-			if len(ch.Message.ToolCalls) == 0 && content != "" {
-				content, dsmlCalls = parseDSMLToolCalls(content)
-				if len(dsmlCalls) > 0 {
-					finish = "STOP"
-				}
-			}
-			if content != "" {
-				parts = append(parts, GeminiPart{Text: content})
-			}
-			for _, fc := range dsmlCalls {
-				fc.Args = NormalizeOutgoingToolCall(fc.Name, fc.Args, toolCtx)
-				cache.storeOpenAIReasoning(sessionScope, modelLabel, "", fc.Name, fc.Args, thought)
-				call := fc
-				parts = append(parts, GeminiPart{ThoughtSignature: PlaceholderThoughtSignature, FunctionCall: &call})
+			if ch.Message.Content != "" {
+				parts = append(parts, GeminiPart{Text: ch.Message.Content})
 			}
 			for _, tc := range ch.Message.ToolCalls {
 				args := decodeToolArgs(tc.Function.Arguments)
@@ -533,10 +487,6 @@ func StreamOpenAIToGemini(src io.Reader, modelLabel string, emitChunk func(*Gemi
 	var finishReason string
 	var allThought strings.Builder
 	cacheThought := true
-	var pendingPrefix string
-	var heldText strings.Builder
-	holdingDSML := false
-	dsmlDisabled := false
 	sawValidEvent := false
 	var lastMalformed string
 
@@ -548,21 +498,6 @@ func StreamOpenAIToGemini(src io.Reader, modelLabel string, emitChunk func(*Gemi
 			ResponseID: usage.ResponseID, ModelVersion: modelLabel,
 			Candidates: []GeminiCandidate{{Index: 0, Content: &GeminiContent{Role: "model", Parts: []GeminiPart{{Text: text}}}}},
 		})
-	}
-
-	holdDSML := func(text string) error {
-		const maxDSMLBytes = 4 << 20
-		if len(text) > maxDSMLBytes-heldText.Len() {
-			if err := emitText(heldText.String()); err != nil {
-				return err
-			}
-			heldText.Reset()
-			holdingDSML = false
-			dsmlDisabled = true
-			return emitText(text)
-		}
-		heldText.WriteString(text)
-		return nil
 	}
 
 	scanner := bufio.NewScanner(src)
@@ -643,54 +578,8 @@ func StreamOpenAIToGemini(src io.Reader, modelLabel string, emitChunk func(*Gemi
 				return usage, err
 			}
 		}
-		if len(ch.Delta.ToolCalls) > 0 && !dsmlDisabled {
-			pending := pendingPrefix
-			if holdingDSML {
-				pending = heldText.String()
-			}
-			if err := emitText(pending); err != nil {
-				return usage, err
-			}
-			pendingPrefix = ""
-			heldText.Reset()
-			holdingDSML = false
-			dsmlDisabled = true
-		}
-		if ch.Delta.Content != "" {
-			if dsmlDisabled {
-				if err := emitText(ch.Delta.Content); err != nil {
-					return usage, err
-				}
-			} else if holdingDSML {
-				if err := holdDSML(ch.Delta.Content); err != nil {
-					return usage, err
-				}
-			} else {
-				const marker = "<DSML|"
-				text := pendingPrefix + ch.Delta.Content
-				end := len(text)
-				if index := strings.Index(text, marker); index >= 0 {
-					pendingPrefix = ""
-					holdingDSML = true
-					if err := emitText(text[:index]); err != nil {
-						return usage, err
-					}
-					if err := holdDSML(text[index:]); err != nil {
-						return usage, err
-					}
-				} else {
-					for n := min(len(marker)-1, len(text)); n > 0; n-- {
-						if strings.HasSuffix(text, marker[:n]) {
-							end -= n
-							break
-						}
-					}
-					pendingPrefix = text[end:]
-					if err := emitText(text[:end]); err != nil {
-						return usage, err
-					}
-				}
-			}
+		if err := emitText(ch.Delta.Content); err != nil {
+			return usage, err
 		}
 		for i, tc := range ch.Delta.ToolCalls {
 			idx := i
@@ -724,34 +613,6 @@ func StreamOpenAIToGemini(src io.Reader, modelLabel string, emitChunk func(*Gemi
 			return usage, fmt.Errorf("upstream openai stream contained no valid JSON chunks (last malformed payload: %s)", truncate(lastMalformed, 200))
 		}
 		return usage, fmt.Errorf("upstream openai stream ended without any valid chunks")
-	}
-
-	// The candidate tail is retained until the provider finishes: a native tool
-	// call takes precedence over DSML, and incomplete markers remain plain text.
-	tail := pendingPrefix
-	if holdingDSML {
-		tail = heldText.String()
-	}
-	var dsmlCalls []GeminiFunctionCall
-	if len(tools) == 0 && holdingDSML {
-		tail, dsmlCalls = parseDSMLToolCalls(tail)
-		if len(dsmlCalls) > 0 {
-			finishReason = "stop"
-		}
-	}
-	if err := emitText(tail); err != nil {
-		return usage, err
-	}
-	for _, fc := range dsmlCalls {
-		fc.Args = NormalizeOutgoingToolCall(fc.Name, fc.Args, toolCtx)
-		cache.storeOpenAIReasoning(sessionScope, modelLabel, "", fc.Name, fc.Args, allThought.String())
-		call := fc
-		if err := emitChunk(&GeminiResponse{
-			ResponseID: usage.ResponseID, ModelVersion: modelLabel,
-			Candidates: []GeminiCandidate{{Index: 0, Content: &GeminiContent{Role: "model", Parts: []GeminiPart{{ThoughtSignature: PlaceholderThoughtSignature, FunctionCall: &call}}}}},
-		}); err != nil {
-			return usage, err
-		}
 	}
 
 	// Emit assembled tool calls in sorted index order before final stop chunk

@@ -1002,3 +1002,49 @@ func TestProxyDeepSeekAnthropicThinkingLoopAndCrossModelHandoff(t *testing.T) {
 		t.Fatalf("status=%d body=%s payloads=%+v", rec.Code, rec.Body.String(), seenPayloads)
 	}
 }
+
+func TestProxyOpenAIPreserveReasoningOptIn(t *testing.T) {
+	var seenBodies []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		seenBodies = append(seenBodies, string(b))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"chat_1","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
+	}))
+	defer upstream.Close()
+
+	srv := geminiProxyTestServer(t, "openai-compatible", upstream.URL,
+		config.ModelConfig{ID: "strict", Alias: "strict", Enabled: true, PreserveReasoning: false},
+	)
+	cfg := srv.store.Get()
+	cfg.Providers[0].Models = append(cfg.Providers[0].Models, config.ModelConfig{
+		ID: "qwen4", Alias: "qwen4", Enabled: true, PreserveReasoning: true,
+	})
+	if err := srv.store.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"contents": []any{
+			map[string]any{"role": "user", "parts": []any{map[string]any{"text": "hi"}}},
+			map[string]any{"role": "model", "parts": []any{
+				map[string]any{"text": "inner step", "thought": true},
+				map[string]any{"text": "answer 1"},
+			}},
+			map[string]any{"role": "user", "parts": []any{map[string]any{"text": "follow up"}}},
+		},
+	})
+	for _, tc := range []struct {
+		alias string
+		want  bool
+	}{{"strict", false}, {"qwen4", true}} {
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1beta/models/"+tc.alias+":generateContent", strings.NewReader(string(payload))))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status=%d body=%s", tc.alias, rec.Code, rec.Body.String())
+		}
+		got := strings.Contains(seenBodies[len(seenBodies)-1], `"reasoning_content":"inner step"`)
+		if got != tc.want {
+			t.Fatalf("%s reasoning_content present=%t, want %t body=%s", tc.alias, got, tc.want, seenBodies[len(seenBodies)-1])
+		}
+	}
+}
