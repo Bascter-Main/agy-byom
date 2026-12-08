@@ -209,6 +209,46 @@ func TestDoctorReportsInstalledPluginVersion(t *testing.T) {
 	}
 }
 
+func TestInstallPluginSelectsSourceByBuildOrigin(t *testing.T) {
+	repo := t.TempDir()
+	marker := filepath.Join(repo, "plugin")
+	if err := extractEmbeddedPlugin(marker); err != nil {
+		t.Fatal(err)
+	}
+	repoMarker := filepath.Join(marker, "repo-only.txt")
+	if err := os.WriteFile(repoMarker, []byte("from-repo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	origWD, _ := os.Getwd()
+	if err := os.Chdir(repo); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(origWD) }()
+
+	origOrigin := cliBuildOrigin
+	defer func() { cliBuildOrigin = origOrigin }()
+
+	// Release binary inside a repo must install embedded assets, not ./plugin.
+	cliBuildOrigin = "release"
+	releaseDst := filepath.Join(t.TempDir(), "release-plugin")
+	if err := installPluginFrom("", releaseDst); err != nil {
+		t.Fatalf("release installPluginFrom: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(releaseDst, "repo-only.txt")); !os.IsNotExist(err) {
+		t.Fatalf("release build copied repo-only file; want embedded plugin only (err=%v)", err)
+	}
+
+	// Source build inside a repo prefers ./plugin.
+	cliBuildOrigin = "source"
+	sourceDst := filepath.Join(t.TempDir(), "source-plugin")
+	if err := installPluginFrom("", sourceDst); err != nil {
+		t.Fatalf("source installPluginFrom: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(sourceDst, "repo-only.txt")); err != nil || string(got) != "from-repo" {
+		t.Fatalf("source build did not copy repo plugin asset: %q, %v", got, err)
+	}
+}
+
 // --- plugin install / refresh ---
 
 func TestInstallPluginFallsBackToEmbeddedOutsideRepo(t *testing.T) {
@@ -354,30 +394,53 @@ func TestInstallPluginReinstallKeepsOpenStudioDirectory(t *testing.T) {
 	}
 }
 
-func TestInstallPluginWriteFailurePreservesExistingFiles(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows read-only files reproduce the installer access failure")
+func TestInstallPluginWriteFailureRollsBackExistingFiles(t *testing.T) {
+	if runtime.GOOS != "windows" && os.Geteuid() == 0 {
+		t.Skip("root ignores 0444 file permissions")
 	}
 	home := cliEnv(t)
+	src := filepath.Join(home, "src-plugin")
 	dst := filepath.Join(home, "installed-plugin")
-	if err := extractEmbeddedPlugin(dst); err != nil {
+	if err := os.MkdirAll(src, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	marker := filepath.Join(dst, "a-working-file.txt")
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Source files: first overwrites, second creates new, third hits 0444 target to trigger rollback.
+	if err := os.WriteFile(filepath.Join(src, "a-first.txt"), []byte("new-first"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "b-new.txt"), []byte("brand-new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "z-blocked.txt"), []byte("new-blocked"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dst, "a-first.txt"), []byte("old-first"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dst, "keep.txt")
 	if err := os.WriteFile(marker, []byte("keep me"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	blocked := filepath.Join(dst, "sidecars", "byom_studio", "ui.html")
-	if err := os.Chmod(blocked, 0o444); err != nil {
+	blocked := filepath.Join(dst, "z-blocked.txt")
+	if err := os.WriteFile(blocked, []byte("old-blocked"), 0o444); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = os.Chmod(blocked, 0o644) }()
-	if err := installPluginFrom("", dst); err == nil {
-		t.Fatal("reinstall must report the read-only target")
+
+	if err := syncPluginFiles(os.DirFS(src), dst); err == nil {
+		t.Fatal("syncPluginFiles must fail when writing read-only target")
 	}
-	got, err := os.ReadFile(marker)
-	if err != nil || string(got) != "keep me" {
-		t.Fatalf("reinstall deleted a working file after a write failure: %q, %v", got, err)
+	if got, err := os.ReadFile(marker); err != nil || string(got) != "keep me" {
+		t.Fatalf("rollback failed to preserve existing extra file: %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dst, "a-first.txt")); err != nil || string(got) != "old-first" {
+		t.Fatalf("rollback failed to restore overwritten a-first.txt: %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "b-new.txt")); !os.IsNotExist(err) {
+		t.Fatalf("rollback did not remove newly created b-new.txt: err=%v", err)
 	}
 }
 

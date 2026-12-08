@@ -271,7 +271,8 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 // guard so external writers (CLI config mutators, hand edits) take effect
 // without a restart and without the next Studio Save clobbering them.
 func (s *Server) handleReloadConfig(w http.ResponseWriter, _ *http.Request) {
-	if err := s.store.Load(); err != nil {
+	updated, err := s.store.Reload()
+	if err != nil {
 		status := http.StatusBadRequest
 		if errors.Is(err, os.ErrNotExist) {
 			status = http.StatusNotFound
@@ -279,7 +280,6 @@ func (s *Server) handleReloadConfig(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, status, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	updated := s.store.Get()
 	s.guard.UpdateConfig(updated.Guardrails)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,

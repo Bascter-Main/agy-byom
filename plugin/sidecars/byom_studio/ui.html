@@ -1133,6 +1133,11 @@
     word-break: break-word;
     overflow-wrap: anywhere;
   }
+  .field-err {
+    font-size: var(--text-2xs);
+    color: var(--by-error);
+    margin-top: 6px;
+  }
   .confirm-actions {
     display: flex;
     justify-content: flex-end;
@@ -1880,6 +1885,7 @@ const state = {
   kiroUsageQueued: false,
   discovered: {},        // provider ID -> { models: [], filter: '' }
   modelTest: {},         // provider ID::model ID -> { ok, ms, err }
+  pricingErrors: {},     // provider ID::model ID -> error string
   feedQF: '',
   feedSearch: '',
   lastProvidersSig: '',
@@ -3542,6 +3548,7 @@ function renderModelRow(p, m, mi) {
           '<div class="field"><label>Cache-read price / 1M tokens (USD)</label><input type="number" class="m-price-cache" min="0" step="any" value="' + esc(m.pricing?.cacheReadPerM ?? '') + '" /></div>' +
           '<div class="field"><label>Cache-write price / 1M tokens (USD)</label><input type="number" class="m-price-cache-create" min="0" step="any" value="' + esc(m.pricing?.cacheCreatePerM ?? '') + '" /></div>' +
         '</div>' +
+        '<div class="field-err m-price-err"' + (state.pricingErrors[p.id + '::' + m.id] ? '' : ' hidden') + '>' + esc(state.pricingErrors[p.id + '::' + m.id] || '') + '</div>' +
         '<div class="pills">' +
           '<label class="pill-chk"><input type="checkbox" class="m-in-text" ' + ((m.inputs || ['text']).includes('text') ? 'checked' : '') + ' /> Text</label>' +
           '<label class="pill-chk"><input type="checkbox" class="m-in-img" ' + ((m.inputs || []).includes('image') ? 'checked' : '') + ' /> Image</label>' +
@@ -3573,6 +3580,33 @@ function uniqueAlias(base, excludeProviderId = '', extraUsed = null) {
   }
   if (extraUsed) extraUsed.add(out);
   return out;
+}
+
+const MODEL_PRICE_FIELDS = [
+  ['.m-price-in', 'inputPerM', false],
+  ['.m-price-out', 'outputPerM', false],
+  ['.m-price-cache', 'cacheReadPerM', false],
+  ['.m-price-cache-create', 'cacheCreatePerM', true],
+];
+
+function parseModelPricing(rawValues) {
+  const values = rawValues.map((value) => String(value ?? '').trim());
+  if (values.every((value) => value === '')) return { ok: true, pricing: undefined };
+  const pricing = {};
+  for (let i = 0; i < MODEL_PRICE_FIELDS.length; i++) {
+    const [, key, omitWhenEmpty] = MODEL_PRICE_FIELDS[i];
+    const raw = values[i];
+    if (raw === '') {
+      if (!omitWhenEmpty) pricing[key] = 0;
+      continue;
+    }
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      return { ok: false, error: 'Pricing values must be finite numbers ≥ 0.' };
+    }
+    pricing[key] = parsed;
+  }
+  return { ok: true, pricing };
 }
 
 function bindProviderEvents() {
@@ -3656,14 +3690,18 @@ function bindProviderEvents() {
       m.preserveReasoning = !!box.querySelector('.m-preserve-reasoning')?.checked;
       m.systemPrompt = box.querySelector('.m-system-prompt').value;
       m.compactionEffort = box.querySelector('.m-compaction-effort').value;
-      const prices = ['.m-price-in', '.m-price-out', '.m-price-cache', '.m-price-cache-create'].map((selector) => box.querySelector(selector)?.value.trim() ?? '');
-      if (prices.every((value) => value === '')) delete m.pricing;
-      else m.pricing = {
-        inputPerM: Number(prices[0]) || 0,
-        outputPerM: Number(prices[1]) || 0,
-        cacheReadPerM: Number(prices[2]) || 0,
-        ...(prices[3] !== '' ? { cacheCreatePerM: Number(prices[3]) || 0 } : {}),
-      };
+      const priceKey = p.id + '::' + m.id;
+      const priceResult = parseModelPricing(MODEL_PRICE_FIELDS.map(([selector]) => box.querySelector(selector)?.value ?? ''));
+      const priceErrEl = box.querySelector('.m-price-err');
+      if (priceResult.ok) {
+        delete state.pricingErrors[priceKey];
+        if (priceErrEl) { priceErrEl.textContent = ''; priceErrEl.hidden = true; }
+        if (priceResult.pricing) m.pricing = priceResult.pricing;
+        else delete m.pricing;
+      } else {
+        state.pricingErrors[priceKey] = priceResult.error;
+        if (priceErrEl) { priceErrEl.textContent = priceResult.error; priceErrEl.hidden = false; }
+      }
       const rOrch = box.querySelector('.m-role-orch')?.checked ?? true;
       const rExec = box.querySelector('.m-role-exec')?.checked ?? true;
       if (rOrch && rExec) m.roles = [];
@@ -4438,6 +4476,13 @@ async function importConfigFromTransfer() {
 /* ---------- Save, Sync & Probes ---------- */
 async function saveConfig() {
   if (!state.config || state.savingConfig) return false;
+  const pricingEntries = Object.entries(state.pricingErrors || {});
+  if (pricingEntries.length > 0) {
+    const [badKey, badMsg] = pricingEntries[0];
+    toast('Cannot save: invalid pricing for ' + badKey + ' — ' + badMsg, 'err');
+    setTab('more', 'providers');
+    return false;
+  }
   const bad = validateSubagentEffortSelections();
   if (bad) {
     toast('Cannot save: ' + bad.mode.label + ' has unsupported saved effort “' + bad.effort + '”. Choose a supported effort first.', 'err');

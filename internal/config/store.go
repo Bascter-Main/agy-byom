@@ -123,28 +123,52 @@ func (s *Store) Get() Config {
 	return cloneConfig(s.cfg)
 }
 
+// Load reads config from disk without notifying listeners (used during initialization).
 func (s *Store) Load() error {
+	_, err := s.reload(false)
+	return err
+}
+
+// Reload reads config from disk under writeMu, updates in-memory state, and notifies listeners.
+func (s *Store) Reload() (Config, error) {
+	return s.reload(true)
+}
+
+func (s *Store) reload(notify bool) (Config, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	if err := rejectSymlink(s.path); err != nil {
-		return err
+		return Config{}, err
 	}
 	raw, err := os.ReadFile(s.path)
 	if err != nil {
-		return err
+		return Config{}, err
 	}
 	var pc persistedConfig
 	if err := json.Unmarshal(raw, &pc); err != nil {
-		return fmt.Errorf("parse config %s: %w", s.path, err)
+		return Config{}, fmt.Errorf("parse config %s: %w", s.path, err)
 	}
 	cfg := fromPersisted(pc)
 	applyDefaults(&cfg)
 	if err := validateConfig(&cfg, false); err != nil {
-		return fmt.Errorf("invalid config %s: %w", s.path, err)
+		return Config{}, fmt.Errorf("invalid config %s: %w", s.path, err)
 	}
+	return s.commitLocked(cfg, notify), nil
+}
 
+func (s *Store) commitLocked(cfg Config, notify bool) Config {
 	s.mu.Lock()
-	s.cfg = cfg
+	s.cfg = cloneConfig(cfg)
+	var listeners []func(Config)
+	if notify {
+		listeners = append(listeners, s.listeners...)
+	}
 	s.mu.Unlock()
-	return nil
+
+	for _, fn := range listeners {
+		fn(cloneConfig(cfg))
+	}
+	return cloneConfig(cfg)
 }
 
 // Save validates, persists atomically with 0600 permissions, and notifies listeners.
@@ -165,14 +189,7 @@ func (s *Store) saveLocked(next Config) error {
 		return err
 	}
 
-	s.mu.Lock()
-	s.cfg = cloneConfig(next)
-	listeners := append([]func(Config){}, s.listeners...)
-	s.mu.Unlock()
-
-	for _, fn := range listeners {
-		fn(cloneConfig(next))
-	}
+	s.commitLocked(next, true)
 	return nil
 }
 

@@ -494,3 +494,57 @@ run().catch((err) => { console.error(err); process.exitCode = 1; });
 		t.Fatalf("Studio confirm modal behavior: %v\n%s", err, out)
 	}
 }
+
+func TestStudioModelPricingValidation(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required to exercise the Studio script")
+	}
+	script := `
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+const html = fs.readFileSync(process.argv[1], 'utf8');
+const start = html.indexOf('<script>');
+const end = html.lastIndexOf('</script>');
+const source = html.slice(start + 8, end).replace(/\ninit\(\);\s*$/, '\n');
+
+let toasted = [];
+const doc = {
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {},
+  removeEventListener() {},
+};
+const ctx = { console, setInterval: () => {}, document: doc, window: {}, fetch: async () => ({ ok: true, json: async () => ({}) }) };
+vm.runInNewContext(source + '\nglobalThis.test = { state, parseModelPricing, saveConfig, setTab: () => {}, toast: (m, t) => toasted.push([m, t]) };', ctx);
+ctx.toast = (m, t) => toasted.push([m, t]);
+ctx.setTab = () => {};
+const { state, parseModelPricing, saveConfig } = ctx.test;
+
+const empty = parseModelPricing(['', '', '', '']);
+assert.strictEqual(empty.ok, true);
+assert.strictEqual(empty.pricing, undefined);
+const partialIn = parseModelPricing(['3', '', '', '']);
+assert.strictEqual(partialIn.ok, true);
+assert.strictEqual(JSON.stringify(partialIn.pricing), JSON.stringify({ inputPerM: 3, outputPerM: 0, cacheReadPerM: 0 }));
+const partialOut = parseModelPricing(['', '15', '0.3', '3.75']);
+assert.strictEqual(partialOut.ok, true);
+assert.strictEqual(JSON.stringify(partialOut.pricing), JSON.stringify({ inputPerM: 0, outputPerM: 15, cacheReadPerM: 0.3, cacheCreatePerM: 3.75 }));
+assert.strictEqual(parseModelPricing(['-1', '1', '', '']).ok, false);
+assert.strictEqual(parseModelPricing(['NaN', '', '', '']).ok, false);
+assert.strictEqual(parseModelPricing(['Infinity', '', '', '']).ok, false);
+
+(async () => {
+  state.config = { providers: [], routing: {} };
+  state.pricingErrors['p::m'] = 'Pricing values must be finite numbers >= 0.';
+  const ok = await saveConfig();
+  assert.strictEqual(ok, false);
+  assert.ok(toasted.length === 1 && toasted[0][1] === 'err', 'saveConfig must show error toast on invalid pricing');
+})().catch((err) => { console.error(err); process.exitCode = 1; });
+`
+	cmd := exec.Command(node, "-e", script, "../../plugin/sidecars/byom_studio/ui.html")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("Studio pricing validation: %v\n%s", err, out)
+	}
+}
